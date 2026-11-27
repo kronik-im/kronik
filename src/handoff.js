@@ -1,0 +1,248 @@
+// `kronik handoff <ref>`: start an agent in a new tab of this workspace and
+// give it a task. Replaces coord-assign. A new tab is always free, so there is
+// no search for an empty one and no claim protocol.
+//
+// The new agent's first prompt is written here, from a ticket or PR reference
+// and an optional one-line note. It reaches the agent as if the user had typed
+// it, so no other text from the asking agent crosses over.
+
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import * as herdr from './herdr.js';
+import * as converse from './converse.js';
+import { run } from './exec.js';
+import { loadConfig, workspaceConfig, readState, writeState } from './config.js';
+import { agentForTab } from './agents.js';
+import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
+
+export class UsageError extends Error {}
+export class NoTabError extends Error {}
+
+const HARNESSES = ['claude', 'codex', 'opencode'];
+
+/** Quote an argument for a POSIX shell. */
+export const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+
+/** How a prompt asks a harness to use a skill. */
+function skillRef(harness, name) {
+    if (harness === 'claude') return `/${name}`;
+    if (harness === 'codex') return `$${name}`;
+    return `the ${name} skill`;
+}
+
+function skillInstalled(harness, name, cwd) {
+    const h = homedir();
+    const roots = {
+        claude: [join(h, '.claude/skills'), join(cwd, '.claude/skills')],
+        codex: [join(process.env.CODEX_HOME || join(h, '.codex'), 'skills'), join(h, '.agents/skills'), join(cwd, '.agents/skills')],
+        opencode: [
+            join(process.env.XDG_CONFIG_HOME || join(h, '.config'), 'opencode/skills'),
+            join(h, '.claude/skills'),
+            join(h, '.agents/skills'),
+            join(cwd, '.opencode/skills'),
+            join(cwd, '.claude/skills'),
+        ],
+    }[harness];
+    return roots.some((r) => existsSync(join(r, name, 'SKILL.md')));
+}
+
+export function validate(opts) {
+    const { ref, note = '', run: skill, auto, harness = 'claude', model } = opts;
+    if (!ref && !note) throw new UsageError('give a ticket key or PR, or --note');
+    if (ref && !/^([A-Z][A-Z0-9]*-\d+|PR \d+)$/.test(ref)) {
+        throw new UsageError(`"${ref}" is not a ticket key (CSH-180) or a PR (PR 415)`);
+    }
+    if (!HARNESSES.includes(harness)) throw new UsageError('--harness must be claude, codex or opencode');
+    if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {
+        throw new UsageError(`"${model}" is not a model name`);
+    }
+    if (note.includes('\n') || note.length > 120) throw new UsageError('the note must be one line of 120 characters or fewer');
+    if (auto && !skill) throw new UsageError('--auto needs --run');
+    if (skill && !/^PR \d+$/.test(ref ?? '')) throw new UsageError('--run needs a "PR <n>" reference');
+}
+
+/** The new agent's first prompt. */
+export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true }) {
+    const wtHint = worktree
+        ? ' Your worktree may be left from an earlier task, so start any new branch' +
+          ' from an up to date default branch, not from the branch it is on.'
+        : '';
+    let p;
+    if (ref) {
+        p = `You were started in this tab by ${sender}, using kronik handoff, to take ${ref}.`;
+        if (skill) {
+            const pr = ref.replace(/^PR /, '');
+            p += ' Announce it and rename your tab as the coordination skill describes,';
+            p +=
+                harness === 'opencode'
+                    ? ` then load ${skillRef(harness, skill)} and follow it for PR ${pr}${auto ? ' with --auto' : ''}.`
+                    : ` then run ${skillRef(harness, skill)} ${pr}${auto ? ' --auto' : ''}.`;
+        } else {
+            p += ' Read it in the tracker or on GitHub, then announce it, rename your tab and start,';
+            p += ' as the coordination skill describes.';
+        }
+        p += wtHint;
+        if (note) p += ` Note from ${sender}: ${note}`;
+    } else {
+        p = `You were started in this tab by ${sender}, using kronik handoff, to work on: ${note}.`;
+        p += ' Announce it, rename your tab and start, as the coordination skill describes.';
+        p += wtHint;
+    }
+    // Claude gets the coordination skill from its SessionStart hook; the
+    // others load it themselves, before anything the prompt asks for.
+    if (harness !== 'claude') {
+        const how = harness === 'opencode' ? ' with your skill tool' : '';
+        p = `First load ${skillRef(harness, 'coordination')}${how} and follow it for this session. ${p}`;
+    }
+    return p;
+}
+
+/** The argv that starts the agent. */
+export function agentCommand({ harness = 'claude', model, prompt, worktreeName, worktreeDir, launcher }) {
+    const opts = [];
+    if (worktreeName) {
+        if (harness === 'claude') opts.push('--worktree', worktreeName);
+        else if (harness === 'codex') opts.push('--cd', worktreeDir);
+        else opts.push(worktreeDir);
+    }
+    if (model) opts.push('--model', model);
+    // Claude and Codex take the prompt after "--", so that a variadic option
+    // can't swallow it. OpenCode's argument is the project dir.
+    const promptArgs = harness === 'opencode' ? ['--prompt', prompt] : ['--', prompt];
+    return launcher ? [launcher, harness, '--', ...opts, ...promptArgs] : [harness, ...opts, ...promptArgs];
+}
+
+/** The main checkout of the repo cwd is in. */
+function mainCheckout(cwd) {
+    const common = run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
+    return dirname(common);
+}
+
+/** Make Claude's worktree layout for a harness that doesn't: .claude/worktrees/<name>. */
+function makeWorktree(repo, name) {
+    const dir = join(repo, '.claude/worktrees', name);
+    if (existsSync(join(dir, '.git'))) return dir;
+    const branch = `worktree-${name}`;
+    let hasBranch = true;
+    try {
+        run('git', ['-C', repo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+    } catch {
+        hasBranch = false;
+    }
+    if (hasBranch) {
+        run('git', ['-C', repo, 'worktree', 'add', '--quiet', dir, branch]);
+    } else {
+        let base = 'HEAD';
+        try {
+            base = run('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'origin/HEAD']).trim();
+        } catch {
+            // No remote default branch.
+        }
+        run('git', ['-C', repo, 'worktree', 'add', '--quiet', '-b', branch, dir, base]);
+    }
+    return dir;
+}
+
+function recordDelegate(askerAccount, nick) {
+    if (!askerAccount) return;
+    const all = readState('handoffs.json', {});
+    all[askerAccount] = [...new Set([...(all[askerAccount] ?? []), nick])];
+    writeState('handoffs.json', all);
+}
+
+/**
+ * The first tab labelled with just its number ("5.") that has an account, no
+ * agent, and an unfocused pane at a bare shell prompt: { tab, pane }, or null.
+ */
+function findEmptyTab(tabs, panes, max, hasAccount) {
+    const bare = tabs
+        .filter((t) => isBareLabel(t.label) && tabNumber(t.label) <= max && hasAccount(tabNumber(t.label)))
+        .sort((a, b) => tabNumber(a.label) - tabNumber(b.label));
+    for (const tab of bare) {
+        const own = panes.filter((p) => p.tab_id === tab.tab_id);
+        if (own.some((p) => p.agent)) continue;
+        for (const p of own.filter((p) => !p.focused)) {
+            try {
+                if (herdr.shellIdle(p.pane_id)) return { tab, pane: p.pane_id };
+            } catch {
+                // The pane went away.
+            }
+        }
+    }
+    return null;
+}
+
+export async function handoff(opts) {
+    validate(opts);
+    const { harness = 'claude', worktree = true, dryRun } = opts;
+    if (!herdr.inHerdr() || !process.env.HERDR_WORKSPACE_ID) throw new Error('not in a Herdr workspace');
+    const config = loadConfig();
+    const workspace = herdr.getWorkspace(process.env.HERDR_WORKSPACE_ID);
+    const ws = workspaceConfig(config, workspace.label);
+    if (!ws) throw new Error(`Kronik isn't set up for workspace "${workspace.label}"`);
+
+    const accounts = converse.listAccounts();
+    const asker = process.env.HERDR_TAB_ID ? agentForTab(process.env.HERDR_TAB_ID, { config, accounts }) : null;
+    const sender = asker?.nick ?? 'another agent';
+    const names = new Set(accounts.map((a) => a.name));
+    const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
+    const tabs = herdr.listTabs(workspace.workspace_id);
+    // Until accounts are provisioned on demand, numbers run out, so an empty
+    // tab the user left labelled with just its number is used in place: no
+    // agent in it, and a pane at a bare shell prompt.
+    const reuse = findEmptyTab(tabs, herdr.listPanes(workspace.workspace_id), config.max_tabs, hasAccount);
+    const n = reuse ? tabNumber(reuse.tab.label) : freeTabNumber(tabs.map((t) => t.label), config.max_tabs, hasAccount);
+    if (n === null) {
+        throw new NoTabError(
+            `every tab number up to ${config.max_tabs} with an XMPP account is in use in "${workspace.label}"`,
+        );
+    }
+    const account = accountFor(ws.account_prefix, n);
+    const cfg = converse.accountConfig(account, accounts);
+    const nick = nickFor(n);
+    const env = {
+        CONVERSE_ACCOUNT: account,
+        ...(cfg.room && { CONVERSE_ROOM: cfg.room }),
+        ...(cfg.owner && { CONVERSE_OWNER: cfg.owner }),
+    };
+
+    if (opts.run && !skillInstalled(harness, opts.run, process.cwd())) {
+        throw new UsageError(`no skill named "${opts.run}" installed for ${harness}`);
+    }
+    const repo = worktree ? mainCheckout(process.cwd()) : process.cwd();
+    const prompt = buildPrompt({ ...opts, harness, sender, worktree });
+    const worktreeName = worktree ? nickFor(n) : null;
+    const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
+    const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
+    const label = `${n}.`;
+    // The tab's env covers a new tab; a reused one gets it on the command.
+    const commandLine = ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
+
+    if (dryRun) {
+        const where = reuse ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}` : `open tab "${label}"`;
+        console.log(`Would ${where} in ${repo} as ${account} (${nick}) and run:`);
+        console.log(`  ${commandLine}`);
+        return;
+    }
+    if (worktreeDir) makeWorktree(repo, worktreeName);
+    let tab, pane;
+    if (reuse) {
+        tab = reuse.tab;
+        pane = { pane_id: reuse.pane };
+        // Its shell may be anywhere; Claude's --worktree needs the repo.
+        herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
+    } else {
+        ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env }));
+        herdr.runInPane(pane.pane_id, commandLine);
+    }
+    recordDelegate(asker?.account, nick);
+
+    // A launcher or harness that fails at once, such as one that isn't
+    // installed, drops back to the prompt within a second or two.
+    await new Promise((r) => setTimeout(r, 2500));
+    if (herdr.shellIdle(pane.pane_id)) {
+        throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
+    }
+    console.log(`Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}`);
+}

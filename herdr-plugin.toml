@@ -1,0 +1,31 @@
+id = "kronik"
+name = "Kronik"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Agent coordination over XMPP: tab names, presence, room relay and handoffs"
+platforms = ["linux", "macos"]
+
+# The manifest only calls kronik. It runs from the plugin's own checkout, so
+# the hooks work before `npm install -g kronik`; agents need that install for
+# the kronik command itself.
+
+[[startup]]
+command = ["node", "bin/kronik.js", "hook"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["node", "bin/kronik.js", "hook"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["node", "bin/kronik.js", "hook"]
+
+[[events]]
+on = "pane.closed"
+command = ["node", "bin/kronik.js", "hook"]
+
+[[actions]]
+id = "relay-restart"
+title = "Kronik: restart the relay"
+contexts = ["workspace"]
+command = ["sh", "-c", "node bin/kronik.js relay stop; sleep 1; node bin/kronik.js relay start"]

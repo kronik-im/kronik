@@ -1,0 +1,65 @@
+// Which incoming messages the relay types into an agent's pane. Pure, no I/O.
+// See the vimwiki page "Kronik Herdr plugin", "Relaying room messages into
+// panes". Relayed are:
+//
+//   1. messages that name the agent (nick prefix or mention)
+//   2. replies to the agent's own messages
+//   3. status posts from agents it handed work to
+//   4. direct messages from the user's JID
+//
+// and only from room members and the user's JID. Everything else stays in the
+// room.
+
+const MEMBER_AFFILIATIONS = new Set(['member', 'admin', 'owner']);
+
+const bare = (jid) => (jid ?? '').split('/')[0].toLowerCase();
+const resource = (jid) => {
+    const i = (jid ?? '').indexOf('/');
+    return i < 0 ? '' : jid.slice(i + 1);
+};
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Does the text name nick as a whole word ("tab-1" but not "tab-10")? */
+export function namesNick(body, nick) {
+    return new RegExp(`(^|[^\\w-])@?${escape(nick)}(?![\\w-])`, 'i').test(body ?? '');
+}
+
+/**
+ * Why a message is relayed to the agent, or null if it isn't.
+ *
+ * ctx:
+ *   nick        the agent's room nickname (tab-3)
+ *   room        the workspace room's JID
+ *   owner       the user's bare JID
+ *   occupants   Map of nick to { jid, affiliation } for the room
+ *   ownIds      Set of the ids of the agent's own messages
+ *   delegates   Set of nicks of agents this one handed work to
+ */
+export function relayReason(msg, ctx) {
+    if (!msg || msg.direction !== 'incoming' || msg.retracted) return null;
+    const owner = bare(ctx.owner);
+    if (bare(msg.conversation) !== bare(ctx.room)) {
+        // A direct message: only the user's.
+        return owner && bare(msg.from) === owner ? 'dm' : null;
+    }
+    const nick = msg.nick ?? resource(msg.from);
+    if (!nick || nick === ctx.nick) return null;
+    const occupant = ctx.occupants?.get(nick);
+    const fromOwner = owner && occupant && bare(occupant.jid) === owner;
+    if (!fromOwner && !MEMBER_AFFILIATIONS.has(occupant?.affiliation)) return null;
+
+    if (namesNick(msg.body, ctx.nick)) return 'named';
+    if (msg.reply_to && ctx.ownIds?.has(msg.reply_to)) return 'reply';
+    if (ctx.delegates?.has(nick)) return 'delegate';
+    return null;
+}
+
+/** The text typed into the pane: a marker saying where it came from, then the body. */
+export function formatForPane(msg, ctx) {
+    const body = (msg.body ?? '').replace(/\s*\n\s*/g, ' ').trim();
+    if (bare(msg.conversation) !== bare(ctx.room)) {
+        const who = bare(msg.from).split('@')[0];
+        return `[dm ${who} ${msg.id}]: ${body}`;
+    }
+    return `[room ${msg.nick ?? resource(msg.from)} ${msg.id}]: ${body}`;
+}

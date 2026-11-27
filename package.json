@@ -1,0 +1,20 @@
+{
+  "name": "kronik",
+  "version": "0.1.0",
+  "description": "Agent coordination over XMPP, as a Herdr plugin",
+  "type": "module",
+  "bin": {
+    "kronik": "bin/kronik.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "herdr-plugin.toml"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,47 @@
+// What the Herdr plugin's startup and event hooks run: `kronik hook`, with the
+// event in HERDR_PLUGIN_EVENT and its payload in HERDR_PLUGIN_EVENT_JSON.
+
+import { spawnSync } from 'node:child_process';
+import * as herdr from './herdr.js';
+import { loadConfig } from './config.js';
+import { ensureRelay, deliverIfIdle } from './relay.js';
+import { bridgeStatus, agentGone } from './status.js';
+
+const onPath = (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
+
+/** At startup: tell the user what's missing, then start the relay. */
+function startup() {
+    const missing = ['kronik', 'converse'].filter((c) => !onPath(c));
+    if (missing.length) {
+        const pkgs = missing.map((c) => (c === 'converse' ? '@converse/cli' : c)).join(' ');
+        herdr.notify('Kronik needs setting up', `Run: npm install -g ${pkgs}`);
+        console.error(`kronik: not on PATH: ${missing.join(', ')}. Run: npm install -g ${pkgs}`);
+    }
+    if (!missing.includes('converse')) ensureRelay();
+}
+
+export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.env.HERDR_PLUGIN_EVENT_JSON) {
+    if (!Object.keys(loadConfig().workspaces).length) return; // Not set up anywhere.
+    if (event === 'startup') return startup();
+
+    const data = json ? (JSON.parse(json).data ?? {}) : {};
+    const pane = data.pane_id;
+    if (!pane) return;
+    switch (event) {
+        case 'pane.agent_status_changed': {
+            ensureRelay();
+            const agent = bridgeStatus(pane, data.agent_status);
+            if (agent && (data.agent_status === 'idle' || data.agent_status === 'done')) {
+                deliverIfIdle(agent.account, pane);
+            }
+            return;
+        }
+        case 'pane.agent_detected':
+            if (data.released) agentGone(pane);
+            else ensureRelay();
+            return;
+        case 'pane.closed':
+            agentGone(pane);
+            return;
+    }
+}

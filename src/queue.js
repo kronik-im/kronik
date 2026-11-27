@@ -1,0 +1,66 @@
+// Messages waiting to be typed into an agent's pane, one file each, until
+// Herdr shows the agent idle. Files, not memory, so that both the relay and
+// the status hook (which sees the agent go idle first) can deliver them.
+
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, rmdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { stateDir } from './config.js';
+
+const dir = (account) => join(stateDir(), 'queue', account);
+
+export function enqueue(account, id, text) {
+    const d = dir(account);
+    mkdirSync(d, { recursive: true });
+    const name = `${Date.now().toString().padStart(15, '0')}-${id.replace(/[^\w-]/g, '_')}.json`;
+    writeFileSync(join(d, `.${name}`), JSON.stringify({ id, text }));
+    renameSync(join(d, `.${name}`), join(d, name));
+}
+
+export function pending(account) {
+    try {
+        return readdirSync(dir(account))
+            .filter((f) => f.endsWith('.json') && !f.startsWith('.'))
+            .sort();
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Deliver what's queued for an account with deliver(text), oldest first, all
+ * in one prompt, then drop it. Only one process delivers for an account at a
+ * time (the lock is a directory, which mkdir makes atomically); a second
+ * returns at once and leaves it to the first.
+ */
+export function flush(account, deliver) {
+    const files = pending(account);
+    if (!files.length) return 0;
+    const lock = join(dir(account), '.lock');
+    // A lock left by a process that died while delivering.
+    try {
+        if (Date.now() - statSync(lock).mtimeMs > 60_000) rmdirSync(lock);
+    } catch {
+        // No lock.
+    }
+    try {
+        mkdirSync(lock);
+    } catch {
+        return 0;
+    }
+    try {
+        const items = [];
+        for (const f of pending(account)) {
+            try {
+                items.push({ f, ...JSON.parse(readFileSync(join(dir(account), f), 'utf8')) });
+            } catch {
+                rmSync(join(dir(account), f), { force: true });
+            }
+        }
+        if (!items.length) return 0;
+        deliver(items.map((i) => i.text).join('\n'));
+        for (const i of items) rmSync(join(dir(account), i.f), { force: true });
+        return items.length;
+    } finally {
+        rmdirSync(lock);
+    }
+}

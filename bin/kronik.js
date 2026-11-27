@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util';
+import { readFileSync } from 'node:fs';
+import { postStatus, markFresh } from '../src/status.js';
+import { handoff, UsageError, NoTabError } from '../src/handoff.js';
+import { runHook } from '../src/hook.js';
+import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
+import { loadConfig, workspaceConfig } from '../src/config.js';
+import * as herdr from '../src/herdr.js';
+
+const USAGE = `Usage: kronik <command> [arguments]
+
+Agent coordination over XMPP, in Herdr.
+
+Commands:
+  status <message> <label>
+                    Rename this tab to <label> (keeping its "N. " prefix), post
+                    <message> to the workspace room and make it the presence text
+  fresh             Show this agent as looking for work (for a SessionStart hook)
+  handoff [options] <ref>
+                    Start an agent in a new tab and give it <ref>: a ticket key
+                    (CSH-180) or a PR (PR 415). Options:
+                      --note <text>      one line for the new agent (alone: no ref)
+                      --run <skill>      a skill for it to run on the PR
+                      --auto             run that skill with --auto
+                      --harness <name>   claude (default), codex or opencode
+                      --model <name>     the model for the agent
+                      --no-worktree      start in the checkout, not a worktree
+                      --dry-run          print what would be started
+  check             Exit 0 if Kronik is set up for this Herdr workspace
+  relay start|stop|status|run
+                    Manage the relay, which types room messages into panes
+  hook              Run by the Herdr plugin's hooks
+
+Exit codes: 0 ok, 1 error, 2 bad usage, 3 no tab number left for a handoff.
+`;
+
+function fail(msg, code = 1) {
+    process.stderr.write(`kronik: ${msg}\n`);
+    process.exit(code);
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+
+try {
+    switch (cmd) {
+        case 'status': {
+            if (args.length !== 2 || !args[0] || !args[1]) fail('usage: kronik status <message> <label>', 2);
+            postStatus(args[0], args[1]);
+            break;
+        }
+        case 'fresh':
+            markFresh();
+            break;
+        case 'handoff': {
+            const { values, positionals } = parseArgs({
+                args,
+                allowPositionals: true,
+                options: {
+                    note: { type: 'string' },
+                    run: { type: 'string' },
+                    auto: { type: 'boolean' },
+                    harness: { type: 'string' },
+                    model: { type: 'string' },
+                    'no-worktree': { type: 'boolean' },
+                    'dry-run': { type: 'boolean' },
+                },
+            });
+            if (positionals.length > 1) fail('give one ticket key or PR (quote "PR 415")', 2);
+            await handoff({
+                ref: positionals[0],
+                note: values.note,
+                run: values.run?.replace(/^\//, ''),
+                auto: values.auto,
+                harness: values.harness,
+                model: values.model,
+                worktree: !values['no-worktree'],
+                dryRun: values['dry-run'],
+            });
+            break;
+        }
+        case 'check': {
+            const id = process.env.HERDR_WORKSPACE_ID;
+            const label = herdr.inHerdr() && id ? herdr.getWorkspace(id).label : null;
+            if (!workspaceConfig(loadConfig(), label)) fail(`Kronik isn't set up for workspace "${label ?? '(none)'}"`, 1);
+            break;
+        }
+        case 'relay': {
+            const sub = args[0] ?? 'status';
+            if (sub === 'run') await runRelay();
+            else if (sub === 'start') console.log(`relay running, pid ${ensureRelay()}`);
+            else if (sub === 'stop') console.log(stopRelay() ? 'relay stopped' : 'relay was not running');
+            else if (sub === 'status') {
+                const pid = relayPid();
+                console.log(pid ? `relay running, pid ${pid}, log ${logFile()}` : 'relay not running');
+                if (!pid) process.exit(1);
+            } else fail('usage: kronik relay start|stop|status|run', 2);
+            break;
+        }
+        case 'hook':
+            runHook();
+            break;
+        case '--version':
+        case '-v':
+            console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+            break;
+        case undefined:
+        case 'help':
+        case '--help':
+        case '-h':
+            process.stdout.write(USAGE);
+            break;
+        default:
+            fail(`unknown command "${cmd}"; see kronik --help`, 2);
+    }
+} catch (e) {
+    if (e instanceof UsageError || e.code?.startsWith?.('ERR_PARSE_ARGS')) fail(e.message, 2);
+    if (e instanceof NoTabError) fail(e.message, 3);
+    fail(e.message);
+}
