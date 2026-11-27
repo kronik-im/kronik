@@ -85,7 +85,7 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
         p += wtHint;
         if (note) p += ` Note from ${sender}: ${note}`;
     } else {
-        p = `You were started in this tab by ${sender}, using kronik handoff, to work on: ${note}.`;
+        p = `You were started in this tab by ${sender}, using kronik handoff, to work on: ${note.replace(/\.$/, '')}.`;
         p += ' Announce it, rename your tab and start, as the coordination skill describes.';
         p += wtHint;
     }

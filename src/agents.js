@@ -25,7 +25,7 @@ export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
 export function agentForPane(paneId, opts) {
     const pane = herdr.getPane(paneId);
     const agent = agentForTab(pane.tab_id, opts);
-    if (agent) rememberPane(paneId, agent.account);
+    if (agent) rememberPane(paneId, agent.account, pane.tab_id);
     return agent && { ...agent, pane };
 }
 
@@ -49,28 +49,32 @@ export function allAgents({ config = loadConfig() } = {}) {
             const account = accountFor(ws.account_prefix, n);
             if (!names.has(account)) continue;
             const cfg = converse.accountConfig(account, accounts);
-            rememberPane(pane.pane_id, account);
+            rememberPane(pane.pane_id, account, tab.tab_id);
             out.push({ tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner, pane });
         }
     }
     return out;
 }
 
-// Which account a pane belonged to, for when Herdr reports it closed and can
-// no longer say which tab it was in.
-function rememberPane(paneId, account) {
+// Which account and tab an agent's pane belonged to, for when Herdr reports
+// the pane or its tab closed and can no longer say. Closing a tab sends only
+// tab.closed, not pane.closed for its panes.
+function rememberPane(paneId, account, tabId) {
     const panes = readState('panes.json', {});
-    if (panes[paneId] === account) return;
-    panes[paneId] = account;
+    if (panes[paneId]?.account === account && panes[paneId]?.tab === tabId) return;
+    panes[paneId] = { account, tab: tabId };
     writeState('panes.json', panes);
 }
 
-export function forgetPane(paneId) {
+/** Forget the panes that match, and return their accounts. */
+function forget(match) {
     const panes = readState('panes.json', {});
-    const account = panes[paneId] ?? null;
-    if (account) {
-        delete panes[paneId];
-        writeState('panes.json', panes);
-    }
-    return account;
+    const gone = Object.entries(panes).filter(([id, p]) => match(id, p));
+    if (!gone.length) return [];
+    for (const [id] of gone) delete panes[id];
+    writeState('panes.json', panes);
+    return [...new Set(gone.map(([, p]) => p.account))];
 }
+
+export const forgetPane = (paneId) => forget((id) => id === paneId);
+export const forgetTab = (tabId) => forget((_, p) => p.tab === tabId);

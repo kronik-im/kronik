@@ -24,6 +24,10 @@ command = ["node", "bin/kronik.js", "hook"]
 on = "pane.closed"
 command = ["node", "bin/kronik.js", "hook"]
 
+[[events]]
+on = "tab.closed"
+command = ["node", "bin/kronik.js", "hook"]
+
 [[actions]]
 id = "relay-restart"
 title = "Kronik: restart the relay"

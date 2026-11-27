@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForTab, agentForPane, forgetPane } from './agents.js';
+import { agentForTab, agentForPane, forgetPane, forgetTab } from './agents.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
@@ -78,12 +78,15 @@ export function bridgeStatus(paneId, agentStatus) {
 }
 
 /**
- * The agent in a pane has gone (the pane closed, or the agent exited): log
- * its account out, so the room stops showing it as there.
+ * The agent in a pane, or in any pane of a tab, has gone (the pane or tab
+ * closed, or the agent exited): log its account out, so the room stops
+ * showing it as there.
  */
-export function agentGone(paneId) {
-    const account = forgetPane(paneId);
-    if (!account) return;
+export function agentGone({ paneId, tabId }) {
+    for (const account of paneId ? forgetPane(paneId) : forgetTab(tabId)) logOut(account);
+}
+
+function logOut(account) {
     try {
         converse.stopDaemon(account);
     } catch (e) {

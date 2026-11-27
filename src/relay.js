@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { allAgents } from './agents.js';
-import { stateDir, readState } from './config.js';
+import { stateDir, readState, writeState } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
 import { enqueue, flush, pending } from './queue.js';
 
@@ -22,6 +22,7 @@ const TICK_MS = 5_000;
 const RECONCILE_MS = 15_000;
 const OCCUPANTS_TTL_MS = 60_000;
 const WATCH_RESTART_MS = 5_000;
+const SEEN_IDS_KEPT = 500;
 
 const pidFile = () => join(stateDir(), 'relay.pid');
 export const logFile = () => join(stateDir(), 'relay.log');
@@ -131,9 +132,22 @@ export async function runRelay() {
         return ids ?? new Set();
     };
 
+    // Ids of the messages already judged, per account. `converse watch` can
+    // print a message again after its daemon reconnects, and by then the
+    // rules may say otherwise (a new delegate, say), so each message is
+    // judged once. Kept in a file, so a restarted relay remembers too.
+    const judged = (account, id) => {
+        const file = `judged/${account}.json`;
+        const ids = readState(file, []);
+        if (ids.includes(id)) return true;
+        ids.push(id);
+        writeState(file, ids.slice(-SEEN_IDS_KEPT));
+        return false;
+    };
+
     const onMessage = (account, msg) => {
         const agent = agents.get(account);
-        if (!agent) return;
+        if (!agent || !msg.id || judged(account, msg.id)) return;
         const ctx = {
             nick: agent.nick,
             room: agent.room,

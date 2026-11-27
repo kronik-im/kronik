@@ -25,6 +25,7 @@ export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.e
     if (event === 'startup') return startup();
 
     const data = json ? (JSON.parse(json).data ?? {}) : {};
+    if (event === 'tab.closed') return data.tab_id && agentGone({ tabId: data.tab_id });
     const pane = data.pane_id;
     if (!pane) return;
     switch (event) {
@@ -37,11 +38,11 @@ export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.e
             return;
         }
         case 'pane.agent_detected':
-            if (data.released) agentGone(pane);
+            if (data.released) agentGone({ paneId: pane });
             else ensureRelay();
             return;
         case 'pane.closed':
-            agentGone(pane);
+            agentGone({ paneId: pane });
             return;
     }
 }
