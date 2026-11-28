@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Rename this Herdr tab and post a status message to the workspace MUC, keeping
+# the tab's "N. " prefix. See ../SKILL.md, "Tab name".
+#
+# The rename comes first and doesn't depend on XMPP: the tab bar has to stay
+# right when the daemon is down or the room can't be reached.
+set -uo pipefail
+
+self="${0##*/}"
+
+usage() {
+    echo "Usage: $self <message> <label>" >&2
+    echo "  Renames this Herdr tab to <label>, keeping the tab's \"N. \" prefix, then" >&2
+    echo "  posts <message> to the workspace MUC. <label> is the text after the prefix." >&2
+    exit 2
+}
+
+[[ $# -eq 2 && -n "$1" && -n "$2" ]] || usage
+message="$1"
+label="$2"
+
+# Accept a label given with a prefix ("4. CSH-175") without doubling it.
+label="$(printf '%s' "$label" | sed -E 's/^[0-9]+\. //')"
+if (( ${#label} > 20 )); then
+    echo "$self: label \"$label\" is ${#label} characters; keep it to 20 or fewer." >&2
+    exit 2
+fi
+
+# See ../SKILL.md, "Where this applies".
+sh "$(dirname "$(readlink -f "$0")")/coord-workspace-check" || exit 2
+
+rename_tab() {
+    if [[ "${HERDR_ENV:-}" != 1 || -z "${HERDR_TAB_ID:-}" ]]; then
+        echo "$self: not in a Herdr tab, so the tab was not renamed." >&2
+        return 0
+    fi
+    local current prefix
+    current="$(herdr tab get "$HERDR_TAB_ID" | jq -r '.result.tab.label')" || {
+        echo "$self: could not read the tab label, so the tab was not renamed." >&2
+        return 1
+    }
+    # A cleared tab may be labelled "5." rather than "5. ".
+    prefix="$(printf '%s' "$current" | grep -oE '^[0-9]+\.' || true)"
+    [ -n "$prefix" ] && prefix="$prefix "
+    herdr tab rename "$HERDR_TAB_ID" "${prefix}${label}" >/dev/null || {
+        echo "$self: could not rename the tab." >&2
+        return 1
+    }
+    echo "Renamed tab to \"${prefix}${label}\""
+}
+
+rename_tab
+rename_status=$?
+
+# Outside a sandbox the room may only be in the account's config.
+room="${CONVERSE_ROOM:-}"
+if [[ -z "$room" && -n "${CONVERSE_ACCOUNT:-}" ]]; then
+    room="$(jq -r '.policy.rooms[0] // empty' \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/converse/accounts/$CONVERSE_ACCOUNT.json" 2>/dev/null || true)"
+fi
+if [[ -z "$room" ]]; then
+    echo "$self: no workspace MUC known, so nothing was posted; see \"Coordination layer\" in SKILL.md." >&2
+    exit 2
+fi
+
+converse send "$room" "$message"
+send_status=$?
+if (( send_status != 0 )); then
+    echo "$self: the post did not go through (converse exit $send_status)." >&2
+    exit "$send_status"
+fi
+exit "$rename_status"
