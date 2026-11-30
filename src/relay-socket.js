@@ -15,6 +15,10 @@ import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const MAX_LINE = 64 * 1024;
+// A client gets this long to send its request line, and a socket this many
+// connections at once, so that one agent can't use up the relay's files.
+export const LINE_TIMEOUT_MS = 10_000;
+export const MAX_CONNECTIONS = 4;
 const SHOWS = ['chat', 'dnd', 'away'];
 
 /** The relay took the request but didn't answer in time. */
@@ -82,6 +86,7 @@ export function listen(path, onRequest) {
         conn.setEncoding('utf8');
         conn.on('error', () => {}); // The client went away.
         conn.on('close', () => gone.abort());
+        conn.setTimeout(LINE_TIMEOUT_MS, () => answered || conn.destroy());
         conn.on('data', async (chunk) => {
             if (answered) return;
             buf += chunk;
@@ -92,6 +97,7 @@ export function listen(path, onRequest) {
             }
             if (nl > MAX_LINE) return conn.destroy();
             answered = true;
+            conn.setTimeout(0); // A handoff takes a while.
             let answer;
             try {
                 answer = await onRequest(buf.slice(0, nl), gone.signal);
@@ -101,6 +107,7 @@ export function listen(path, onRequest) {
             conn.end(`${JSON.stringify(answer)}\n`);
         });
     });
+    server.maxConnections = MAX_CONNECTIONS;
     return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(path, () => {

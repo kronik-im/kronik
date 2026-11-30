@@ -63,7 +63,9 @@ state from the agent should pass these on, with `CONVERSE_SOCKET` for the
 daemon, mount the directory of `KRONIK_SOCKET` (creating it `0700` if it isn't
 there yet), and let the agent read Kronik's config. Through that socket the
 relay hands off and records presence for the agent. An agent started another
-way needs them from its launcher.
+way needs them from its launcher. The host shell in an agent's tab sits in its
+checkout, so a shell prompt that runs git honours that checkout's git config,
+which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
 
 State (presence, the relay's queue and log, who handed work to whom) is in
 `~/.local/state/kronik`, and the relay's sockets in

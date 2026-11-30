@@ -92,7 +92,15 @@ try {
                     if (e instanceof NoAnswerError) {
                         fail(`${e.message}. The handoff may still start, so check the tabs before trying again.`);
                     }
-                    fail(`Kronik's relay can't be reached at ${socket}: ${e.message}`);
+                    // No relay: hand off here, which works where Kronik's
+                    // state can be read.
+                    const unreachable = `Kronik's relay can't be reached at ${socket} (${e.message})`;
+                    try {
+                        console.log((await handoff(opts)).output);
+                    } catch (local) {
+                        fail(`${unreachable}, and handing off here failed: ${local.message}`, exitCodeFor(local));
+                    }
+                    break;
                 }
                 if (!answer.ok) fail(answer.error?.message ?? 'the relay refused the handoff', answer.error?.exit ?? 1);
                 console.log(answer.result.output);

@@ -248,7 +248,9 @@ export async function handoff(opts, from = fromHere) {
         CONVERSE_ACCOUNT: account,
         ...(cfg.room && { CONVERSE_ROOM: cfg.room }),
         ...(cfg.owner && { CONVERSE_OWNER: cfg.owner }),
-        KRONIK_SOCKET: socketPath(account),
+        // Only a launcher can keep Kronik's state from the agent, so only
+        // its agents ask the relay; the others hand off themselves.
+        ...(ws.launcher && { KRONIK_SOCKET: socketPath(account) }),
     };
 
     if (opts.run && !skillInstalled(harness, opts.run, cwd)) {

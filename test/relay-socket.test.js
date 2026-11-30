@@ -13,7 +13,9 @@ process.env.KRONIK_STATE_DIR = join(root, 'state');
 process.env.KRONIK_CONFIG_DIR = join(root, 'config');
 process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 
-const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE } = await import('../src/relay-socket.js');
+const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, LINE_TIMEOUT_MS } = await import(
+    '../src/relay-socket.js'
+);
 const { answerRequest, syncSockets } = await import('../src/relay.js');
 const { handoff, fromAgent, UsageError, NoTabError } = await import('../src/handoff.js');
 const { socketPath } = await import('../src/config.js');
@@ -47,6 +49,25 @@ test('the sockets are for each configured prefix, from tab 1 to max_tabs', () =>
         'kronik-tab-1',
         'csh-tab-3',
     ]);
+});
+
+test('a client that sends no line is dropped, and a socket takes few connections', async () => {
+    const path = join(root, 'slow', 'sock');
+    const server = await listen(path, async () => ({ ok: true }));
+    try {
+        assert.equal(server.maxConnections, MAX_CONNECTIONS);
+        const started = Date.now();
+        await new Promise((resolve) => {
+            const conn = createConnection(path);
+            conn.on('error', () => {});
+            conn.on('close', resolve);
+            conn.write('{"method":');
+        });
+        const took = Date.now() - started;
+        assert.ok(took >= LINE_TIMEOUT_MS - 500 && took < LINE_TIMEOUT_MS + 5000, `closed after ${took}ms`);
+    } finally {
+        unlisten(server, path);
+    }
 });
 
 test('a socket is 0600 in a 0700 directory, answers one line, and drops an endless one', async () => {
@@ -90,7 +111,9 @@ test('the relay keeps a socket per configured account, and removes those of acco
         assert.ok(existsSync(join(run, 'not-an-account', 'sock')), 'what is not named like an account is left alone');
         assert.deepEqual((await request(socketPath('sync-tab-2'), 'presence', { show: 'chat' })).result, { account: 'sync-tab-2' });
 
+        rmSync(socketPath('sync-tab-1')); // Something cleaned the runtime dir.
         await syncSockets(sockets, ['sync-tab-1'], onRequest, { config });
+        assert.ok(existsSync(socketPath('sync-tab-1')), 'a socket file that went is made again');
         assert.deepEqual([...sockets.keys()], ['sync-tab-1']);
         assert.ok(!existsSync(socketPath('sync-tab-2')));
         assert.ok(existsSync(join(run, 'sync-tab-2')));
@@ -146,7 +169,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const bin = join(root, 'bin');
     mkdirSync(bin);
     mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
     const accounts = ['test-tab-1', 'test-tab-2'].map((name) => {
         const config = join(root, `${name}.json`);
         writeFileSync(config, JSON.stringify({ owner: 'me@example.org', policy: { rooms: ['test@muc.example.org'] } }));
@@ -182,6 +205,11 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(r.output, new RegExp(`KRONIK_SOCKET=${socketPath('test-tab-2')}`));
 
     assert.throws(() => fromAgent('test-tab-2'), /no agent is running in the tab for test-tab-2/);
+
+    // Without a launcher, nothing hides Kronik's state, so no socket.
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    const bare = await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'));
+    assert.doesNotMatch(bare.output, /KRONIK_SOCKET/);
 
     // The pane's directory as it is: no git runs there on the host.
     writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = /nonexistent\n\tbare = maybe\n');

@@ -7,7 +7,7 @@
 // time, so a relay that died is back within seconds.
 
 import { spawn } from 'node:child_process';
-import { openSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { existsSync, openSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -120,6 +120,14 @@ export async function answerRequest(
 export async function syncSockets(sockets, accountNames, onRequest, { config = loadConfig(), log = () => {} } = {}) {
     const wanted = new Set(socketAccounts(config, accountNames));
     for (const account of wanted) {
+        const server = sockets.get(account);
+        // A socket file something else removed, such as a cleaner of the
+        // runtime dir: listen again.
+        if (server && !existsSync(socketPath(account))) {
+            server.close();
+            sockets.delete(account);
+            log(`${account}: socket file gone, listening again`);
+        }
         if (sockets.has(account)) continue;
         sockets.set(account, null);
         try {
@@ -264,8 +272,15 @@ export async function runRelay() {
     // One handoff at a time, so that two can't take the same tab. One whose
     // client hung up while it waited is dropped, so that a retry after a
     // timeout doesn't start a second agent.
-    const oneAtATime = (opts, from, signal) => {
+    // And one waiting per account, so that one agent can't hold up the rest.
+    const waiting = new Set();
+    const oneAtATime = (opts, from, signal, account) => {
+        if (waiting.has(account)) {
+            return Promise.reject(new Error('this agent has a handoff waiting already; try again when it is done'));
+        }
+        waiting.add(account);
         const done = handoffs.then(() => {
+            waiting.delete(account);
             if (signal?.aborted) throw new Error('the asker hung up before the handoff started, so it was dropped');
             return handoff(opts, from);
         });
@@ -273,7 +288,8 @@ export async function runRelay() {
         return done;
     };
     const onRequest = async (account, line, signal) => {
-        const a = await answerRequest(account, line, { runHandoff: oneAtATime, signal });
+        const runHandoff = (opts, from, s) => oneAtATime(opts, from, s, account);
+        const a = await answerRequest(account, line, { runHandoff, signal });
         const said = a.ok ? (a.result.output?.split('\n')[0] ?? 'presence recorded') : `refused (${a.error.exit}): ${a.error.message}`;
         log(`${account}: ${said}`);
         return a;
@@ -312,6 +328,7 @@ export async function runRelay() {
         log(`stopping: ${why}`);
         for (const child of watchers.values()) child.kill();
         for (const [account, server] of sockets) unlisten(server, socketPath(account));
+        rmSync(join(stateDir(), 'relay.json'), { force: true });
         try {
             if (Number(readFileSync(pidFile(), 'utf8')) === process.pid) rmSync(pidFile());
         } catch {
