@@ -62,14 +62,20 @@ export function coordinationAllowed(env = process.env) {
 }
 
 // Whether Kronik (the Herdr plugin) is set up for this workspace: `kronik
-// check` exits 0. False when kronik isn't installed.
+// check` exits 0. False when kronik isn't installed. Asked once per env, since
+// a session start needs it in several places.
+const kronikChecks = new WeakMap();
 export function kronikApplies(env = process.env) {
-  try {
-    execFileSync("kronik", ["check"], { env, timeout: 5000, stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+  if (!kronikChecks.has(env)) {
+    let applies = true;
+    try {
+      execFileSync("kronik", ["check"], { env, timeout: 5000, stdio: "ignore" });
+    } catch {
+      applies = false;
+    }
+    kronikChecks.set(env, applies);
   }
+  return kronikChecks.get(env);
 }
 
 // What a converse account may be called (its config file's name).
@@ -78,7 +84,8 @@ const ACCOUNT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 // The XMPP account, workspace MUC and user's JID for this Herdr tab, as one
 // line for the coordination skill. Inside a sandbox started with
 // ALLOW_CONVERSE=1 they come from CONVERSE_ACCOUNT, CONVERSE_ROOM and
-// CONVERSE_OWNER. Otherwise the account is "<workspace>-tab-<N>", from the
+// CONVERSE_OWNER. Where Kronik applies, `kronik account` names it. Otherwise
+// the account is "<workspace>-tab-<N>", from the
 // Herdr workspace label and the "N. " prefix of the tab label, and the room and
 // JID come from that account's config, read here for those two fields only.
 // Outside a sandbox, CONVERSE_ACCOUNT is exported for the session's commands
@@ -88,6 +95,15 @@ function converseContext(env = process.env) {
   let account = env.CONVERSE_ACCOUNT || "";
   let room = env.CONVERSE_ROOM || "";
   let owner = env.CONVERSE_OWNER || "";
+  if (!account && kronikApplies(env)) {
+    // Kronik knows the workspace's account prefix, and its entry survives a
+    // rename, so ask it rather than build the name from the labels.
+    try {
+      account = execFileSync("kronik", ["account"], { env, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return ""; // Kronik applies, but this tab has no account.
+    }
+  }
   if (!account) {
     const herdr = (...args) =>
       JSON.parse(execFileSync(env.HERDR_BIN_PATH || "herdr", args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }));

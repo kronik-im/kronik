@@ -1,3 +1,4 @@
 node_modules/
 tags
 .claude/settings.local.json
+.claude/worktrees/

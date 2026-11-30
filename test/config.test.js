@@ -1,0 +1,111 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const stateDir = mkdtempSync(join(tmpdir(), 'kronik-'));
+process.env.KRONIK_STATE_DIR = stateDir;
+after(() => rmSync(stateDir, { recursive: true, force: true }));
+
+const { resolveWorkspace, workspaceConfig, notSetUp } = await import('../src/config.js');
+
+const config = { workspaces: { 'Kronik test': { account_prefix: 'kronik-test' }, Cashier: {} } };
+const ws = (workspace_id, label) => ({ workspace_id, label });
+const live = (...ids) => new Set(ids);
+const pinDir = join(stateDir, 'workspaces');
+const pin = (id, key) => {
+    mkdirSync(pinDir, { recursive: true });
+    writeFileSync(join(pinDir, `${id}.json`), JSON.stringify(key));
+};
+
+test('a workspace matches by label, and is pinned to that entry', () => {
+    assert.deepEqual(resolveWorkspace(config, ws('wJ', 'Kronik test'), {}, live('wJ')), {
+        key: 'Kronik test',
+        pins: { wJ: 'Kronik test' },
+    });
+});
+
+test('a renamed workspace keeps its entry', () => {
+    const pins = { wJ: 'Kronik test' };
+    assert.deepEqual(resolveWorkspace(config, ws('wJ', 'Kronik'), pins, live('wJ')), { key: 'Kronik test', pins });
+});
+
+test('a workspace that is not listed, and has no pin, gets nothing', () => {
+    assert.equal(resolveWorkspace(config, ws('wX', 'Other'), {}, live('wX')).key, null);
+    assert.equal(resolveWorkspace(config, null, {}, live()).key, null);
+});
+
+test('while the pinned workspace exists, no other one takes its entry by label', () => {
+    const pins = { wJ: 'Kronik test' };
+    assert.deepEqual(resolveWorkspace(config, ws('wK', 'Kronik test'), pins, live('wJ', 'wK')), {
+        key: null,
+        pins,
+        heldBy: 'wJ',
+    });
+});
+
+test('pins to workspaces Herdr no longer lists are dropped, so a reused id inherits nothing', () => {
+    // wJ was closed (Herdr lists only wA), then a new workspace gets the label.
+    const r = resolveWorkspace(config, ws('wK', 'Kronik test'), { wJ: 'Kronik test', wA: 'Cashier' }, live('wK', 'wA'));
+    assert.deepEqual(r, { key: 'Kronik test', pins: { wA: 'Cashier', wK: 'Kronik test' } });
+    // A new, unlisted workspace that got a closed one's id gets nothing.
+    assert.deepEqual(resolveWorkspace(config, ws('wJ', 'Scratch'), { wJ: 'Kronik test' }, live()), { key: null, pins: {} });
+});
+
+test('with no list from Herdr, every pin is kept', () => {
+    const pins = { wJ: 'Kronik test', wA: 'Cashier' };
+    assert.deepEqual(resolveWorkspace(config, ws('wJ', 'Kronik'), pins, null), { key: 'Kronik test', pins });
+});
+
+test('a pin to an entry that was removed from the config falls back to the label', () => {
+    const renamed = { workspaces: { Kronik: { account_prefix: 'kronik-test' } } };
+    assert.deepEqual(resolveWorkspace(renamed, ws('wJ', 'Kronik'), { wJ: 'Kronik test' }, live('wJ')), {
+        key: 'Kronik',
+        pins: { wJ: 'Kronik' },
+    });
+    assert.deepEqual(resolveWorkspace(renamed, ws('wJ', 'Other'), { wJ: 'Kronik test' }, live('wJ')), {
+        key: null,
+        pins: {},
+    });
+});
+
+test('workspaceConfig keeps one pin file per workspace, and the entry key gives the accounts', () => {
+    rmSync(pinDir, { recursive: true, force: true });
+    pin('wA', 'Cashier');
+    const herdrList = [ws('wJ', 'Kronik test'), ws('wA', 'Cashier')];
+    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList }).account_prefix, 'kronik-test');
+    assert.equal(JSON.parse(readFileSync(join(pinDir, 'wJ.json'), 'utf8')), 'Kronik test');
+    const after = workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik'), ws('wA', 'Cashier')] });
+    assert.deepEqual(after, { label: 'Kronik test', account_prefix: 'kronik-test', launcher: null });
+    // wA closed: its pin goes.
+    workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik')] });
+    assert.deepEqual(readdirSync(pinDir).sort(), ['wJ.json']);
+});
+
+test('notSetUp says when another workspace holds the entry', () => {
+    rmSync(pinDir, { recursive: true, force: true });
+    pin('wJ', 'Kronik test');
+    const both = [ws('wJ', 'Kronik'), ws('wK', 'Kronik test')];
+    assert.equal(workspaceConfig(config, ws('wK', 'Kronik test'), { live: both }), null);
+    assert.match(notSetUp(config, ws('wK', 'Kronik test'), { live: both }), /belongs to another Herdr workspace \(wJ\)/);
+    assert.equal(notSetUp(config, ws('wX', 'Other'), { live: both }), `Kronik isn't set up for workspace "Other"`);
+});
+
+test('a pin file holding junk is ignored', () => {
+    rmSync(pinDir, { recursive: true, force: true });
+    pin('wJ', null);
+    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: [ws('wJ', 'Kronik test')] }).label, 'Kronik test');
+});
+
+test('a state dir that cannot be written still resolves, unsaved', () => {
+    rmSync(pinDir, { recursive: true, force: true });
+    mkdirSync(pinDir);
+    chmodSync(pinDir, 0o500);
+    try {
+        assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: [ws('wJ', 'Kronik test')] }).label, 'Kronik test');
+        assert.deepEqual(readdirSync(pinDir), []);
+    } finally {
+        chmodSync(pinDir, 0o700);
+    }
+});

@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { loadConfig, workspaceConfig, readState, writeState } from './config.js';
+import { loadConfig, workspaceConfig, notSetUp, readState, writeState } from './config.js';
 import { agentForTab } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
@@ -179,8 +179,8 @@ export async function handoff(opts) {
     if (!herdr.inHerdr() || !process.env.HERDR_WORKSPACE_ID) throw new Error('not in a Herdr workspace');
     const config = loadConfig();
     const workspace = herdr.getWorkspace(process.env.HERDR_WORKSPACE_ID);
-    const ws = workspaceConfig(config, workspace.label);
-    if (!ws) throw new Error(`Kronik isn't set up for workspace "${workspace.label}"`);
+    const ws = workspaceConfig(config, workspace);
+    if (!ws) throw new Error(notSetUp(config, workspace));
 
     const accounts = converse.listAccounts();
     const asker = process.env.HERDR_TAB_ID ? agentForTab(process.env.HERDR_TAB_ID, { config, accounts }) : null;

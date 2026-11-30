@@ -12,13 +12,16 @@
 //   }
 //
 // A workspace is listed by its Herdr label. Kronik does nothing in workspaces
-// that aren't listed. account_prefix defaults to the label in lowercase, so
+// that aren't listed. Kronik pins each workspace's Herdr id to its entry the
+// first time it sees it (in $XDG_STATE_HOME/kronik/workspaces/), so
+// renaming the workspace in Herdr afterwards keeps the entry. account_prefix defaults to the label in lowercase, so
 // tab 3 of "Converse" is the XMPP account converse-tab-3. launcher, when set,
 // starts each agent (`<launcher> <harness> -- <args>`), such as a sandbox.
 
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import * as herdr from './herdr.js';
 
 const xdg = (name, fallback) => process.env[name] || join(homedir(), fallback);
 
@@ -35,17 +38,102 @@ export function loadConfig() {
     return { workspaces: raw.workspaces ?? {}, max_tabs: raw.max_tabs ?? 10 };
 }
 
-/** The settings of a workspace by its Herdr label, or null when Kronik doesn't apply there. */
-export function workspaceConfig(config, label) {
-    if (!label || !Object.hasOwn(config.workspaces, label)) return null;
-    const ws = config.workspaces[label] ?? {};
+/**
+ * Which config entry a Herdr workspace uses, by the workspace's id or label.
+ * Pure: `pins` maps workspace ids to config keys, and comes back updated.
+ *
+ * A workspace keeps the entry it was pinned to, so renaming it in Herdr
+ * changes nothing. One with no pin matches by label, and is then pinned. While
+ * the workspace an entry is pinned to exists, no other one may take that entry
+ * by label: two workspaces on one entry would share its XMPP accounts.
+ *
+ * @param {{ workspaces: object }} config
+ * @param {{ workspace_id: string, label: string } | null} workspace
+ * @param {Record<string, string>} pins
+ * @param {Set<string> | null} live The ids of the workspaces Herdr has now, or
+ *   null when that isn't known. When known, pins to other ids are dropped, so
+ *   that an id Herdr hands out again doesn't inherit a closed workspace's entry.
+ * @returns {{ key: string | null, pins: Record<string, string>, heldBy?: string }}
+ *   `heldBy` is the id of the workspace holding the entry this one's label names.
+ */
+export function resolveWorkspace(config, workspace, pins, live) {
+    const has = (key) => typeof key === 'string' && Object.hasOwn(config.workspaces, key);
+    const kept = Object.fromEntries(Object.entries(pins).filter(([k, v]) => has(v) && (!live || live.has(k))));
+    if (!workspace) return { key: null, pins: kept };
+    const { workspace_id: id, label } = workspace;
+    if (kept[id]) return { key: kept[id], pins: kept };
+    if (!has(label)) return { key: null, pins: kept };
+    const holder = Object.keys(kept).find((k) => kept[k] === label);
+    if (holder) return { key: null, pins: kept, heldBy: holder };
+    return { key: label, pins: { ...kept, [id]: label } };
+}
+
+/**
+ * The settings of a Herdr workspace ({ workspace_id, label }), or null when
+ * Kronik doesn't apply there. `label` is the config entry's key, which is the
+ * workspace's label when it was first seen: a later rename doesn't change it,
+ * nor the accounts it gives. `live` is Herdr's list of workspaces, fetched
+ * when not given.
+ */
+export function workspaceConfig(config, workspace, { live } = {}) {
+    const { key } = pinWorkspace(config, workspace, live);
+    if (key === null) return null;
+    const ws = config.workspaces[key] ?? {};
     const launcher = ws.launcher ? ws.launcher.replace(/^~(?=\/)/, homedir()) : null;
-    return { label, account_prefix: ws.account_prefix ?? label.toLowerCase(), launcher };
+    return { label: key, account_prefix: ws.account_prefix ?? key.toLowerCase(), launcher };
+}
+
+/** Why Kronik doesn't apply in a workspace, for an error message. */
+export function notSetUp(config, workspace, { live } = {}) {
+    const label = workspace?.label ?? '(none)';
+    const { heldBy } = pinWorkspace(config, workspace, live);
+    if (heldBy) return `Kronik's entry "${label}" belongs to another Herdr workspace (${heldBy}), so it isn't set up for this one`;
+    return `Kronik isn't set up for workspace "${label}"`;
+}
+
+// One file per pinned workspace, workspaces/<id>.json holding its entry's key,
+// so that a change is one atomic rename and no lock is needed: the relay,
+// hooks and commands write at once, but each only for the workspaces it sees.
+const PIN_DIR = 'workspaces';
+
+function readPins() {
+    const pins = {};
+    let names = [];
+    try {
+        names = readdirSync(join(stateDir(), PIN_DIR));
+    } catch {
+        return pins; // None yet.
+    }
+    for (const name of names.filter((n) => n.endsWith('.json'))) {
+        const key = readState(join(PIN_DIR, name), null);
+        if (typeof key === 'string') pins[name.slice(0, -'.json'.length)] = key;
+    }
+    return pins;
+}
+
+function pinWorkspace(config, workspace, live) {
+    const pins = readPins();
+    const result = resolveWorkspace(config, workspace, pins, liveIds(live));
+    try {
+        for (const [id, key] of Object.entries(result.pins)) if (pins[id] !== key) writeState(join(PIN_DIR, `${id}.json`), key);
+        for (const id of Object.keys(pins)) if (!(id in result.pins)) rmSync(join(stateDir(), PIN_DIR, `${id}.json`), { force: true });
+    } catch {
+        // A state dir we can't write, as in some sandboxes: the lookup stands, unsaved.
+    }
+    return result;
+}
+
+function liveIds(live) {
+    try {
+        return new Set((live ?? herdr.listWorkspaces()).map((w) => w.workspace_id));
+    } catch {
+        return null; // Can't tell: keep every pin.
+    }
 }
 
 export function readState(name, fallback) {
     try {
-        return JSON.parse(readFileSync(join(stateDir(), name), 'utf8'));
+        return JSON.parse(readFileSync(join(stateDir(), name), 'utf8')) ?? fallback;
     } catch {
         return fallback;
     }

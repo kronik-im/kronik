@@ -13,7 +13,7 @@ import { tabNumber, nickFor, accountFor } from './naming.js';
 export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
     const tab = herdr.getTab(tabId);
     const workspace = herdr.getWorkspace(tab.workspace_id);
-    const ws = workspaceConfig(config, workspace.label);
+    const ws = workspaceConfig(config, workspace);
     const n = tabNumber(tab.label);
     if (!ws || n === null || n > config.max_tabs) return null;
     const account = accountFor(ws.account_prefix, n);
@@ -36,12 +36,12 @@ export function agentForPane(paneId, opts) {
 export function allAgents({ config = loadConfig() } = {}) {
     const accounts = converse.listAccounts();
     const names = new Set(accounts.map((a) => a.name));
-    const workspaces = herdr.listWorkspaces().filter((w) => workspaceConfig(config, w.label));
+    const live = herdr.listWorkspaces();
+    const workspaces = live.map((w) => [w, workspaceConfig(config, w, { live })]).filter(([, ws]) => ws);
     const panes = herdr.listPanes();
     const tabs = herdr.listTabs();
     const out = [];
-    for (const workspace of workspaces) {
-        const ws = workspaceConfig(config, workspace.label);
+    for (const [workspace, ws] of workspaces) {
         for (const tab of tabs.filter((t) => t.workspace_id === workspace.workspace_id)) {
             const n = tabNumber(tab.label);
             const pane = herdr.agentPane(panes, tab.tab_id);

@@ -5,7 +5,8 @@ import { postStatus, markFresh } from '../src/status.js';
 import { handoff, UsageError, NoTabError } from '../src/handoff.js';
 import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
-import { loadConfig, workspaceConfig } from '../src/config.js';
+import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
+import { agentForTab } from '../src/agents.js';
 import * as herdr from '../src/herdr.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
@@ -28,6 +29,7 @@ Commands:
                       --no-worktree      start in the checkout, not a worktree
                       --dry-run          print what would be started
   check             Exit 0 if Kronik is set up for this Herdr workspace
+  account           Print this tab's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
                     Manage the relay, which types room messages into panes
   hook              Run by the Herdr plugin's hooks
@@ -81,8 +83,20 @@ try {
         }
         case 'check': {
             const id = process.env.HERDR_WORKSPACE_ID;
-            const label = herdr.inHerdr() && id ? herdr.getWorkspace(id).label : null;
-            if (!workspaceConfig(loadConfig(), label)) fail(`Kronik isn't set up for workspace "${label ?? '(none)'}"`, 1);
+            const workspace = herdr.inHerdr() && id ? herdr.getWorkspace(id) : null;
+            const config = loadConfig();
+            const ws = workspaceConfig(config, workspace);
+            if (!ws) fail(notSetUp(config, workspace), 1);
+            if (ws.label !== workspace.label) {
+                console.error(`kronik: workspace "${workspace.label}" uses the config entry "${ws.label}", from before it was renamed`);
+            }
+            break;
+        }
+        case 'account': {
+            const tab = herdr.inHerdr() ? process.env.HERDR_TAB_ID : null;
+            const agent = tab ? agentForTab(tab) : null;
+            if (!agent) fail('no XMPP account for this tab', 1);
+            console.log(agent.account);
             break;
         }
         case 'relay': {
