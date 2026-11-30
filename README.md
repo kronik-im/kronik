@@ -55,7 +55,12 @@ Tab `N` of a workspace uses the converse account `<account_prefix>-tab-N`
 first room) and the owner, and needs `"policy": { "presence": true }` for the
 status bridge.
 
-`launcher`, when set, starts each agent: `<launcher> <harness> -- <args>`.
+`launcher`, when set, starts each agent `kronik handoff` starts:
+`<launcher> <harness> -- <args>`, with `CONVERSE_ACCOUNT` set, and
+`CONVERSE_ROOM` and `CONVERSE_OWNER` when the account's config names a room
+and an owner. A launcher that hides the converse configs from the agent should
+pass these on, with `CONVERSE_SOCKET` for the daemon, and let the agent read
+Kronik's config. An agent started another way needs them from its launcher.
 
 State (presence, the relay's queue and log, who handed work to whom) is in
 `~/.local/state/kronik`. `kronik relay status` shows the relay's pid and log.

@@ -182,7 +182,12 @@ export async function handoff(opts) {
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
 
-    const accounts = converse.listAccounts();
+    const accounts = converse.visibleAccounts();
+    if (!accounts.length) {
+        throw new Error(
+            "no converse accounts can be read here: none are set up yet, or this agent has only its daemon's socket",
+        );
+    }
     const asker = process.env.HERDR_TAB_ID ? agentForTab(process.env.HERDR_TAB_ID, { config, accounts }) : null;
     const sender = asker?.nick ?? 'another agent';
     const names = new Set(accounts.map((a) => a.name));

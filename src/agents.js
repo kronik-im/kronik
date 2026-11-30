@@ -17,9 +17,9 @@ export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
     const n = tabNumber(tab.label);
     if (!ws || n === null || n > config.max_tabs) return null;
     const account = accountFor(ws.account_prefix, n);
-    const cfg = converse.accountConfig(account, accounts ?? converse.listAccounts());
+    const cfg = converse.accountConfig(account, accounts ?? converse.visibleAccounts());
     if (!cfg) return null;
-    return { tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner };
+    return { tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner, fromEnv: Boolean(cfg.fromEnv) };
 }
 
 export function agentForPane(paneId, opts) {

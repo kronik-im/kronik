@@ -11,9 +11,14 @@ import { showFor, isWaitingOnUser } from './presence.js';
 const presenceFile = (account) => `presence/${account}.json`;
 export const readPresence = (account) => readState(presenceFile(account), { show: null, text: '' });
 
-function setPresence(account, show, text) {
-    converse.setPresence(account, show, text);
-    writeState(presenceFile(account), { show, text });
+/**
+ * Set the show and record it, for the bridge. The text is left to the daemon,
+ * which keeps the one it has: the agent may have set it from where Kronik's
+ * state can't be written, so Kronik never writes it back.
+ */
+function setShow(account, show) {
+    converse.setPresence(account, show);
+    writeState(presenceFile(account), { ...readPresence(account), show });
 }
 
 const warn = (msg) => process.stderr.write(`kronik: ${msg}\n`);
@@ -34,18 +39,29 @@ export function postStatus(message, label) {
 
     const agent = agentForTab(tabId);
     if (!agent) throw new Error("Kronik isn't set up for this workspace or tab, so nothing was posted");
-    if (!agent.room) throw new Error(`the account ${agent.account} has no room in its send policy`);
-    // In a sandbox only the agent's own daemon socket is reachable, so the
-    // CLI must use the environment's account rather than name one.
+    if (!agent.room) {
+        throw new Error(
+            agent.fromEnv
+                ? `CONVERSE_ROOM isn't set, so there is no room to post to`
+                : `the account ${agent.account} has no room in its send policy`,
+        );
+    }
+    // With only the agent's own daemon socket (CONVERSE_SOCKET), the CLI must
+    // use the environment's account rather than name one.
     const account = process.env.CONVERSE_SOCKET ? null : agent.account;
     console.log(converse.send(account, agent.room, message).trim());
 
     const show = isWaitingOnUser(message) ? 'away' : 'dnd';
     try {
         converse.setPresence(account, show, message);
-        writeState(presenceFile(agent.account), { show, text: message });
     } catch (e) {
         warn(`the presence was not set: ${e.message}`);
+        return;
+    }
+    try {
+        writeState(presenceFile(agent.account), { show, text: message });
+    } catch {
+        // A state dir this agent can't write: the room still has it.
     }
 }
 
@@ -54,7 +70,11 @@ export function markFresh() {
     const agent = process.env.HERDR_TAB_ID && agentForTab(process.env.HERDR_TAB_ID);
     if (!agent) return;
     converse.setPresence(process.env.CONVERSE_SOCKET ? null : agent.account, 'chat', '');
-    writeState(presenceFile(agent.account), { show: 'chat', text: '' });
+    try {
+        writeState(presenceFile(agent.account), { show: 'chat', text: '' });
+    } catch {
+        // A state dir this agent can't write: the room still has it.
+    }
 }
 
 /**
@@ -64,11 +84,20 @@ export function markFresh() {
 export function bridgeStatus(paneId, agentStatus) {
     const agent = agentForPane(paneId);
     if (!agent) return null;
-    const current = readPresence(agent.account);
-    const show = showFor(agentStatus, current.show);
-    if (show && show !== current.show) {
+    // No agent left in the pane, or nothing to set for this status: leave
+    // XMPP alone, since any converse command but `daemon status` would log a
+    // gone agent back in.
+    if (!agent.pane.agent) return null;
+    if (!showFor(agentStatus, null)) return agent;
+    // Skip a show the state says is set already, to keep presences to the
+    // room few. An agent with only its daemon socket can change its show
+    // where the state can't follow, but its next post or state change sets
+    // it again.
+    const current = readPresence(agent.account).show;
+    const show = showFor(agentStatus, current);
+    if (show && show !== current) {
         try {
-            setPresence(agent.account, show, current.text);
+            setShow(agent.account, show);
         } catch (e) {
             // Most often: the account's policy.presence is off.
             warn(`${agent.account}: ${e.message}`);
