@@ -11,11 +11,14 @@
 // `exit` is the code the command would have exited with.
 
 import { createConnection, createServer } from 'node:net';
-import { chmodSync, mkdirSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const MAX_LINE = 64 * 1024;
 const SHOWS = ['chat', 'dnd', 'away'];
+
+/** The relay took the request but didn't answer in time. */
+export class NoAnswerError extends Error {}
 
 /** A request the relay won't take: exit 2, like bad usage of the command. */
 export class RequestError extends Error {}
@@ -62,8 +65,9 @@ export function parseRequest(line) {
 }
 
 /**
- * Listen on a socket for one account. `onRequest(line)` answers a line with
- * an object to send back. The directory is made 0700 if it's missing (a
+ * Listen on a socket for one account. `onRequest(line, signal)` answers a
+ * line with an object to send back; `signal` aborts when the client hangs up
+ * before the answer, so work that hasn't started yet can be dropped. The directory is made 0700 if it's missing (a
  * launcher may have made it already), and the socket is 0600.
  */
 export function listen(path, onRequest) {
@@ -74,8 +78,10 @@ export function listen(path, onRequest) {
     const server = createServer((conn) => {
         let buf = '';
         let answered = false;
+        const gone = new AbortController();
         conn.setEncoding('utf8');
         conn.on('error', () => {}); // The client went away.
+        conn.on('close', () => gone.abort());
         conn.on('data', async (chunk) => {
             if (answered) return;
             buf += chunk;
@@ -88,7 +94,7 @@ export function listen(path, onRequest) {
             answered = true;
             let answer;
             try {
-                answer = await onRequest(buf.slice(0, nl));
+                answer = await onRequest(buf.slice(0, nl), gone.signal);
             } catch (e) {
                 answer = failure(1, e.message);
             }
@@ -106,26 +112,20 @@ export function listen(path, onRequest) {
 }
 
 /**
- * Stop serving a socket and remove it. With `dropDir`, remove its directory
- * too if it's empty: only for an account that's gone, since a sandbox may
- * have the directory mounted, and a new one in its place wouldn't reach it.
+ * Stop serving a socket and remove it. Its directory stays: a sandbox may
+ * have it mounted, and would never see a socket in a new one made in its
+ * place.
  */
-export function unlisten(server, path, { dropDir = false } = {}) {
+export function unlisten(server, path) {
     server?.close();
     rmSync(path, { force: true });
-    if (!dropDir) return;
-    try {
-        rmdirSync(dirname(path));
-    } catch {
-        // Not empty, or mounted into a sandbox: leave it.
-    }
 }
 
-/** The account directories under a runtime dir. */
+/** The directories under a runtime dir that are named like an agent account. */
 export function socketDirs(root) {
     try {
         return readdirSync(root, { withFileTypes: true })
-            .filter((d) => d.isDirectory())
+            .filter((d) => d.isDirectory() && /^.+-tab-\d+$/.test(d.name))
             .map((d) => d.name);
     } catch {
         return [];
@@ -156,7 +156,7 @@ export function request(path, method, params, { timeout = 120_000 } = {}) {
         const conn = createConnection(path);
         let buf = '';
         conn.setEncoding('utf8');
-        conn.setTimeout(timeout, () => conn.destroy(new Error(`no answer within ${timeout / 1000}s`)));
+        conn.setTimeout(timeout, () => conn.destroy(new NoAnswerError(`the relay gave no answer within ${timeout / 1000}s`)));
         conn.on('connect', () => conn.write(`${JSON.stringify({ method, params })}\n`));
         conn.on('data', (chunk) => (buf += chunk));
         conn.on('error', reject);

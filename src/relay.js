@@ -84,7 +84,11 @@ export function deliverIfIdle(account, paneId) {
  * The relay's answer to a request on an account's socket. The account is the
  * asker: the request never says who it's from.
  */
-export async function answerRequest(account, line, { runHandoff = handoff, from = fromAgent, record = recordPresence } = {}) {
+export async function answerRequest(
+    account,
+    line,
+    { runHandoff = handoff, from = fromAgent, record = recordPresence, signal } = {},
+) {
     let req;
     try {
         req = parseRequest(line);
@@ -92,11 +96,15 @@ export async function answerRequest(account, line, { runHandoff = handoff, from 
         return failure(2, e.message);
     }
     if (req.method === 'presence') {
-        record(account, req.params.show, req.params.text ?? '');
+        try {
+            record(account, req.params.show, req.params.text ?? '');
+        } catch (e) {
+            return failure(1, e.message);
+        }
         return { ok: true, result: {} };
     }
     try {
-        return { ok: true, result: await runHandoff(req.params, () => from(account)) };
+        return { ok: true, result: await runHandoff(req.params, () => from(account), signal) };
     } catch (e) {
         return failure(exitCodeFor(e), e.message);
     }
@@ -106,7 +114,8 @@ export async function answerRequest(account, line, { runHandoff = handoff, from 
  * Keep a socket for every account of every configured workspace, whether or
  * not its tab has an agent yet, since a launcher mounts its directory before
  * the agent starts. `sockets` maps accounts to their servers (null while one
- * starts), and is updated; `onRequest(account, line)` answers a request.
+ * starts), and is updated; `onRequest(account, line, signal)` answers a
+ * request. A socket that goes is removed, but never its directory.
  */
 export async function syncSockets(sockets, accountNames, onRequest, { config = loadConfig(), log = () => {} } = {}) {
     const wanted = new Set(socketAccounts(config, accountNames));
@@ -114,7 +123,7 @@ export async function syncSockets(sockets, accountNames, onRequest, { config = l
         if (sockets.has(account)) continue;
         sockets.set(account, null);
         try {
-            sockets.set(account, await listen(socketPath(account), (line) => onRequest(account, line)));
+            sockets.set(account, await listen(socketPath(account), (line, signal) => onRequest(account, line, signal)));
             log(`${account}: socket at ${socketPath(account)}`);
         } catch (e) {
             sockets.delete(account);
@@ -123,13 +132,13 @@ export async function syncSockets(sockets, accountNames, onRequest, { config = l
     }
     for (const [account, server] of sockets) {
         if (wanted.has(account) || server === null) continue;
-        unlisten(server, socketPath(account), { dropDir: true });
+        unlisten(server, socketPath(account));
         sockets.delete(account);
         log(`${account}: no longer configured, socket removed`);
     }
     // Those a relay that stopped left behind.
     for (const dir of socketDirs(runtimeDir())) {
-        if (!wanted.has(dir)) unlisten(null, socketPath(dir), { dropDir: true });
+        if (!wanted.has(dir)) unlisten(null, socketPath(dir));
     }
 }
 
@@ -252,14 +261,19 @@ export async function runRelay() {
         log(`${account}: watching`);
     };
 
-    // One handoff at a time, so that two can't take the same tab.
-    const oneAtATime = (opts, from) => {
-        const done = handoffs.then(() => handoff(opts, from));
+    // One handoff at a time, so that two can't take the same tab. One whose
+    // client hung up while it waited is dropped, so that a retry after a
+    // timeout doesn't start a second agent.
+    const oneAtATime = (opts, from, signal) => {
+        const done = handoffs.then(() => {
+            if (signal?.aborted) throw new Error('the asker hung up before the handoff started, so it was dropped');
+            return handoff(opts, from);
+        });
         handoffs = done.catch(() => {});
         return done;
     };
-    const onRequest = async (account, line) => {
-        const a = await answerRequest(account, line, { runHandoff: oneAtATime });
+    const onRequest = async (account, line, signal) => {
+        const a = await answerRequest(account, line, { runHandoff: oneAtATime, signal });
         const said = a.ok ? (a.result.output?.split('\n')[0] ?? 'presence recorded') : `refused (${a.error.exit}): ${a.error.message}`;
         log(`${account}: ${said}`);
         return a;
@@ -308,6 +322,9 @@ export async function runRelay() {
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
 
+    // Where the sockets are, for `kronik handoff` to tell the agents it
+    // starts: its own environment may not have the relay's runtime dir.
+    writeState('relay.json', { runtime_dir: runtimeDir() });
     log(`relay started (pid ${process.pid})`);
     reconcile();
     setInterval(reconcile, RECONCILE_MS);

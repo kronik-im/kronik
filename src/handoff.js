@@ -58,6 +58,9 @@ export function validate(opts) {
         throw new UsageError(`"${model}" is not a model name`);
     }
     if (note.includes('\n') || note.length > 120) throw new UsageError('the note must be one line of 120 characters or fewer');
+    if (skill !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(skill)) {
+        throw new UsageError(`"${skill}" is not a skill name`);
+    }
     if (auto && !skill) throw new UsageError('--auto needs --run');
     if (skill && !/^PR \d+$/.test(ref ?? '')) throw new UsageError('--run needs a "PR <n>" reference');
 }
@@ -198,8 +201,11 @@ function fromHere() {
 
 /**
  * Where a handoff is asked from, when the relay asks for the agent on an
- * account's socket: that agent's tab, and the checkout its pane is in as Herdr
- * reports it, so the asker can't name another directory.
+ * account's socket: that agent's tab, and the directory of its pane's shell
+ * as Herdr reports it (`cwd`, not the agent's own `foreground_cwd`), which the
+ * agent can't change. The agent may be sandboxed and able to write to that
+ * checkout, its git config and hooks included, so `untrusted` says to run no
+ * git there on the host.
  */
 export function fromAgent(account) {
     const config = loadConfig();
@@ -208,19 +214,19 @@ export function fromAgent(account) {
     if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
     const cwd = asker.pane.cwd;
     if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);
-    return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd };
+    return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd, untrusted: true };
 }
 
 /**
  * Start an agent for a task. `from` says where the handoff is asked from
- * ({ config, workspace, ws, accounts, asker, cwd }), or is a function that
+ * ({ config, workspace, ws, accounts, asker, cwd, untrusted }), or is a function that
  * returns it; by default it's this process's own tab. Returns what it did:
  * { tab, tabId, pane, nick, output }.
  */
 export async function handoff(opts, from = fromHere) {
     validate(opts);
     const { harness = 'claude', worktree = true, dryRun } = opts;
-    const { config, workspace, ws, accounts, asker, cwd } = typeof from === 'function' ? from() : from;
+    const { config, workspace, ws, accounts, asker, cwd, untrusted } = typeof from === 'function' ? from() : from;
     const sender = asker?.nick ?? 'another agent';
     const names = new Set(accounts.map((a) => a.name));
     const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
@@ -248,7 +254,12 @@ export async function handoff(opts, from = fromHere) {
     if (opts.run && !skillInstalled(harness, opts.run, cwd)) {
         throw new UsageError(`no skill named "${opts.run}" installed for ${harness}`);
     }
-    const repo = worktree ? mainCheckout(cwd) : cwd;
+    // For an asker that may be sandboxed, the checkout is its pane's directory
+    // as it is: git there could run hooks or filters the asker wrote.
+    if (untrusted && worktree && harness !== 'claude') {
+        throw new UsageError(`through Kronik's relay, a handoff to ${harness} needs --no-worktree`);
+    }
+    const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
     const prompt = buildPrompt({ ...opts, harness, sender, worktree });
     const worktreeName = worktree ? nickFor(n) : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;

@@ -76,6 +76,8 @@ test('a socket is 0600 in a 0700 directory, answers one line, and drops an endle
 test('the relay keeps a socket per configured account, and removes those of accounts gone', async () => {
     const run = process.env.KRONIK_RUNTIME_DIR;
     mkdirSync(join(run, 'old-tab-1'), { recursive: true });
+    mkdirSync(join(run, 'not-an-account'), { recursive: true });
+    writeFileSync(join(run, 'not-an-account', 'sock'), '');
     writeFileSync(join(run, 'old-tab-1', 'sock'), ''); // Left by a relay that died.
     const sockets = new Map();
     const config = { workspaces: { Sync: {} }, max_tabs: 10 };
@@ -83,12 +85,15 @@ test('the relay keeps a socket per configured account, and removes those of acco
     await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2', 'other-tab-1'], onRequest, { config });
     try {
         assert.deepEqual([...sockets.keys()].sort(), ['sync-tab-1', 'sync-tab-2']);
-        assert.ok(!existsSync(join(run, 'old-tab-1')));
+        assert.ok(!existsSync(join(run, 'old-tab-1', 'sock')));
+        assert.ok(existsSync(join(run, 'old-tab-1')), 'directories stay, for sandboxes that have them mounted');
+        assert.ok(existsSync(join(run, 'not-an-account', 'sock')), 'what is not named like an account is left alone');
         assert.deepEqual((await request(socketPath('sync-tab-2'), 'presence', { show: 'chat' })).result, { account: 'sync-tab-2' });
 
         await syncSockets(sockets, ['sync-tab-1'], onRequest, { config });
         assert.deepEqual([...sockets.keys()], ['sync-tab-1']);
-        assert.ok(!existsSync(join(run, 'sync-tab-2')));
+        assert.ok(!existsSync(socketPath('sync-tab-2')));
+        assert.ok(existsSync(join(run, 'sync-tab-2')));
     } finally {
         for (const [account, server] of sockets) unlisten(server, socketPath(account));
     }
@@ -108,6 +113,20 @@ test('the asker is the socket, and errors keep their exit codes', async () => {
     const runHandoff = async (opts, where) => ({ output: `${opts.ref} from ${where().account}` });
     const ok = await answerRequest('k-tab-4', '{"method":"handoff","params":{"ref":"PR 2"}}', { runHandoff, from });
     assert.equal(ok.result.output, 'PR 2 from k-tab-4');
+
+    const signal = AbortSignal.abort();
+    const passed = await answerRequest('k', '{"method":"handoff","params":{"ref":"PR 2"}}', {
+        runHandoff: async (opts, where, s) => ({ output: String(s === signal) }),
+        signal,
+    });
+    assert.equal(passed.result.output, 'true', 'the hang-up signal reaches the handoff');
+
+    const broken = await answerRequest('k', '{"method":"presence","params":{"show":"dnd"}}', {
+        record: () => {
+            throw new Error('read-only');
+        },
+    });
+    assert.deepEqual(broken.error, { exit: 1, message: 'read-only' });
 
     const throwing = (e) => async () => {
         throw e;
@@ -163,6 +182,25 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(r.output, new RegExp(`KRONIK_SOCKET=${socketPath('test-tab-2')}`));
 
     assert.throws(() => fromAgent('test-tab-2'), /no agent is running in the tab for test-tab-2/);
+
+    // The pane's directory as it is: no git runs there on the host.
+    writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = /nonexistent\n\tbare = maybe\n');
+    const wt = await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'));
+    assert.match(wt.output, new RegExp(`in ${repo} as`));
+    await assert.rejects(handoff({ ref: 'PR 2', harness: 'codex', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+    await assert.rejects(handoff({ ref: 'PR 2', run: '../../etc', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+});
+
+test("new agents get the socket in the relay's runtime dir, not the asker's", () => {
+    const saved = process.env.KRONIK_RUNTIME_DIR;
+    try {
+        writeFileSync(join(process.env.KRONIK_STATE_DIR, 'relay.json'), JSON.stringify({ runtime_dir: '/run/relay' }));
+        process.env.KRONIK_RUNTIME_DIR = '/elsewhere';
+        assert.equal(socketPath('a-tab-1'), '/run/relay/a-tab-1/sock');
+    } finally {
+        rmSync(join(process.env.KRONIK_STATE_DIR, 'relay.json'));
+        process.env.KRONIK_RUNTIME_DIR = saved;
+    }
 });
 
 test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it says', async () => {

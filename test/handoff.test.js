@@ -30,6 +30,9 @@ test('bad refs and options are refused', () => {
     assert.throws(() => validate({ ref: 'CSH-1', run: 'x' }));
     assert.throws(() => validate({ ref: 'PR 1', auto: true }));
     assert.throws(() => validate({ note: 'a\nb' }));
+    assert.throws(() => validate({ ref: 'PR 1', run: '../x' }));
+    assert.throws(() => validate({ ref: 'PR 1', run: 'a\nb' }));
+    validate({ ref: 'PR 1', run: 'pr-followup' });
     validate({ ref: 'CSH-180', note: 'fine' });
 });
 

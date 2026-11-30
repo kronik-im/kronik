@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { postStatus, markFresh } from '../src/status.js';
 import { handoff, validate, exitCodeFor } from '../src/handoff.js';
-import { request } from '../src/relay-socket.js';
+import { request, NoAnswerError } from '../src/relay-socket.js';
 import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
 import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
@@ -89,6 +89,9 @@ try {
                 try {
                     answer = await request(socket, 'handoff', opts);
                 } catch (e) {
+                    if (e instanceof NoAnswerError) {
+                        fail(`${e.message}. The handoff may still start, so check the tabs before trying again.`);
+                    }
                     fail(`Kronik's relay can't be reached at ${socket}: ${e.message}`);
                 }
                 if (!answer.ok) fail(answer.error?.message ?? 'the relay refused the handoff', answer.error?.exit ?? 1);

@@ -35,8 +35,12 @@ export function runtimeDir() {
     return join(stateDir(), 'run');
 }
 
-/** The relay's socket for an agent account, which a launcher reaches by mounting its directory. */
-export const socketPath = (account) => join(runtimeDir(), account, 'sock');
+/**
+ * The relay's socket for an agent account, which a launcher reaches by
+ * mounting its directory: in the runtime dir the relay says it uses, which
+ * may not be this process's.
+ */
+export const socketPath = (account) => join(readState('relay.json', {}).runtime_dir || runtimeDir(), account, 'sock');
 
 export function loadConfig() {
     let raw = {};
