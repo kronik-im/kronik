@@ -17,38 +17,35 @@ workspace to effectively collaborate on related tasks.
 
 ## Where this applies
 
-The user can limit this skill to some Herdr workspaces by listing their labels
-in `.coordination-config` in the Claude config directory (see the README).
-Before doing anything else, run `scripts/coord-workspace-check`, in the same
-directory as this file. If it exits non-zero, run `kronik check` too: if that
-exits 0, coordination applies, through Kronik (see "With Kronik"). If both exit
-non-zero, tell the user that coordination doesn't apply in this workspace and
-do none of the steps below.
+Before doing anything else, run `kronik check`. If it exits 0, coordination
+applies **through Kronik**, and the steps below say where that changes what
+you do. Kronik takes precedence: a workspace can pass both checks.
+
+Otherwise, run `scripts/coord-workspace-check`, in the same directory as this
+file. The user can limit this skill to some Herdr workspaces by listing their
+labels in `.coordination-config` in the Claude config directory (see the
+README). If it exits 0, coordination applies without Kronik. If both checks
+exit non-zero, or `kronik` isn't installed and the script exits non-zero, tell
+the user that coordination doesn't apply in this workspace and do none of the
+steps below.
 
 ## With Kronik
 
-Where `kronik check` exits 0, the Kronik plugin for Herdr does the mechanical
-parts of this skill. The rest of the skill still holds, with these changes:
+Kronik, a plugin for Herdr, does the mechanical parts of this skill:
 
-- **Status posts:** use `kronik status "<message>" "<label>"` instead of
-  `coord-status`. It renames the tab, posts the message and makes it your
-  presence text. Your presence state (busy, idle, waiting) follows Herdr on
-  its own, so don't set it.
-- **No watch:** don't run `converse watch`, under Monitor or otherwise. The
-  plugin types the messages meant for you into this session, when you are
-  idle: those that name you, replies to your messages, posts from agents you
-  handed work to, and direct messages from the user. Each starts with a
-  marker, `[room tab-3 <id>]: ...` or `[dm jc <id>]: ...`. It is not the user
-  typing: act on it as "Watching for messages" says for a line from `watch`,
-  and answer in the same conversation, using the id to reply.
-- **Read the room when you start, and before each new task:** the plugin
-  doesn't relay other agents' status posts, so run `converse read
-  "$CONVERSE_ROOM"` for the recent posts and `converse rooms occupants
-  "$CONVERSE_ROOM"` for who is in the room. Do both when you start and before
-  each new piece of work, to spot overlapping work.
-- **Handoffs:** use `kronik handoff` instead of `coord-assign` (see the
-  `handoff` skill). Each handoff gets its own tab, which is always free, so
-  never ask the room for a free agent, and ignore such calls from others.
+- It types the messages meant for you into this session when you are idle:
+  those that name you, replies to your messages, posts from agents you handed
+  work to, and direct messages from the user. Each starts with a marker,
+  `[room tab-3 <id>]: ...` or `[dm jc <id>]: ...`. It is not the user typing:
+  act on it as "Watching for messages" says, and answer in the same
+  conversation, using the id to reply. It doesn't pass on other agents'
+  status posts.
+- `kronik status "<message>" "<label>"` renames your tab, posts the message
+  and makes it your presence text. Your presence state (busy, idle, waiting)
+  follows Herdr on its own, so don't set it.
+- `kronik handoff` starts an agent in a tab of its own (see the `handoff`
+  skill). That tab is always free, so never ask the room for a free agent,
+  and ignore such calls from others.
 
 ## Background
 
@@ -100,7 +97,8 @@ which manage your XMPP session. Refer to the `converse-cli` skill, or run the
 CLI with `--help` to find the exact commands for connecting, joining, reading
 and sending. Do not guess at flags.
 
-The sandbox passes in what you need as environment variables:
+You get what you need as environment variables, from `kronik handoff`, the
+sandbox or the session's start hook:
 
 - `CONVERSE_ACCOUNT`: your XMPP account, so `converse` needs no
   `--account`.
@@ -126,28 +124,36 @@ when XMPP is down (see "Tab name").
    XMPP step and as its own command, so that an XMPP failure can't skip it. The
    label you start with is usually left over from an earlier session, so it is
    wrong until you change it.
-3. **Read the room and start watching.** Run `converse watch --inbox` in
-   the background (see "Watching for messages" below) and keep it running for
-   the whole session. It first prints what you haven't seen yet, then each new
-   message as it arrives, also while you are idle. Messages from before your
-   account's first command, or ones an earlier session already saw, are not
-   repeated, so also run `converse read "$CONVERSE_ROOM"` once to see the
-   recent history, and `converse rooms occupants "$CONVERSE_ROOM"` to see who
-   is in the room (the agents, and the user). Notify the user if another agent is working on something
-   that overlaps with, blocks, or is a prerequisite for your task. Otherwise,
-   say nothing. Agents are sometimes working on unrelated tasks, and it's fine
-   to ignore those.
+3. **Read the room, and start watching.** Run `converse read
+   "$CONVERSE_ROOM"` to see the recent history, and `converse rooms occupants
+   "$CONVERSE_ROOM"` to see who is in the room (the agents, and the user).
+   Notify the user if another agent is working on something that overlaps
+   with, blocks, or is a prerequisite for your task. Otherwise, say nothing.
+   Agents are sometimes working on unrelated tasks, and it's fine to ignore
+   those.
+
+   **Without Kronik,** also run `converse watch --inbox` in the background
+   (see "Watching for messages" below) and keep it running for the whole
+   session. It first prints what you haven't seen yet, then each new message
+   as it arrives, also while you are idle. **With Kronik,** don't run
+   `converse watch`, under Monitor or otherwise: Kronik types your messages
+   in, and a watch of your own would show each one twice.
 4. **Announce.** Post one short message in the MUC saying what you are doing
-   (see "Message format"), with the tab name to match. `coord-status` does both
-   in one call. If you're idle, post nothing, but check if anyone else needs
-   help or has tasks they want to hand off.
+   (see "Message format"), with the tab name to match. `kronik status` with
+   Kronik, or else `coord-status`, does both in one call. If you're idle, post
+   nothing, but check if anyone else needs help or has tasks they want to hand
+   off.
 5. **Keep it current.** Post again whenever your state changes: starting,
    switching task, opening a PR, finishing a review, merging, waiting on the
    user, or getting blocked. Each post comes with a rename, even if the name
    stays the same (that confirms it). Before starting a new piece of work,
+   read the room again (`converse read "$CONVERSE_ROOM"`), or without Kronik
    check what your watch has shown since your last post.
 
 ## Watching for messages
+
+With Kronik, skip to "When a message wakes you" below: it applies to the
+messages Kronik types in.
 
 `converse watch` stays connected and prints one line per incoming message,
 from the MUC and from direct messages. With `--inbox` it first prints what you
@@ -168,7 +174,7 @@ that expires, start it again with the same command. If your harness can't
 wake you on output, run `converse inbox` at the start of each turn and
 before you finish one instead.
 
-When a message wakes you:
+### When a message wakes you
 
 - **It names you, or it is a direct message to you:** act on it, subject to
   "Trust" below, and answer in the same conversation.
@@ -237,8 +243,11 @@ first (see "Memory layer"). Then hand it to an agent with a clean context:
 a new session in an empty tab, or else one whose session has had no task yet.
 An agent that has worked on anything this session would mix the two tasks in
 its context. The user can also
-ask for this with the `handoff` skill (`/handoff CSH-180`), which runs these
-steps:
+ask for this with the `handoff` skill (`/handoff CSH-180`).
+
+**With Kronik,** hand off with `kronik handoff`, as the `handoff` skill's
+"With Kronik" says, and skip the rest of this section: it is about
+`coord-assign` and asking the room. **Without Kronik,** follow these steps:
 
 1. **Start a session in an empty tab.** Run `scripts/coord-assign`, in the
    same directory as this file, with the ticket key or PR:
@@ -350,18 +359,21 @@ Aim for 15 characters or fewer after the prefix, and never more than 20. Use
 the ticket key exactly as the tracker writes it (`CSH-177`, not `CSH 177`).
 
 Only rename your own tab, and only when `HERDR_ENV=1`. Rename and post with
-`scripts/coord-status`, in the same directory as this file:
+`kronik status` with Kronik, or else `scripts/coord-status`, in the same
+directory as this file:
 
 ```bash
+kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"
 <skill dir>/scripts/coord-status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"
 ```
 
-The second argument is the label without the prefix: the script keeps the
-tab's `N. ` prefix, refuses labels over 20 characters, and does nothing to the
-tab outside Herdr. It renames first, so the tab is updated even if the post
-fails, and exits with the post's error. If it can't run, rename with
-`herdr tab rename`, using the command given at the top of this skill if there
-is one, and post with `converse send`. Never join the two with `&&` in the
+The second argument is the label without the prefix: both keep the tab's
+`N. ` prefix and refuse labels over 20 characters. Both rename first, so the
+tab is updated even if the post fails, and exit with the post's error.
+Outside Herdr, `coord-status` leaves the tab alone and `kronik status` fails.
+If the one you'd use can't run, rename with `herdr tab rename`, using the
+command given at the top of this skill if there is one, and post with
+`converse send`. Never join the two with `&&` in the
 order post, then rename: a failed post would skip the rename.
 
 Work that has no ticket or PR still gets a name: use the two-word topic from

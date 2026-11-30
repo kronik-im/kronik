@@ -44,13 +44,16 @@ there is no empty tab.
 Handing off needs a Herdr workspace (`HERDR_ENV=1`) where the `coordination`
 skill applies (see its "Where this applies"). Anywhere else, say so and stop.
 
-If `kronik check` exits 0, hand off with Kronik: see "With Kronik" below
-instead of Steps 4 and 5 and "Asking the room".
+If `kronik check` exits 0, hand off with Kronik: follow Steps 2, 3 and 6, and
+"With Kronik" below in place of Steps 4 and 5 and "Asking the room". You
+don't need `coord-assign`.
 
-The script is `scripts/coord-assign` in the `coordination` skill's directory,
-which is usually next to this one (`../coordination/scripts/coord-assign`
-from this file). Resolve symlinks if needed. If you can't find it, say so and
-stop. Don't start agents in other tabs by hand.
+Otherwise, the script is `scripts/coord-assign` in the `coordination` skill's
+directory, which is usually next to this one
+(`../coordination/scripts/coord-assign` from this file). Resolve symlinks if
+needed. If you can't find it, say so and stop.
+
+Either way, don't start agents in other tabs by hand.
 
 ## Step 2: pin each task to a reference
 

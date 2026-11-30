@@ -19,7 +19,7 @@ const BANNERS = {
     `Delete ${flagPath} to turn always-on off for good.`,
   kronik: (flagPath) =>
     "COORDINATION ACTIVE (always-on), THROUGH KRONIK. Follow the skill below for this session, " +
-    'with its "With Kronik" changes: read the room, announce your work with kronik status, and don\'t run converse watch: ' +
+    'the Kronik way: read the room, announce your work with kronik status, and don\'t run converse watch: ' +
     "Kronik types the messages meant for you into this session. " +
     `Delete ${flagPath} to turn always-on off for good.`,
 };
