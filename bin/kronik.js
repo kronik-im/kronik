@@ -2,7 +2,8 @@
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { postStatus, markFresh } from '../src/status.js';
-import { handoff, UsageError, NoTabError } from '../src/handoff.js';
+import { handoff, validate, exitCodeFor } from '../src/handoff.js';
+import { request } from '../src/relay-socket.js';
 import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
 import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
@@ -32,6 +33,7 @@ Commands:
   account           Print this tab's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
                     Manage the relay, which types room messages into panes
+                    and acts for agents on their sockets (KRONIK_SOCKET)
   hook              Run by the Herdr plugin's hooks
 
 Exit codes: 0 ok, 1 error, 2 bad usage, 3 no tab number left for a handoff.
@@ -48,11 +50,11 @@ try {
     switch (cmd) {
         case 'status': {
             if (args.length !== 2 || !args[0] || !args[1]) fail('usage: kronik status <message> <label>', 2);
-            postStatus(args[0], args[1]);
+            await postStatus(args[0], args[1]);
             break;
         }
         case 'fresh':
-            markFresh();
+            await markFresh();
             break;
         case 'handoff': {
             const { values, positionals } = parseArgs({
@@ -69,7 +71,7 @@ try {
                 },
             });
             if (positionals.length > 1) fail('give one ticket key or PR (quote "PR 415")', 2);
-            await handoff({
+            const opts = {
                 ref: positionals[0],
                 note: values.note,
                 run: values.run?.replace(/^\//, ''),
@@ -78,7 +80,22 @@ try {
                 model: values.model,
                 worktree: !values['no-worktree'],
                 dryRun: values['dry-run'],
-            });
+            };
+            const socket = process.env.KRONIK_SOCKET;
+            if (socket) {
+                // The relay hands off for this agent, from outside any sandbox.
+                validate(opts);
+                let answer;
+                try {
+                    answer = await request(socket, 'handoff', opts);
+                } catch (e) {
+                    fail(`Kronik's relay can't be reached at ${socket}: ${e.message}`);
+                }
+                if (!answer.ok) fail(answer.error?.message ?? 'the relay refused the handoff', answer.error?.exit ?? 1);
+                console.log(answer.result.output);
+            } else {
+                console.log((await handoff(opts)).output);
+            }
             break;
         }
         case 'check': {
@@ -128,7 +145,5 @@ try {
             fail(`unknown command "${cmd}"; see kronik --help`, 2);
     }
 } catch (e) {
-    if (e instanceof UsageError || e.code?.startsWith?.('ERR_PARSE_ARGS')) fail(e.message, 2);
-    if (e instanceof NoTabError) fail(e.message, 3);
-    fail(e.message);
+    fail(e.message, e.code?.startsWith?.('ERR_PARSE_ARGS') ? 2 : exitCodeFor(e));
 }

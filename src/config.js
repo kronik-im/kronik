@@ -28,6 +28,16 @@ const xdg = (name, fallback) => process.env[name] || join(homedir(), fallback);
 export const configDir = () => process.env.KRONIK_CONFIG_DIR || join(xdg('XDG_CONFIG_HOME', '.config'), 'kronik');
 export const stateDir = () => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STATE_HOME', '.local/state'), 'kronik');
 
+/** Where the relay's sockets go: one directory per agent account. */
+export function runtimeDir() {
+    if (process.env.KRONIK_RUNTIME_DIR) return process.env.KRONIK_RUNTIME_DIR;
+    if (process.env.XDG_RUNTIME_DIR) return join(process.env.XDG_RUNTIME_DIR, 'kronik');
+    return join(stateDir(), 'run');
+}
+
+/** The relay's socket for an agent account, which a launcher reaches by mounting its directory. */
+export const socketPath = (account) => join(runtimeDir(), account, 'sock');
+
 export function loadConfig() {
     let raw = {};
     try {

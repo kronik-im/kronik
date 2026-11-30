@@ -33,8 +33,7 @@ export function agentForPane(paneId, opts) {
  * Every agent tab in the configured workspaces: tabs with a number, an
  * account, and a pane Herdr sees an agent in.
  */
-export function allAgents({ config = loadConfig() } = {}) {
-    const accounts = converse.listAccounts();
+export function allAgents({ config = loadConfig(), accounts = converse.listAccounts() } = {}) {
     const names = new Set(accounts.map((a) => a.name));
     const live = herdr.listWorkspaces();
     const workspaces = live.map((w) => [w, workspaceConfig(config, w, { live })]).filter(([, ws]) => ws);

@@ -12,8 +12,8 @@ import { join, dirname } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { loadConfig, workspaceConfig, notSetUp, readState, writeState } from './config.js';
-import { agentForTab } from './agents.js';
+import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
+import { agentForTab, allAgents } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -173,15 +173,19 @@ function findEmptyTab(tabs, panes, max, hasAccount) {
     return null;
 }
 
-export async function handoff(opts) {
-    validate(opts);
-    const { harness = 'claude', worktree = true, dryRun } = opts;
+/** The exit code for an error from {@link handoff}. */
+export const exitCodeFor = (e) => (e instanceof UsageError ? 2 : e instanceof NoTabError ? 3 : 1);
+
+/**
+ * Where a handoff is asked from, when it's this process's own tab: its
+ * workspace, the asking agent (or null) and the checkout to start from.
+ */
+function fromHere() {
     if (!herdr.inHerdr() || !process.env.HERDR_WORKSPACE_ID) throw new Error('not in a Herdr workspace');
     const config = loadConfig();
     const workspace = herdr.getWorkspace(process.env.HERDR_WORKSPACE_ID);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
-
     const accounts = converse.visibleAccounts();
     if (!accounts.length) {
         throw new Error(
@@ -189,6 +193,34 @@ export async function handoff(opts) {
         );
     }
     const asker = process.env.HERDR_TAB_ID ? agentForTab(process.env.HERDR_TAB_ID, { config, accounts }) : null;
+    return { config, workspace, ws, accounts, asker, cwd: process.cwd() };
+}
+
+/**
+ * Where a handoff is asked from, when the relay asks for the agent on an
+ * account's socket: that agent's tab, and the checkout its pane is in as Herdr
+ * reports it, so the asker can't name another directory.
+ */
+export function fromAgent(account) {
+    const config = loadConfig();
+    const accounts = converse.listAccounts();
+    const asker = allAgents({ config, accounts }).find((a) => a.account === account);
+    if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
+    const cwd = asker.pane.cwd;
+    if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);
+    return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd };
+}
+
+/**
+ * Start an agent for a task. `from` says where the handoff is asked from
+ * ({ config, workspace, ws, accounts, asker, cwd }), or is a function that
+ * returns it; by default it's this process's own tab. Returns what it did:
+ * { tab, tabId, pane, nick, output }.
+ */
+export async function handoff(opts, from = fromHere) {
+    validate(opts);
+    const { harness = 'claude', worktree = true, dryRun } = opts;
+    const { config, workspace, ws, accounts, asker, cwd } = typeof from === 'function' ? from() : from;
     const sender = asker?.nick ?? 'another agent';
     const names = new Set(accounts.map((a) => a.name));
     const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
@@ -210,12 +242,13 @@ export async function handoff(opts) {
         CONVERSE_ACCOUNT: account,
         ...(cfg.room && { CONVERSE_ROOM: cfg.room }),
         ...(cfg.owner && { CONVERSE_OWNER: cfg.owner }),
+        KRONIK_SOCKET: socketPath(account),
     };
 
-    if (opts.run && !skillInstalled(harness, opts.run, process.cwd())) {
+    if (opts.run && !skillInstalled(harness, opts.run, cwd)) {
         throw new UsageError(`no skill named "${opts.run}" installed for ${harness}`);
     }
-    const repo = worktree ? mainCheckout(process.cwd()) : process.cwd();
+    const repo = worktree ? mainCheckout(cwd) : cwd;
     const prompt = buildPrompt({ ...opts, harness, sender, worktree });
     const worktreeName = worktree ? nickFor(n) : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
@@ -226,9 +259,13 @@ export async function handoff(opts) {
 
     if (dryRun) {
         const where = reuse ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}` : `open tab "${label}"`;
-        console.log(`Would ${where} in ${repo} as ${account} (${nick}) and run:`);
-        console.log(`  ${commandLine}`);
-        return;
+        return {
+            tab: reuse?.tab.label ?? label,
+            tabId: reuse?.tab.tab_id ?? null,
+            pane: reuse?.pane ?? null,
+            nick,
+            output: `Would ${where} in ${repo} as ${account} (${nick}) and run:\n  ${commandLine}`,
+        };
     }
     if (worktreeDir) makeWorktree(repo, worktreeName);
     let tab, pane;
@@ -249,5 +286,11 @@ export async function handoff(opts) {
     if (herdr.shellIdle(pane.pane_id)) {
         throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
-    console.log(`Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}`);
+    return {
+        tab: tab.label ?? label,
+        tabId: tab.tab_id,
+        pane: pane.pane_id,
+        nick,
+        output: `Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}`,
+    };
 }

@@ -1,0 +1,172 @@
+// The relay's sockets: one per agent account, through which an agent that
+// can't reach Kronik's state (a sandboxed one, say) asks the relay to act for
+// it. Who asks is the socket's account, never something the request says.
+//
+// One JSON object per line each way, and one request per connection:
+//
+//   {"method": "handoff", "params": {"ref": "PR 2", "model": "opus"}}
+//   {"ok": true, "result": {"tab": "2.", "pane": "wJ:p2", "nick": "tab-2", "output": "..."}}
+//   {"ok": false, "error": {"exit": 3, "message": "..."}}
+//
+// `exit` is the code the command would have exited with.
+
+import { createConnection, createServer } from 'node:net';
+import { chmodSync, mkdirSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export const MAX_LINE = 64 * 1024;
+const SHOWS = ['chat', 'dnd', 'away'];
+
+/** A request the relay won't take: exit 2, like bad usage of the command. */
+export class RequestError extends Error {}
+
+// The params each method takes, with their types.
+const PARAMS = {
+    handoff: {
+        ref: 'string',
+        note: 'string',
+        run: 'string',
+        auto: 'boolean',
+        harness: 'string',
+        model: 'string',
+        worktree: 'boolean',
+        dryRun: 'boolean',
+    },
+    presence: { show: 'string', text: 'string' },
+};
+
+/** Parse and check one request line: { method, params }. Throws RequestError. */
+export function parseRequest(line) {
+    let req;
+    try {
+        req = JSON.parse(line);
+    } catch {
+        throw new RequestError('the request is not JSON');
+    }
+    if (!req || typeof req !== 'object' || Array.isArray(req)) throw new RequestError('the request is not an object');
+    const { method, params = {}, ...rest } = req;
+    if (Object.keys(rest).length) throw new RequestError(`unknown fields: ${Object.keys(rest).join(', ')}`);
+    if (!Object.hasOwn(PARAMS, method)) throw new RequestError(`unknown method "${method}"`);
+    if (!params || typeof params !== 'object' || Array.isArray(params)) throw new RequestError('params must be an object');
+    for (const [k, v] of Object.entries(params)) {
+        if (!Object.hasOwn(PARAMS[method], k)) throw new RequestError(`${method} takes no param "${k}"`);
+        if (v !== undefined && v !== null && typeof v !== PARAMS[method][k]) {
+            throw new RequestError(`${method}'s param "${k}" must be a ${PARAMS[method][k]}`);
+        }
+    }
+    const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null));
+    if (method === 'presence' && !SHOWS.includes(clean.show)) {
+        throw new RequestError(`presence's show must be ${SHOWS.join(', ')}`);
+    }
+    return { method, params: clean };
+}
+
+/**
+ * Listen on a socket for one account. `onRequest(line)` answers a line with
+ * an object to send back. The directory is made 0700 if it's missing (a
+ * launcher may have made it already), and the socket is 0600.
+ */
+export function listen(path, onRequest) {
+    const dir = dirname(path);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    rmSync(path, { force: true }); // Left by a relay that died.
+    const server = createServer((conn) => {
+        let buf = '';
+        let answered = false;
+        conn.setEncoding('utf8');
+        conn.on('error', () => {}); // The client went away.
+        conn.on('data', async (chunk) => {
+            if (answered) return;
+            buf += chunk;
+            const nl = buf.indexOf('\n');
+            if (nl === -1) {
+                if (buf.length > MAX_LINE) conn.destroy();
+                return;
+            }
+            if (nl > MAX_LINE) return conn.destroy();
+            answered = true;
+            let answer;
+            try {
+                answer = await onRequest(buf.slice(0, nl));
+            } catch (e) {
+                answer = failure(1, e.message);
+            }
+            conn.end(`${JSON.stringify(answer)}\n`);
+        });
+    });
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(path, () => {
+            server.off('error', reject);
+            chmodSync(path, 0o600);
+            resolve(server);
+        });
+    });
+}
+
+/**
+ * Stop serving a socket and remove it. With `dropDir`, remove its directory
+ * too if it's empty: only for an account that's gone, since a sandbox may
+ * have the directory mounted, and a new one in its place wouldn't reach it.
+ */
+export function unlisten(server, path, { dropDir = false } = {}) {
+    server?.close();
+    rmSync(path, { force: true });
+    if (!dropDir) return;
+    try {
+        rmdirSync(dirname(path));
+    } catch {
+        // Not empty, or mounted into a sandbox: leave it.
+    }
+}
+
+/** The account directories under a runtime dir. */
+export function socketDirs(root) {
+    try {
+        return readdirSync(root, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => d.name);
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * The accounts that get a socket: those named <prefix>-tab-<n>, for each
+ * configured workspace's prefix and n from 1 to max_tabs.
+ */
+export function socketAccounts(config, accountNames) {
+    const prefixes = new Set(Object.entries(config.workspaces).map(([k, ws]) => ws?.account_prefix ?? k.toLowerCase()));
+    return accountNames.filter((name) => {
+        const m = name.match(/^(.+)-tab-(\d+)$/);
+        return m && prefixes.has(m[1]) && Number(m[2]) >= 1 && Number(m[2]) <= config.max_tabs;
+    });
+}
+
+/** The answer for a request that failed, with the command's exit code. */
+export const failure = (exit, message) => ({ ok: false, error: { exit, message } });
+
+/**
+ * Send one request to the relay on `path`, and return its answer. Rejects
+ * when the relay can't be reached or answers nothing.
+ */
+export function request(path, method, params, { timeout = 120_000 } = {}) {
+    return new Promise((resolve, reject) => {
+        const conn = createConnection(path);
+        let buf = '';
+        conn.setEncoding('utf8');
+        conn.setTimeout(timeout, () => conn.destroy(new Error(`no answer within ${timeout / 1000}s`)));
+        conn.on('connect', () => conn.write(`${JSON.stringify({ method, params })}\n`));
+        conn.on('data', (chunk) => (buf += chunk));
+        conn.on('error', reject);
+        conn.on('close', () => {
+            const line = buf.split('\n')[0];
+            try {
+                resolve(JSON.parse(line));
+            } catch {
+                reject(new Error('the relay closed the connection without an answer'));
+            }
+        });
+    });
+}
