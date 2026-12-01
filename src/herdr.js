@@ -35,15 +35,26 @@ export function createTab({ workspaceId, cwd, label, env = {} }) {
 export const runInPane = (paneId, commandLine) => run(bin(), ['pane', 'run', paneId, commandLine]);
 
 /**
- * Is the pane's shell at its prompt, running nothing? With `noJobs`, it may
- * also have no child at all, such as an agent stopped with Ctrl-Z, which
- * leaves the shell in the foreground.
+ * Is the pane's shell at its prompt, running nothing? With `stopped`, it may
+ * also have no stopped job, such as an agent suspended with Ctrl-Z, which
+ * leaves the shell in the foreground. `stopped: 'strict'` counts a shell
+ * whose jobs can't be seen (no ps, or another PID namespace) as busy.
  */
-export function shellIdle(paneId, { noJobs = false } = {}) {
+export function shellIdle(paneId, { stopped = false } = {}) {
     const p = call('pane', 'process-info', '--pane', paneId).process_info;
     if (p.foreground_processes.length !== 1 || p.foreground_processes[0].pid !== p.shell_pid) return false;
-    // pgrep exits 1 when the shell has no children.
-    return !noJobs || spawnSync('pgrep', ['-P', String(p.shell_pid)], { stdio: 'ignore' }).status === 1;
+    if (!stopped) return true;
+    const jobs = stoppedJobs(p.shell_pid);
+    return stopped === 'strict' ? jobs === false : jobs !== true;
+}
+
+/** Whether a process has a stopped child, or null when that can't be seen. */
+export function stoppedJobs(pid, ps = () => spawnSync('ps', ['-A', '-o', 'pid=,ppid=,stat='], { encoding: 'utf8' })) {
+    const out = ps();
+    if (out.error || out.status !== 0) return null;
+    const rows = out.stdout.trim().split('\n').map((l) => l.trim().split(/\s+/));
+    if (!rows.some(([p]) => p === String(pid))) return null;
+    return rows.some(([, ppid, stat]) => ppid === String(pid) && stat?.startsWith('T'));
 }
 
 export const readPane = (paneId, lines = 5) =>

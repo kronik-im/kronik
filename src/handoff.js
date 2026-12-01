@@ -13,7 +13,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
 import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
-import { agentForTab, allAgents, vacatedTab } from './agents.js';
+import { agentForTab, allAgents, vacatedTab, noteStarted } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -171,10 +171,17 @@ function recordDelegate(askerAccount, nick) {
 /**
  * The first free tab that has an account, no agent, and an unfocused pane at
  * a bare shell prompt: { tab, pane }, or null. A tab is free when the user
- * left it labelled with just its number ("5."), or when its account's agent
- * exited from it (`vacated`), whatever its label still says.
+ * left it labelled with just its number ("5."), or when the agent Kronik
+ * started there exited and the label is still as it left it (`vacated`).
  */
-export function findEmptyTab(tabs, panes, max, hasAccount, vacated = () => false, idle = (id) => herdr.shellIdle(id, { noJobs: true })) {
+export function findEmptyTab(
+    tabs,
+    panes,
+    max,
+    hasAccount,
+    vacated = () => false,
+    idle = (id, strict) => herdr.shellIdle(id, { stopped: strict ? 'strict' : true }),
+) {
     const free = tabs
         .filter((t) => {
             const n = tabNumber(t.label);
@@ -186,7 +193,8 @@ export function findEmptyTab(tabs, panes, max, hasAccount, vacated = () => false
         if (own.some((p) => p.agent)) continue;
         for (const p of own.filter((p) => !p.focused)) {
             try {
-                if (idle(p.pane_id)) return { tab, pane: p.pane_id };
+                // A tab an agent exited from must show it gone, not suspended.
+                if (idle(p.pane_id, !isBareLabel(tab.label))) return { tab, pane: p.pane_id };
             } catch {
                 // The pane went away.
             }
@@ -333,6 +341,7 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         herdr.runInPane(pane.pane_id, commandLine);
     }
     recordDelegate(asker?.account, nick);
+    noteStarted(account, tab.tab_id);
 
     // A launcher or harness that fails at once, such as one that isn't
     // installed, drops back to the prompt within a second or two.

@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated, clearVacated } from './agents.js';
+import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
@@ -149,7 +149,8 @@ export function bridgeStatus(paneId, agentStatus) {
 export function agentGone({ paneId, tabId, exited = false }) {
     const gone = paneId ? forgetPane(paneId) : forgetTab(tabId);
     for (const account of new Set(gone.map((p) => p.account))) logOut(account);
-    if (tabId) clearVacated(tabId);
+    // Herdr may hand the id out again.
+    if (tabId) dropVacated((tab) => tab !== tabId);
     if (!exited) return;
     for (const { account, tab } of gone) {
         try {

@@ -6,6 +6,7 @@ import * as herdr from './herdr.js';
 import { loadConfig } from './config.js';
 import { ensureRelay, deliverIfIdle } from './relay.js';
 import { bridgeStatus, agentGone } from './status.js';
+import { dropVacated } from './agents.js';
 
 const onPath = (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
 
@@ -18,6 +19,13 @@ function startup() {
         console.error(`kronik: not on PATH: ${missing.join(', ')}. Run: npm install -g ${pkgs}`);
     }
     if (!missing.includes('converse')) ensureRelay();
+    // A Herdr restart closes tabs without saying so.
+    try {
+        const live = new Set(herdr.listTabs().map((t) => t.tab_id));
+        dropVacated((tab) => live.has(tab));
+    } catch {
+        // Herdr can't say: keep them.
+    }
 }
 
 export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.env.HERDR_PLUGIN_EVENT_JSON) {

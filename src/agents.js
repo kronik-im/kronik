@@ -66,21 +66,34 @@ function rememberPane(paneId, account, tabId) {
     if (panes[paneId]?.account === account && panes[paneId]?.tab === tabId) return;
     panes[paneId] = { account, tab: tabId };
     writeState('panes.json', panes);
-    rmSync(join(stateDir(), vacatedFile(account)), { force: true });
 }
 
-// The tab an account's agent last exited from, leaving its shell behind, and
-// the tab's label then: { tab, label }. While the label stays as the agent
-// left it, a handoff may start an agent there again; a label the user changed
-// says the tab is theirs. One file per account, so that no write races
-// another.
+// The tab `kronik handoff` last started each account's agent in: { tab }, and
+// once that agent exits and leaves its shell, the tab's label then: { tab,
+// label }. While the label stays as the agent left it, a handoff may start an
+// agent there again; a label the user changed says the tab is theirs. Only
+// tabs Kronik started an agent in are marked, never one where the user ran
+// an agent themselves. One file per account, so that no write races another.
 const VACATED = 'vacated';
 const vacatedFile = (account) => `${VACATED}/${account}.json`;
-export const markVacated = (account, tab, label) => writeState(vacatedFile(account), { tab, label });
-export const vacatedTab = (account) => readState(vacatedFile(account), null);
+const markFor = (account) => readState(vacatedFile(account), null);
 
-/** Drop the marks for a tab that closed, in case Herdr hands its id out again. */
-export function clearVacated(tabId) {
+/** `kronik handoff` started this account's agent in this tab. */
+export const noteStarted = (account, tab) => writeState(vacatedFile(account), { tab });
+
+/** This account's agent exited from this tab: free it, if Kronik started it there. */
+export function markVacated(account, tab, label) {
+    if (markFor(account)?.tab === tab) writeState(vacatedFile(account), { tab, label });
+}
+
+/** The tab this account's agent exited from, and its label then, or null. */
+export const vacatedTab = (account) => {
+    const mark = markFor(account);
+    return typeof mark?.label === 'string' ? mark : null;
+};
+
+/** Drop the marks of tabs that don't pass `keep`, such as a tab that closed. */
+export function dropVacated(keep) {
     let names = [];
     try {
         names = readdirSync(join(stateDir(), VACATED));
@@ -88,7 +101,8 @@ export function clearVacated(tabId) {
         return; // None yet.
     }
     for (const name of names) {
-        if (readState(join(VACATED, name), null)?.tab === tabId) rmSync(join(stateDir(), VACATED, name), { force: true });
+        const mark = readState(join(VACATED, name), null);
+        if (!keep(mark?.tab)) rmSync(join(stateDir(), VACATED, name), { force: true });
     }
 }
 
