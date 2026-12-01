@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { claudeDraft } from '../src/relay.js';
+import { claudeDraft, undimmed } from '../src/relay.js';
 
 // The bottom of Claude Code's screen, as `herdr pane read --ansi` gives it
 // (Claude Code 2.1.333).
@@ -23,4 +23,23 @@ test('claudeDraft: text the user typed, not the placeholder', () => {
 test('claudeDraft: a screen with no input box never holds messages', () => {
     assert.equal(claudeDraft(''), false);
     assert.equal(claudeDraft('$ ls\r\nfoo bar\r\n$ '), false);
+});
+
+test('undimmed: only SGR 2 is dim, not a 2 inside a colour', () => {
+    assert.equal(undimmed('\x1b[38;2;255;255;255mhello\x1b[0m'), 'hello');
+    assert.equal(undimmed('\x1b[48;2;55;55;55m!\x1b[0m ls'), '! ls');
+    assert.equal(undimmed('\x1b[38;5;2mgreen'), 'green');
+    assert.equal(undimmed('a\x1b[2mdim\x1b[22mb'), 'ab');
+    assert.equal(undimmed('a\x1b[1;2mdim\x1b[mb'), 'ab');
+});
+
+test('claudeDraft: coloured drafts, long drafts, and rules in a reply', () => {
+    assert.equal(claudeDraft(screen('❯\u00a0\x1b[38;2;255;105;180m! ls\x1b[0m')), true, 'bash mode, in truecolor');
+    // Bash mode, as drawn: its prompt is a pink "!".
+    assert.equal(claudeDraft(screen('\x1b[0m\x1b[38;2;253;93;177m!\u00a0\x1b[0mls')), true, 'bash mode');
+    const long = Array.from({ length: 40 }, (_, i) => `  line ${i}`);
+    assert.equal(claudeDraft(screen('❯\u00a0start', ...long)), true);
+    // A rule in the reply, and the box's top rule carrying a label.
+    const labelled = ['● text', RULE, 'more reply', `── label ${RULE}`, '❯\u00a0', RULE, '  status'].join('\r\n');
+    assert.equal(claudeDraft(labelled), false);
 });

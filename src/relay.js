@@ -79,33 +79,53 @@ export function deliverIfIdle(account, paneId) {
     if (pane.agent_status !== 'idle' && pane.agent_status !== 'done') return 0;
     // The user may be halfway through typing a prompt, which the message
     // would be sent with: wait until they send it or clear it. The relay
-    // tries again every few seconds.
-    if (pane.agent === 'claude' && claudeDraft(herdr.readPane(paneId, 20, { ansi: true }))) return 0;
+    // tries again every few seconds. They can still start typing in the
+    // moment between this read and the message going in.
+    if (pane.agent === 'claude' && claudeDraft(herdr.readPane(paneId, 1000, { ansi: true }))) return 0;
     return flush(account, (text) => herdr.promptAgent(paneId, text));
 }
 
 // eslint-disable-next-line no-control-regex
-const SGR = /\x1b\[[0-9;]*m/g;
-// eslint-disable-next-line no-control-regex
-const DIM = /\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m[^\x1b]*/g;
+const SGR = /\x1b\[([0-9;:]*)m/g;
+
+/**
+ * A line's text without its SGR escapes, and without the text drawn dim
+ * (SGR 2, until 22 or a reset). Colour arguments (38, 48 and 58, with 5;n or
+ * 2;r;g;b) aren't parameters of their own, so a 2 in them isn't dim.
+ */
+export function undimmed(line) {
+    let out = '';
+    let dim = false;
+    let at = 0;
+    for (const m of line.matchAll(SGR)) {
+        if (!dim) out += line.slice(at, m.index);
+        at = m.index + m[0].length;
+        const params = m[1] === '' ? [0] : m[1].split(/[;:]/).map(Number);
+        for (let i = 0; i < params.length; i++) {
+            const p = params[i];
+            if (p === 38 || p === 48 || p === 58) i += params[i + 1] === 5 ? 2 : params[i + 1] === 2 ? 4 : 1;
+            else if (p === 2) dim = true;
+            else if (p === 0 || p === 22) dim = false;
+        }
+    }
+    return dim ? out : out + line.slice(at);
+}
 
 /**
  * Whether Claude Code's input box, on a screen read with its colours, holds
- * text the user typed: what's between the last two rules of "─", past the
- * "❯" prompt. Dim text is the placeholder ("Try ..."), not the user's. False
- * when there is no such box, so that a screen this doesn't know never holds
- * messages back for good.
+ * text the user typed: the lines between the last two rules of "─", past the
+ * prompt that starts the first of them ("❯", or "!" in bash mode). Dim text is the placeholder
+ * ("Try ..."), not the user's. False when there is no such box, so that a
+ * screen this doesn't know never holds messages back for good.
  */
 export function claudeDraft(screen) {
-    const lines = screen.split('\n').map((l) => l.replace(/\r$/, ''));
-    const rules = lines.flatMap((l, i) => (/^─{10,}$/.test(l.replace(SGR, '').trim()) ? [i] : []));
+    const lines = screen.split('\n').map((l) => undimmed(l.replace(/\r$/, '')));
+    const rules = lines.flatMap((l, i) => (/^─{10,}$/.test(l.trim()) ? [i] : []));
     if (rules.length < 2) return false;
     const [top, bottom] = rules.slice(-2);
-    const typed = lines
-        .slice(top + 1, bottom)
-        .map((l) => l.replace(DIM, '').replace(SGR, ''))
-        .join('\n')
-        .replace(/^\s*❯/, '');
+    const box = lines.slice(top + 1, bottom);
+    if (!/^\s*[❯!]/.test(box[0] ?? '')) return false;
+    const typed = box.join('\n').replace(/^\s*[❯!]/, '');
     return typed.trim() !== '';
 }
 
