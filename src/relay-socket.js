@@ -21,8 +21,14 @@ export const LINE_TIMEOUT_MS = 10_000;
 export const MAX_CONNECTIONS = 4;
 const SHOWS = ['chat', 'dnd', 'away'];
 
-/** The relay took the request but didn't answer in time. */
+/**
+ * The relay took the request but gave no answer: it may still act on it, so
+ * the request mustn't be made another way.
+ */
 export class NoAnswerError extends Error {}
+
+/** The relay isn't there: nothing listens on the socket. */
+export const unreachable = (e) => ['ENOENT', 'ECONNREFUSED'].includes(e.code);
 
 /** A request the relay won't take: exit 2, like bad usage of the command. */
 export class RequestError extends Error {}
@@ -79,7 +85,9 @@ export function listen(path, onRequest) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     rmSync(path, { force: true }); // Left by a relay that died.
-    const server = createServer((conn) => {
+    // Half-open, so that a client that shuts its side after the line (as
+    // `nc -N` does) still waits for the answer rather than dropping it.
+    const server = createServer({ allowHalfOpen: true }, (conn) => {
         let buf = '';
         let answered = false;
         const gone = new AbortController();
@@ -108,6 +116,8 @@ export function listen(path, onRequest) {
         });
     });
     server.maxConnections = MAX_CONNECTIONS;
+    // Such as EMFILE on accept: the relay carries on, and the client retries.
+    server.on('error', () => {});
     return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(path, () => {
@@ -162,17 +172,23 @@ export function request(path, method, params, { timeout = 120_000 } = {}) {
     return new Promise((resolve, reject) => {
         const conn = createConnection(path);
         let buf = '';
+        let sent = false;
         conn.setEncoding('utf8');
         conn.setTimeout(timeout, () => conn.destroy(new NoAnswerError(`the relay gave no answer within ${timeout / 1000}s`)));
-        conn.on('connect', () => conn.write(`${JSON.stringify({ method, params })}\n`));
+        conn.on('connect', () => {
+            sent = true;
+            conn.write(`${JSON.stringify({ method, params })}\n`);
+        });
         conn.on('data', (chunk) => (buf += chunk));
-        conn.on('error', reject);
+        // Once the request is out, any failure leaves it unknown whether the
+        // relay acts on it.
+        conn.on('error', (e) => reject(sent && !(e instanceof NoAnswerError) ? new NoAnswerError(`the relay gave no answer (${e.message})`) : e));
         conn.on('close', () => {
             const line = buf.split('\n')[0];
             try {
                 resolve(JSON.parse(line));
             } catch {
-                reject(new Error('the relay closed the connection without an answer'));
+                reject(new NoAnswerError('the relay closed the connection without an answer'));
             }
         });
     });

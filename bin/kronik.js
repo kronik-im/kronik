@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { postStatus, markFresh } from '../src/status.js';
 import { handoff, validate, exitCodeFor } from '../src/handoff.js';
-import { request, NoAnswerError } from '../src/relay-socket.js';
+import { request, NoAnswerError, unreachable } from '../src/relay-socket.js';
 import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
 import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
@@ -92,13 +92,14 @@ try {
                     if (e instanceof NoAnswerError) {
                         fail(`${e.message}. The handoff may still start, so check the tabs before trying again.`);
                     }
+                    if (!unreachable(e)) fail(`Kronik's relay can't be reached at ${socket}: ${e.message}`);
                     // No relay: hand off here, which works where Kronik's
                     // state can be read.
-                    const unreachable = `Kronik's relay can't be reached at ${socket} (${e.message})`;
+                    const why = `Kronik's relay can't be reached at ${socket} (${e.message})`;
                     try {
                         console.log((await handoff(opts)).output);
                     } catch (local) {
-                        fail(`${unreachable}, and handing off here failed: ${local.message}`, exitCodeFor(local));
+                        fail(`${why}, and handing off here failed: ${local.message}`, exitCodeFor(local));
                     }
                     break;
                 }

@@ -6,13 +6,13 @@
 // and an optional one-line note. It reaches the agent as if the user had typed
 // it, so no other text from the asking agent crosses over.
 
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
+import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath, withLock } from './config.js';
 import { agentForTab, allAgents } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
@@ -57,7 +57,12 @@ export function validate(opts) {
     if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {
         throw new UsageError(`"${model}" is not a model name`);
     }
-    if (note.includes('\n') || note.length > 120) throw new UsageError('the note must be one line of 120 characters or fewer');
+    if (note.length > 120) throw new UsageError('the note must be one line of 120 characters or fewer');
+    // The note is typed into a shell: a control character there, such as ^C,
+    // could make it run the rest of the line.
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(note)) {
+        throw new UsageError('the note must be one line, with no control characters');
+    }
     if (skill !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(skill)) {
         throw new UsageError(`"${skill}" is not a skill name`);
     }
@@ -114,6 +119,15 @@ export function agentCommand({ harness = 'claude', model, prompt, worktreeName, 
     // can't swallow it. OpenCode's argument is the project dir.
     const promptArgs = harness === 'opencode' ? ['--prompt', prompt] : ['--', prompt];
     return launcher ? [launcher, harness, '--', ...opts, ...promptArgs] : [harness, ...opts, ...promptArgs];
+}
+
+/** Does dir look like a repo's main checkout (a .git directory), without running git? */
+function isMainCheckout(dir) {
+    try {
+        return lstatSync(join(dir, '.git')).isDirectory();
+    } catch {
+        return false;
+    }
 }
 
 /** The main checkout of the repo cwd is in. */
@@ -225,8 +239,14 @@ export function fromAgent(account) {
  */
 export async function handoff(opts, from = fromHere) {
     validate(opts);
+    const where = typeof from === 'function' ? from() : from;
+    // One handoff at a time, through the relay or not, so that two can't
+    // take the same tab.
+    return opts.dryRun ? start(opts, where) : withLock('handoff.lock', () => start(opts, where));
+}
+
+async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
     const { harness = 'claude', worktree = true, dryRun } = opts;
-    const { config, workspace, ws, accounts, asker, cwd, untrusted } = typeof from === 'function' ? from() : from;
     const sender = asker?.nick ?? 'another agent';
     const names = new Set(accounts.map((a) => a.name));
     const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
@@ -260,6 +280,11 @@ export async function handoff(opts, from = fromHere) {
     // as it is: git there could run hooks or filters the asker wrote.
     if (untrusted && worktree && harness !== 'claude') {
         throw new UsageError(`through Kronik's relay, a handoff to ${harness} needs --no-worktree`);
+    }
+    if (untrusted && worktree && !isMainCheckout(cwd)) {
+        throw new UsageError(
+            `through Kronik's relay, a worktree is made from the pane's directory, and ${cwd} isn't a repo's main checkout; use --no-worktree`,
+        );
     }
     const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
     const prompt = buildPrompt({ ...opts, harness, sender, worktree });

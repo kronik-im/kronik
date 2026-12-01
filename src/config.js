@@ -145,6 +145,46 @@ function liveIds(live) {
     }
 }
 
+/**
+ * Run fn holding a lock file in the state dir, shared by every Kronik
+ * process. A lock whose holder died is taken over. Where the state dir can't
+ * be written, as in some sandboxes, fn runs without it.
+ */
+export async function withLock(name, fn, { waitMs = 60_000 } = {}) {
+    const path = join(stateDir(), name);
+    const until = Date.now() + waitMs;
+    for (;;) {
+        try {
+            mkdirSync(stateDir(), { recursive: true });
+            writeFileSync(path, String(process.pid), { flag: 'wx' });
+            break;
+        } catch (e) {
+            if (e.code !== 'EEXIST') return fn();
+            const holder = Number(readFileSync(path, 'utf8').trim() || 0);
+            if (!holder || !alive(holder)) {
+                rmSync(path, { force: true });
+                continue;
+            }
+            if (Date.now() > until) throw new Error(`another handoff (pid ${holder}) holds ${path}`);
+            await new Promise((r) => setTimeout(r, 200));
+        }
+    }
+    try {
+        return await fn();
+    } finally {
+        rmSync(path, { force: true });
+    }
+}
+
+function alive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        return e.code === 'EPERM';
+    }
+}
+
 export function readState(name, fallback) {
     try {
         return JSON.parse(readFileSync(join(stateDir(), name), 'utf8')) ?? fallback;

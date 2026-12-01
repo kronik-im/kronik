@@ -217,6 +217,33 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(wt.output, new RegExp(`in ${repo} as`));
     await assert.rejects(handoff({ ref: 'PR 2', harness: 'codex', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
     await assert.rejects(handoff({ ref: 'PR 2', run: '../../etc', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+    // A pane in a subdirectory or a worktree isn't a main checkout.
+    mkdirSync(join(repo, 'sub'));
+    herdr['pane list'].panes[0].cwd = join(repo, 'sub');
+    writeFileSync(
+        join(bin, 'herdr'),
+        `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
+            `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+    );
+    await assert.rejects(handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1')), /isn't a repo's main checkout/);
+    const flat = await handoff({ ref: 'PR 2', worktree: false, dryRun: true }, () => fromAgent('test-tab-1'));
+    assert.match(flat.output, new RegExp(`in ${join(repo, 'sub')} as`));
+});
+
+test('handoffs take turns through a lock file, and a dead holder loses it', async () => {
+    const { withLock, stateDir } = await import('../src/config.js');
+    const order = [];
+    const slow = (name) => async () => {
+        order.push(`${name} in`);
+        await new Promise((r) => setTimeout(r, 50));
+        order.push(`${name} out`);
+    };
+    await Promise.all([withLock('t.lock', slow('a')), withLock('t.lock', slow('b'))]);
+    assert.deepEqual(order, ['a in', 'a out', 'b in', 'b out']);
+
+    writeFileSync(join(stateDir(), 't.lock'), '999999999'); // A holder that died.
+    assert.equal(await withLock('t.lock', async () => 'got it', { waitMs: 1000 }), 'got it');
+    assert.ok(!existsSync(join(stateDir(), 't.lock')));
 });
 
 test("new agents get the socket in the relay's runtime dir, not the asker's", () => {
@@ -266,9 +293,20 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
         assert.equal(r.status, 2, 'bad usage is caught before asking the relay');
         assert.equal(got.length, 2);
 
+        // A relay that takes the request and hangs up: no fallback, since
+        // it may be handing off already.
+        const hangUp = join(root, 'hangup', 'sock');
+        const quiet = await listen(hangUp, () => new Promise(() => {}));
+        quiet.on('connection', (c) => setTimeout(() => c.destroy(), 200));
+        r = await run(['handoff', 'CSH-1'], { KRONIK_SOCKET: hangUp });
+        unlisten(quiet, hangUp);
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /may still start/);
+        assert.doesNotMatch(r.stderr, /handing off here/);
+
         r = await run(['handoff', 'CSH-1'], { KRONIK_SOCKET: join(root, 'nowhere', 'sock') });
         assert.equal(r.status, 1);
-        assert.match(r.stderr, /Kronik's relay can't be reached/);
+        assert.match(r.stderr, /Kronik's relay can't be reached.*and handing off here failed/);
     } finally {
         unlisten(server, path);
     }

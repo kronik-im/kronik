@@ -7,7 +7,7 @@ import { agentForTab, agentForPane, forgetPane, forgetTab } from './agents.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
-import { request } from './relay-socket.js';
+import { request, unreachable } from './relay-socket.js';
 
 const presenceFile = (account) => `presence/${account}.json`;
 export const readPresence = (account) => readState(presenceFile(account), { show: null, text: '' });
@@ -90,9 +90,19 @@ async function record(account, show, text) {
         return;
     }
     try {
-        const answer = await request(socket, 'presence', { show, text });
+        // Short: this runs in hooks, which mustn't hang on a stalled relay.
+        const answer = await request(socket, 'presence', { show, text }, { timeout: 5_000 });
         if (!answer.ok) warn(`the relay did not record the presence: ${answer.error?.message}`);
     } catch (e) {
+        if (unreachable(e)) {
+            // No relay: record it here, where Kronik's state can be written.
+            try {
+                recordPresence(account, show, text);
+                return;
+            } catch {
+                // Out of reach too.
+            }
+        }
         warn(`Kronik's relay can't be reached at ${socket}, so it did not record the presence: ${e.message}`);
     }
 }
