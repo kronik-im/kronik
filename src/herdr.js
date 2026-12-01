@@ -31,6 +31,9 @@ export function createTab({ workspaceId, cwd, label, env = {} }) {
     return call(...args);
 }
 
+/** Press keys in a pane, such as "ctrl+c". */
+export const sendKeys = (paneId, ...keys) => run(bin(), ['pane', 'send-keys', paneId, ...keys]);
+
 /** Type a command line into a pane's shell and press Enter. */
 export const runInPane = (paneId, commandLine) => run(bin(), ['pane', 'run', paneId, commandLine]);
 

@@ -331,6 +331,9 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         pane = { pane_id: reuse.pane };
         // A tab an agent exited from still shows that agent's task.
         if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
+        // The user may have left a command half typed, which the shell's
+        // state doesn't show: Ctrl-C drops it, in any line editing mode.
+        herdr.sendKeys(pane.pane_id, 'ctrl+c');
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
     } else {
@@ -340,8 +343,14 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
         herdr.runInPane(pane.pane_id, commandLine);
     }
-    recordDelegate(asker?.account, nick);
-    noteStarted(account, tab.tab_id);
+    // The agent has started: a state dir we can't write mustn't fail the
+    // handoff, or a retry would start a second one.
+    try {
+        recordDelegate(asker?.account, nick);
+        noteStarted(account, tab.tab_id);
+    } catch (e) {
+        console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${e.message}`);
+    }
 
     // A launcher or harness that fails at once, such as one that isn't
     // installed, drops back to the prompt within a second or two.

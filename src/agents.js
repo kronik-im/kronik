@@ -81,9 +81,14 @@ const markFor = (account) => readState(vacatedFile(account), null);
 /** `kronik handoff` started this account's agent in this tab. */
 export const noteStarted = (account, tab) => writeState(vacatedFile(account), { tab });
 
-/** This account's agent exited from this tab: free it, if Kronik started it there. */
+/**
+ * This account's agent exited from this tab: free it, if `kronik handoff`
+ * started it there. Only once: an agent the user later runs in that tab
+ * themselves doesn't free it again.
+ */
 export function markVacated(account, tab, label) {
-    if (markFor(account)?.tab === tab) writeState(vacatedFile(account), { tab, label });
+    const mark = markFor(account);
+    if (mark?.tab === tab && mark.label === undefined) writeState(vacatedFile(account), { tab, label });
 }
 
 /** The tab this account's agent exited from, and its label then, or null. */
@@ -100,7 +105,8 @@ export function dropVacated(keep) {
     } catch {
         return; // None yet.
     }
-    for (const name of names) {
+    // Not writeState's temp files, which a handoff is about to rename.
+    for (const name of names.filter((n) => n.endsWith('.json'))) {
         const mark = readState(join(VACATED, name), null);
         if (!keep(mark?.tab)) rmSync(join(stateDir(), VACATED, name), { force: true });
     }

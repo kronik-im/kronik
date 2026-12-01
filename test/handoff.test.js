@@ -88,6 +88,11 @@ test('a tab is vacated only when the agent Kronik started there exits', async ()
     dropVacated((tab) => tab !== 'wJ:t2');
     assert.equal(vacatedTab('x-tab-2'), null);
     assert.deepEqual(vacatedTab('x-tab-3'), { tab: 'wJ:t3', label: '3. Done' });
+    // The user's own agent in tab 2 doesn't free it a second time.
+    noteStarted('x-tab-2', 'wJ:t2');
+    markVacated('x-tab-2', 'wJ:t2', '2. Done');
+    markVacated('x-tab-2', 'wJ:t2', '2. My debugging');
+    assert.deepEqual(vacatedTab('x-tab-2'), { tab: 'wJ:t2', label: '2. Done' });
     // A new handoff to tab 3 takes it again.
     noteStarted('x-tab-3', 'wJ:t3');
     assert.equal(vacatedTab('x-tab-3'), null);
