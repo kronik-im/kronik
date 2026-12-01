@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPrompt, agentCommand, validate, shq } from '../src/handoff.js';
+import { buildPrompt, agentCommand, validate, shq, findEmptyTab } from '../src/handoff.js';
 
 test('the prompt names the ref, the sender and the skill', () => {
     const p = buildPrompt({ ref: 'PR 415', run: 'pr-followup', auto: true, sender: 'tab-2' });
@@ -52,4 +52,62 @@ test('the queue delivers everything pending in one prompt, oldest first', async 
     enqueue('a-tab-1', 'x3', 'kept');
     assert.throws(() => flush('a-tab-1', () => { throw new Error('pane gone'); }));
     assert.equal(pending('a-tab-1').length, 1);
+});
+
+test('findEmptyTab: a bare label, or a tab its agent exited from', () => {
+    const tabs = [
+        { tab_id: 't1', label: '1. Busy' },
+        { tab_id: 't2', label: '2. Review PR 3' },
+        { tab_id: 't3', label: '3.' },
+        { tab_id: 't4', label: '4. Logs' },
+    ];
+    const panes = ['t1', 't2', 't3', 't4'].map((t) => ({ tab_id: t, pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
+    const idle = () => true;
+    const none = () => false;
+    assert.equal(findEmptyTab(tabs, panes, 10, () => true, none, idle).tab.tab_id, 't3');
+    // Tab 2's agent exited from it; tab 4's account last left another tab.
+    const vacated = (n, tab) => (n === 2 && tab.tab_id === 't2') || (n === 4 && tab.tab_id === 'elsewhere');
+    assert.equal(findEmptyTab(tabs, panes, 10, () => true, vacated, idle).tab.tab_id, 't2');
+    // Not while another tab with that number has an agent.
+    const mine = [...tabs, { tab_id: 't5', label: '2. Mine' }];
+    const minePanes = [...panes, { tab_id: 't5', pane_id: 'pt5', agent: 'claude' }];
+    assert.equal(findEmptyTab(mine, minePanes, 10, () => true, vacated, idle).tab.tab_id, 't3');
+    // Not while an agent runs there, nor without an idle shell.
+    assert.equal(findEmptyTab(tabs.slice(0, 1), panes, 10, () => true, () => true, idle), null);
+    assert.equal(findEmptyTab(tabs.slice(1, 2), panes, 10, () => true, vacated, () => false), null);
+});
+
+test('a tab is vacated only when the agent Kronik started there exits', async () => {
+    process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
+    const { noteStarted, markVacated, vacatedTab, dropVacated } = await import('../src/agents.js');
+    // An agent the user ran in tab 4 themselves.
+    markVacated('x-tab-4', 'wJ:t4', '4. My debugging');
+    assert.equal(vacatedTab('x-tab-4'), null);
+    noteStarted('x-tab-2', 'wJ:t2');
+    noteStarted('x-tab-3', 'wJ:t3');
+    assert.equal(vacatedTab('x-tab-2'), null, 'still running');
+    markVacated('x-tab-2', 'wJ:t2', '2. Done');
+    markVacated('x-tab-3', 'wJ:t3', '3. Done');
+    assert.deepEqual(vacatedTab('x-tab-2'), { tab: 'wJ:t2', label: '2. Done' });
+    dropVacated((tab) => tab !== 'wJ:t2');
+    assert.equal(vacatedTab('x-tab-2'), null);
+    assert.deepEqual(vacatedTab('x-tab-3'), { tab: 'wJ:t3', label: '3. Done' });
+    // The user's own agent in tab 2 doesn't free it a second time.
+    noteStarted('x-tab-2', 'wJ:t2');
+    markVacated('x-tab-2', 'wJ:t2', '2. Done');
+    markVacated('x-tab-2', 'wJ:t2', '2. My debugging');
+    assert.deepEqual(vacatedTab('x-tab-2'), { tab: 'wJ:t2', label: '2. Done' });
+    // A new handoff to tab 3 takes it again.
+    noteStarted('x-tab-3', 'wJ:t3');
+    assert.equal(vacatedTab('x-tab-3'), null);
+});
+
+test('stoppedJobs: a stopped child, none, or unknown', async () => {
+    const { stoppedJobs } = await import('../src/herdr.js');
+    const ps = (stdout, status = 0) => () => ({ stdout, status });
+    assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  11 10 Sl\n')), false, 'a running child, such as gitstatusd');
+    assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  12 10 T\n')), true);
+    assert.equal(stoppedJobs(10, ps('  11  1 Ss\n')), null, 'the shell is in another PID namespace');
+    assert.equal(stoppedJobs(10, ps('', 1)), null);
+    assert.equal(stoppedJobs(10, () => ({ error: new Error('ENOENT') })), null);
 });

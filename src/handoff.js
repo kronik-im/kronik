@@ -1,6 +1,6 @@
-// `kronik handoff <ref>`: start an agent in a new tab of this workspace and
-// give it a task. A new tab is always free, so there is no search for an
-// empty one and no claim protocol.
+// `kronik handoff <ref>`: start an agent in a tab of its own in this
+// workspace and give it a task: a free tab (see findEmptyTab), or else a new
+// one, so there is no claim protocol in the room.
 //
 // The new agent's first prompt is written here, from a ticket or PR reference
 // and an optional one-line note. It reaches the agent as if the user had typed
@@ -13,7 +13,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
 import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
-import { agentForTab, allAgents } from './agents.js';
+import { agentForTab, allAgents, vacatedTab, noteStarted } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -169,19 +169,36 @@ function recordDelegate(askerAccount, nick) {
 }
 
 /**
- * The first tab labelled with just its number ("5.") that has an account, no
- * agent, and an unfocused pane at a bare shell prompt: { tab, pane }, or null.
+ * The first free tab that has an account, no agent, and an unfocused pane at
+ * a bare shell prompt: { tab, pane }, or null. A tab is free when the user
+ * left it labelled with just its number ("5."), or when the agent Kronik
+ * started there exited and the label is still as it left it (`vacated`).
  */
-function findEmptyTab(tabs, panes, max, hasAccount) {
-    const bare = tabs
-        .filter((t) => isBareLabel(t.label) && tabNumber(t.label) <= max && hasAccount(tabNumber(t.label)))
-        .sort((a, b) => tabNumber(a.label) - tabNumber(b.label));
-    for (const tab of bare) {
-        const own = panes.filter((p) => p.tab_id === tab.tab_id);
-        if (own.some((p) => p.agent)) continue;
-        for (const p of own.filter((p) => !p.focused)) {
+export function findEmptyTab(
+    tabs,
+    panes,
+    max,
+    hasAccount,
+    vacated = () => false,
+    idle = (id, strict) => herdr.shellIdle(id, { stopped: strict ? 'strict' : true }),
+) {
+    const hasAgent = (tab) => panes.some((p) => p.tab_id === tab.tab_id && p.agent);
+    // Another tab with the same number and an agent in it has the account.
+    const taken = new Set(tabs.filter(hasAgent).map((t) => tabNumber(t.label)));
+    const free = tabs
+        .map((tab) => {
+            const n = tabNumber(tab.label);
+            if (n === null || n > max || !hasAccount(n) || taken.has(n)) return null;
+            if (isBareLabel(tab.label)) return { tab, strict: false };
+            return vacated(n, tab) ? { tab, strict: true } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => tabNumber(a.tab.label) - tabNumber(b.tab.label));
+    for (const { tab, strict } of free) {
+        for (const p of panes.filter((p) => p.tab_id === tab.tab_id && !p.focused)) {
             try {
-                if (herdr.shellIdle(p.pane_id)) return { tab, pane: p.pane_id };
+                // A tab an agent exited from must show it gone, not suspended.
+                if (idle(p.pane_id, strict)) return { tab, pane: p.pane_id };
             } catch {
                 // The pane went away.
             }
@@ -253,9 +270,14 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
     const tabs = herdr.listTabs(workspace.workspace_id);
     // Until accounts are provisioned on demand, numbers run out, so an empty
-    // tab the user left labelled with just its number is used in place: no
-    // agent in it, and a pane at a bare shell prompt.
-    const reuse = findEmptyTab(tabs, herdr.listPanes(workspace.workspace_id), config.max_tabs, hasAccount);
+    // tab is used in place: one the user left labelled with just its number,
+    // or one an agent exited from, with no agent in it and a pane at a bare
+    // shell prompt.
+    const vacated = (k, tab) => {
+        const mark = vacatedTab(accountFor(ws.account_prefix, k));
+        return mark?.tab === tab.tab_id && mark.label === tab.label;
+    };
+    const reuse = findEmptyTab(tabs, herdr.listPanes(workspace.workspace_id), config.max_tabs, hasAccount, vacated);
     const n = reuse ? tabNumber(reuse.tab.label) : freeTabNumber(tabs.map((t) => t.label), config.max_tabs, hasAccount);
     if (n === null) {
         throw new NoTabError(
@@ -311,6 +333,16 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
+        // Another handoff may have taken the tab since it was picked.
+        if (!herdr.shellIdle(pane.pane_id) || herdr.getPane(pane.pane_id).agent) {
+            throw new Error(`tab "${tab.label}" was taken while this handoff started; try again`);
+        }
+        // The user may have left a command half typed, which the shell's
+        // state doesn't show: Ctrl-C drops it, in any line editing mode. The
+        // terminal flushes its input when it handles ^C, so wait for that
+        // before typing.
+        herdr.sendKeys(pane.pane_id, 'ctrl+c');
+        await new Promise((r) => setTimeout(r, 300));
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
     } else {
@@ -320,13 +352,25 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
         herdr.runInPane(pane.pane_id, commandLine);
     }
-    recordDelegate(asker?.account, nick);
-
     // A launcher or harness that fails at once, such as one that isn't
     // installed, drops back to the prompt within a second or two.
     await new Promise((r) => setTimeout(r, 2500));
     if (herdr.shellIdle(pane.pane_id)) {
         throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
+    }
+    // The agent has started: nothing after this may fail the handoff, or a
+    // retry would start a second one.
+    try {
+        // A tab an agent exited from still shows that agent's task.
+        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
+    } catch (e) {
+        console.error(`kronik: the handoff worked, but the tab couldn't be renamed: ${e.message}`);
+    }
+    try {
+        recordDelegate(asker?.account, nick);
+        noteStarted(account, tab.tab_id);
+    } catch (e) {
+        console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${e.message}`);
     }
     return {
         tab: tab.label ?? label,

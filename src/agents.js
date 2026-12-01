@@ -3,7 +3,9 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { loadConfig, workspaceConfig, readState, writeState } from './config.js';
+import { readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadConfig, workspaceConfig, readState, writeState, stateDir } from './config.js';
 import { tabNumber, nickFor, accountFor } from './naming.js';
 
 /**
@@ -25,7 +27,8 @@ export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
 export function agentForPane(paneId, opts) {
     const pane = herdr.getPane(paneId);
     const agent = agentForTab(pane.tab_id, opts);
-    if (agent) rememberPane(paneId, agent.account, pane.tab_id);
+    // Only a pane with an agent in it: one whose agent exited is forgotten.
+    if (agent && pane.agent) rememberPane(paneId, agent.account, pane.tab_id);
     return agent && { ...agent, pane };
 }
 
@@ -65,14 +68,60 @@ function rememberPane(paneId, account, tabId) {
     writeState('panes.json', panes);
 }
 
-/** Forget the panes that match, and return their accounts. */
+// The tab `kronik handoff` last started each account's agent in: { tab }, and
+// once that agent exits and leaves its shell, the tab's label then: { tab,
+// label }. While the label stays as the agent left it, a handoff may start an
+// agent there again; a label the user changed says the tab is theirs. Only
+// tabs Kronik started an agent in are marked, never one where the user ran
+// an agent themselves. One file per account, so that no write races another.
+const VACATED = 'vacated';
+const vacatedFile = (account) => `${VACATED}/${account}.json`;
+const markFor = (account) => readState(vacatedFile(account), null);
+
+/** `kronik handoff` started this account's agent in this tab. */
+export const noteStarted = (account, tab) => writeState(vacatedFile(account), { tab });
+
+/**
+ * This account's agent exited from this tab: free it, if `kronik handoff`
+ * started it there. Only once: an agent the user later runs in that tab
+ * themselves doesn't free it again.
+ */
+export function markVacated(account, tab, label) {
+    const mark = markFor(account);
+    if (mark?.tab === tab && mark.label === undefined) writeState(vacatedFile(account), { tab, label });
+}
+
+/** The tab this account's agent exited from, and its label then, or null. */
+export const vacatedTab = (account) => {
+    const mark = markFor(account);
+    return typeof mark?.label === 'string' ? mark : null;
+};
+
+/** Drop the marks of tabs that don't pass `keep`, such as a tab that closed. */
+export function dropVacated(keep) {
+    let names = [];
+    try {
+        names = readdirSync(join(stateDir(), VACATED));
+    } catch {
+        return; // None yet.
+    }
+    // Not writeState's temp files, which a handoff is about to rename.
+    for (const name of names.filter((n) => n.endsWith('.json'))) {
+        const mark = readState(join(VACATED, name), null);
+        if (keep(mark?.tab)) continue;
+        // A handoff may have written the file since: read it again first.
+        if (readState(join(VACATED, name), null)?.tab === mark?.tab) rmSync(join(stateDir(), VACATED, name), { force: true });
+    }
+}
+
+/** Forget the panes that match, and return what they were: [{ account, tab }]. */
 function forget(match) {
     const panes = readState('panes.json', {});
     const gone = Object.entries(panes).filter(([id, p]) => match(id, p));
     if (!gone.length) return [];
     for (const [id] of gone) delete panes[id];
     writeState('panes.json', panes);
-    return [...new Set(gone.map(([, p]) => p.account))];
+    return gone.map(([, p]) => p);
 }
 
 export const forgetPane = (paneId) => forget((id) => id === paneId);
