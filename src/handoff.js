@@ -1,6 +1,6 @@
 // `kronik handoff <ref>`: start an agent in a new tab of this workspace and
-// give it a task. Replaces coord-assign. A new tab is always free, so there is
-// no search for an empty one and no claim protocol.
+// give it a task. A new tab is always free, so there is no search for an
+// empty one and no claim protocol.
 //
 // The new agent's first prompt is written here, from a ticket or PR reference
 // and an optional one-line note. It reaches the agent as if the user had typed
