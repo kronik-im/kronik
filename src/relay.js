@@ -75,9 +75,16 @@ const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
 /** Deliver an agent's queued messages, if Herdr shows it idle. */
 export function deliverIfIdle(account, paneId) {
     if (!pending(account).length) return 0;
-    const status = herdr.getPane(paneId).agent_status;
-    if (status !== 'idle' && status !== 'done') return 0;
-    return flush(account, (text) => herdr.promptAgent(paneId, text));
+    const pane = herdr.getPane(paneId);
+    if (pane.agent_status !== 'idle' && pane.agent_status !== 'done') return 0;
+    return flush(account, (text) => {
+        // The user may be halfway through typing a prompt, which the message
+        // would be sent with. Claude Code's Ctrl-S stashes the input, and
+        // puts it back once the message is sent; on an empty input it does
+        // nothing.
+        if (pane.agent === 'claude') herdr.sendKeys(paneId, 'ctrl+s');
+        herdr.promptAgent(paneId, text);
+    });
 }
 
 /**
