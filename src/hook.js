@@ -22,7 +22,8 @@ function startup() {
     // A Herdr restart closes tabs without saying so.
     try {
         const live = new Set(herdr.listTabs().map((t) => t.tab_id));
-        dropVacated((tab) => live.has(tab));
+        // No tabs yet: Herdr may not have restored them.
+        if (live.size) dropVacated((tab) => live.has(tab));
     } catch {
         // Herdr can't say: keep them.
     }

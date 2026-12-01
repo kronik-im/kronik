@@ -182,19 +182,23 @@ export function findEmptyTab(
     vacated = () => false,
     idle = (id, strict) => herdr.shellIdle(id, { stopped: strict ? 'strict' : true }),
 ) {
+    const hasAgent = (tab) => panes.some((p) => p.tab_id === tab.tab_id && p.agent);
+    // Another tab with the same number and an agent in it has the account.
+    const taken = new Set(tabs.filter(hasAgent).map((t) => tabNumber(t.label)));
     const free = tabs
-        .filter((t) => {
-            const n = tabNumber(t.label);
-            return n !== null && n <= max && hasAccount(n) && (isBareLabel(t.label) || vacated(n, t));
+        .map((tab) => {
+            const n = tabNumber(tab.label);
+            if (n === null || n > max || !hasAccount(n) || taken.has(n)) return null;
+            if (isBareLabel(tab.label)) return { tab, strict: false };
+            return vacated(n, tab) ? { tab, strict: true } : null;
         })
-        .sort((a, b) => tabNumber(a.label) - tabNumber(b.label));
-    for (const tab of free) {
-        const own = panes.filter((p) => p.tab_id === tab.tab_id);
-        if (own.some((p) => p.agent)) continue;
-        for (const p of own.filter((p) => !p.focused)) {
+        .filter(Boolean)
+        .sort((a, b) => tabNumber(a.tab.label) - tabNumber(b.tab.label));
+    for (const { tab, strict } of free) {
+        for (const p of panes.filter((p) => p.tab_id === tab.tab_id && !p.focused)) {
             try {
                 // A tab an agent exited from must show it gone, not suspended.
-                if (idle(p.pane_id, !isBareLabel(tab.label))) return { tab, pane: p.pane_id };
+                if (idle(p.pane_id, strict)) return { tab, pane: p.pane_id };
             } catch {
                 // The pane went away.
             }
@@ -329,19 +333,25 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
-        // A tab an agent exited from still shows that agent's task.
-        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
         // The user may have left a command half typed, which the shell's
         // state doesn't show: Ctrl-C drops it, in any line editing mode.
         herdr.sendKeys(pane.pane_id, 'ctrl+c');
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
+        // A tab an agent exited from still shows that agent's task.
+        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
     } else {
         // The socket stays off the tab's own shell, which the user may type
         // in once the agent is gone: it's only on the agent's command line.
         const { KRONIK_SOCKET, ...tabEnv } = env;
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
         herdr.runInPane(pane.pane_id, commandLine);
+    }
+    // A launcher or harness that fails at once, such as one that isn't
+    // installed, drops back to the prompt within a second or two.
+    await new Promise((r) => setTimeout(r, 2500));
+    if (herdr.shellIdle(pane.pane_id)) {
+        throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
     // The agent has started: a state dir we can't write mustn't fail the
     // handoff, or a retry would start a second one.
@@ -350,13 +360,6 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         noteStarted(account, tab.tab_id);
     } catch (e) {
         console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${e.message}`);
-    }
-
-    // A launcher or harness that fails at once, such as one that isn't
-    // installed, drops back to the prompt within a second or two.
-    await new Promise((r) => setTimeout(r, 2500));
-    if (herdr.shellIdle(pane.pane_id)) {
-        throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
     return {
         tab: tab.label ?? label,

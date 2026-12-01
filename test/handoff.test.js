@@ -68,6 +68,10 @@ test('findEmptyTab: a bare label, or a tab its agent exited from', () => {
     // Tab 2's agent exited from it; tab 4's account last left another tab.
     const vacated = (n, tab) => (n === 2 && tab.tab_id === 't2') || (n === 4 && tab.tab_id === 'elsewhere');
     assert.equal(findEmptyTab(tabs, panes, 10, () => true, vacated, idle).tab.tab_id, 't2');
+    // Not while another tab with that number has an agent.
+    const mine = [...tabs, { tab_id: 't5', label: '2. Mine' }];
+    const minePanes = [...panes, { tab_id: 't5', pane_id: 'pt5', agent: 'claude' }];
+    assert.equal(findEmptyTab(mine, minePanes, 10, () => true, vacated, idle).tab.tab_id, 't3');
     // Not while an agent runs there, nor without an idle shell.
     assert.equal(findEmptyTab(tabs.slice(0, 1), panes, 10, () => true, () => true, idle), null);
     assert.equal(findEmptyTab(tabs.slice(1, 2), panes, 10, () => true, vacated, () => false), null);
