@@ -29,10 +29,10 @@ export const configDir = () => process.env.KRONIK_CONFIG_DIR || join(xdg('XDG_CO
 export const stateDir = () => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STATE_HOME', '.local/state'), 'kronik');
 
 /**
- * Where the relay's sockets go, one directory per agent account. Every Kronik
- * process works it out the same way, from the user id rather than its own
- * environment, so the relay and whoever starts an agent agree on it.
- * KRONIK_RUNTIME_DIR overrides it, for tests.
+ * Where the relay's sockets go, one directory per agent account:
+ * /run/user/<uid>/kronik, from the user id rather than the environment, so
+ * the relay and whoever starts an agent agree on it. Without that directory,
+ * run/ in the state dir. KRONIK_RUNTIME_DIR overrides it, for tests.
  */
 export function runtimeDir() {
     if (process.env.KRONIK_RUNTIME_DIR) return process.env.KRONIK_RUNTIME_DIR;
@@ -196,6 +196,7 @@ export async function withLock(name, fn, { waitMs = 60_000 } = {}) {
         return fn();
     }
     const until = Date.now() + waitMs;
+    sweepTempFiles(name);
     const read = (p) => {
         try {
             return { content: readFileSync(p, 'utf8').trim(), mtimeMs: statSync(p).mtimeMs };
@@ -224,10 +225,32 @@ export async function withLock(name, fn, { waitMs = 60_000 } = {}) {
         try {
             return await fn();
         } finally {
-            if (read(path)?.content === content) rmSync(path, { force: true });
+            try {
+                if (read(path)?.content === content) rmSync(path, { force: true });
+            } catch {
+                // Can't tell; a lock left behind goes stale.
+            }
         }
     } finally {
         rmSync(mine, { force: true });
+    }
+}
+
+/** Remove the temp files of lockers that died before cleaning up. */
+function sweepTempFiles(name) {
+    let files = [];
+    try {
+        files = readdirSync(stateDir()).filter((f) => f.startsWith(`${name}.`) && f !== `${name}.takeover`);
+    } catch {
+        return;
+    }
+    for (const f of files) {
+        const p = join(stateDir(), f);
+        try {
+            if (!lockHeld(readFileSync(p, 'utf8').trim(), statSync(p).mtimeMs)) rmSync(p, { force: true });
+        } catch {
+            // Gone already.
+        }
     }
 }
 

@@ -39,38 +39,19 @@ function alive(pid) {
     }
 }
 
-// The pid file holds the relay's pid and what it can do, so that a relay
-// from before the sockets is told apart and replaced.
-const FEATURES = 'sockets';
-
-function readPidFile() {
+export function relayPid() {
     try {
-        const [pid, ...features] = readFileSync(pidFile(), 'utf8').trim().split(/\s+/);
-        return { pid: Number(pid), features };
+        const pid = Number(readFileSync(pidFile(), 'utf8'));
+        return pid && alive(pid) ? pid : null;
     } catch {
-        return { pid: 0, features: [] };
+        return null;
     }
 }
 
-export function relayPid() {
-    const { pid } = readPidFile();
-    return pid && alive(pid) ? pid : null;
-}
-
-/**
- * Start the relay in the background unless it's running. A relay running
- * from an older Kronik, without the sockets, is stopped and replaced.
- * Returns its pid.
- */
+/** Start the relay in the background unless it's running. Returns its pid. */
 export function ensureRelay() {
     const running = relayPid();
-    if (running && readPidFile().features.includes(FEATURES)) return running;
-    if (running) {
-        process.kill(running, 'SIGTERM');
-        const until = Date.now() + 3000;
-        while (alive(running) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-        rmSync(pidFile(), { force: true });
-    }
+    if (running) return running;
     mkdirSync(stateDir(), { recursive: true });
     const out = openSync(logFile(), 'a');
     const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'kronik.js');
@@ -177,7 +158,7 @@ export async function runRelay() {
     mkdirSync(stateDir(), { recursive: true });
     for (let tries = 0; ; tries++) {
         try {
-            writeFileSync(pidFile(), `${process.pid} ${FEATURES}`, { flag: 'wx' });
+            writeFileSync(pidFile(), String(process.pid), { flag: 'wx' });
             break;
         } catch (e) {
             if (e.code !== 'EEXIST' || tries > 0) throw e;
@@ -348,7 +329,7 @@ export async function runRelay() {
         for (const child of watchers.values()) child.kill();
         for (const [account, server] of sockets) unlisten(server, socketPath(account));
         try {
-            if (readPidFile().pid === process.pid) rmSync(pidFile());
+            if (Number(readFileSync(pidFile(), 'utf8')) === process.pid) rmSync(pidFile());
         } catch {
             // Gone already.
         }

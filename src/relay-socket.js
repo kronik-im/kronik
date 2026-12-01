@@ -86,7 +86,7 @@ export function listen(path, onRequest) {
     chmodSync(dir, 0o700); // A launcher may have made it.
     rmSync(path, { force: true }); // Left by a relay that died.
     // The socket keeps the mode umask gives it: the 0700 directory is what
-    // keeps others out. A chmod of the path could follow a symlink an agent
+    // keeps other users out. A chmod of the path could follow a symlink an agent
     // put in its place.
     let open = 0;
     // Not half-open: a client that shuts its side has gone, and its queued
@@ -148,7 +148,11 @@ export function listen(path, onRequest) {
  */
 export function unlisten(server, path) {
     server?.close();
-    rmSync(path, { force: true });
+    try {
+        rmSync(path, { force: true });
+    } catch {
+        // Not a socket any more, such as a directory an agent put there.
+    }
 }
 
 /** The directories under a runtime dir that are named like an agent account. */
@@ -187,7 +191,13 @@ export function request(path, method, params, { timeout = 120_000 } = {}) {
         let buf = '';
         let sent = false;
         conn.setEncoding('utf8');
-        conn.setTimeout(timeout, () => conn.destroy(new NoAnswerError(`the relay gave no answer within ${timeout / 1000}s`)));
+        conn.setTimeout(timeout, () =>
+            conn.destroy(
+                sent
+                    ? new NoAnswerError(`the relay gave no answer within ${timeout / 1000}s`)
+                    : new Error(`no connection within ${timeout / 1000}s`),
+            ),
+        );
         conn.on('connect', () => {
             sent = true;
             conn.write(`${JSON.stringify({ method, params })}\n`);

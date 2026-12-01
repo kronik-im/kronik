@@ -228,6 +228,10 @@ export function fromAgent(account) {
     if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
     const cwd = asker.pane.cwd;
     if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);
+    // It's typed into a host shell when a tab is reused, like the note.
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(cwd)) {
+        throw new UsageError(`the pane's directory has control characters in its name, so Kronik won't start an agent there`);
+    }
     return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd, untrusted: true };
 }
 
