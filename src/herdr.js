@@ -60,8 +60,8 @@ export function stoppedJobs(pid, ps = () => spawnSync('ps', ['-A', '-o', 'pid=,p
     return rows.some(([, ppid, stat]) => ppid === String(pid) && stat?.startsWith('T'));
 }
 
-export const readPane = (paneId, lines = 5) =>
-    run(bin(), ['pane', 'read', paneId, '--source', 'visible', '--lines', String(lines)]);
+export const readPane = (paneId, lines = 5, { ansi = false } = {}) =>
+    run(bin(), ['pane', 'read', paneId, '--source', 'visible', '--lines', String(lines), ...(ansi ? ['--ansi'] : [])]);
 
 /** Send text to the agent in a pane as a prompt, as if the user typed it. */
 export const promptAgent = (paneId, text) => run(bin(), ['agent', 'prompt', paneId, text]);

@@ -77,14 +77,36 @@ export function deliverIfIdle(account, paneId) {
     if (!pending(account).length) return 0;
     const pane = herdr.getPane(paneId);
     if (pane.agent_status !== 'idle' && pane.agent_status !== 'done') return 0;
-    return flush(account, (text) => {
-        // The user may be halfway through typing a prompt, which the message
-        // would be sent with. Claude Code's Ctrl-S stashes the input, and
-        // puts it back once the message is sent; on an empty input it does
-        // nothing.
-        if (pane.agent === 'claude') herdr.sendKeys(paneId, 'ctrl+s');
-        herdr.promptAgent(paneId, text);
-    });
+    // The user may be halfway through typing a prompt, which the message
+    // would be sent with: wait until they send it or clear it. The relay
+    // tries again every few seconds.
+    if (pane.agent === 'claude' && claudeDraft(herdr.readPane(paneId, 20, { ansi: true }))) return 0;
+    return flush(account, (text) => herdr.promptAgent(paneId, text));
+}
+
+// eslint-disable-next-line no-control-regex
+const SGR = /\x1b\[[0-9;]*m/g;
+// eslint-disable-next-line no-control-regex
+const DIM = /\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m[^\x1b]*/g;
+
+/**
+ * Whether Claude Code's input box, on a screen read with its colours, holds
+ * text the user typed: what's between the last two rules of "─", past the
+ * "❯" prompt. Dim text is the placeholder ("Try ..."), not the user's. False
+ * when there is no such box, so that a screen this doesn't know never holds
+ * messages back for good.
+ */
+export function claudeDraft(screen) {
+    const lines = screen.split('\n').map((l) => l.replace(/\r$/, ''));
+    const rules = lines.flatMap((l, i) => (/^─{10,}$/.test(l.replace(SGR, '').trim()) ? [i] : []));
+    if (rules.length < 2) return false;
+    const [top, bottom] = rules.slice(-2);
+    const typed = lines
+        .slice(top + 1, bottom)
+        .map((l) => l.replace(DIM, '').replace(SGR, ''))
+        .join('\n')
+        .replace(/^\s*❯/, '');
+    return typed.trim() !== '';
 }
 
 /**
