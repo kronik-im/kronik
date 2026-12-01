@@ -38,7 +38,7 @@ export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.e
             return;
         }
         case 'pane.agent_detected':
-            if (data.released) agentGone({ paneId: pane });
+            if (data.released) agentGone({ paneId: pane, exited: true });
             else ensureRelay();
             return;
         case 'pane.closed':

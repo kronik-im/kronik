@@ -13,7 +13,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
 import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
-import { agentForTab, allAgents } from './agents.js';
+import { agentForTab, allAgents, vacatedTab } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -169,19 +169,24 @@ function recordDelegate(askerAccount, nick) {
 }
 
 /**
- * The first tab labelled with just its number ("5.") that has an account, no
- * agent, and an unfocused pane at a bare shell prompt: { tab, pane }, or null.
+ * The first free tab that has an account, no agent, and an unfocused pane at
+ * a bare shell prompt: { tab, pane }, or null. A tab is free when the user
+ * left it labelled with just its number ("5."), or when its account's agent
+ * exited from it (`vacated`), whatever its label still says.
  */
-function findEmptyTab(tabs, panes, max, hasAccount) {
-    const bare = tabs
-        .filter((t) => isBareLabel(t.label) && tabNumber(t.label) <= max && hasAccount(tabNumber(t.label)))
+export function findEmptyTab(tabs, panes, max, hasAccount, vacated = () => false, idle = herdr.shellIdle) {
+    const free = tabs
+        .filter((t) => {
+            const n = tabNumber(t.label);
+            return n !== null && n <= max && hasAccount(n) && (isBareLabel(t.label) || vacated(n, t.tab_id));
+        })
         .sort((a, b) => tabNumber(a.label) - tabNumber(b.label));
-    for (const tab of bare) {
+    for (const tab of free) {
         const own = panes.filter((p) => p.tab_id === tab.tab_id);
         if (own.some((p) => p.agent)) continue;
         for (const p of own.filter((p) => !p.focused)) {
             try {
-                if (herdr.shellIdle(p.pane_id)) return { tab, pane: p.pane_id };
+                if (idle(p.pane_id)) return { tab, pane: p.pane_id };
             } catch {
                 // The pane went away.
             }
@@ -253,9 +258,11 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
     const tabs = herdr.listTabs(workspace.workspace_id);
     // Until accounts are provisioned on demand, numbers run out, so an empty
-    // tab the user left labelled with just its number is used in place: no
-    // agent in it, and a pane at a bare shell prompt.
-    const reuse = findEmptyTab(tabs, herdr.listPanes(workspace.workspace_id), config.max_tabs, hasAccount);
+    // tab is used in place: one the user left labelled with just its number,
+    // or one an agent exited from, with no agent in it and a pane at a bare
+    // shell prompt.
+    const vacated = (k, tabId) => vacatedTab(accountFor(ws.account_prefix, k)) === tabId;
+    const reuse = findEmptyTab(tabs, herdr.listPanes(workspace.workspace_id), config.max_tabs, hasAccount, vacated);
     const n = reuse ? tabNumber(reuse.tab.label) : freeTabNumber(tabs.map((t) => t.label), config.max_tabs, hasAccount);
     if (n === null) {
         throw new NoTabError(
@@ -311,6 +318,8 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
+        // A tab an agent exited from still shows that agent's task.
+        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
     } else {

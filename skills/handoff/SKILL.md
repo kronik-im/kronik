@@ -105,8 +105,8 @@ kronik handoff --harness codex --model gpt-5.6 CSH-182
 kronik handoff --no-worktree --note "Tidy the wiki index"
 ```
 
-It uses a tab the user left labelled with just its number (`5.`), or else
-opens a new tab. Act on the exit code:
+It uses a tab the user left labelled with just its number (`5.`) or one whose
+agent exited, or else opens a new tab. Act on the exit code:
 
 - **0:** an agent started. Note the tab from the line it prints.
 - **2:** bad usage, such as a malformed reference, an unknown harness, a

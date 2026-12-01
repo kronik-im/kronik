@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPrompt, agentCommand, validate, shq } from '../src/handoff.js';
+import { buildPrompt, agentCommand, validate, shq, findEmptyTab } from '../src/handoff.js';
 
 test('the prompt names the ref, the sender and the skill', () => {
     const p = buildPrompt({ ref: 'PR 415', run: 'pr-followup', auto: true, sender: 'tab-2' });
@@ -52,4 +52,32 @@ test('the queue delivers everything pending in one prompt, oldest first', async 
     enqueue('a-tab-1', 'x3', 'kept');
     assert.throws(() => flush('a-tab-1', () => { throw new Error('pane gone'); }));
     assert.equal(pending('a-tab-1').length, 1);
+});
+
+test('findEmptyTab: a bare label, or a tab its agent exited from', () => {
+    const tabs = [
+        { tab_id: 't1', label: '1. Busy' },
+        { tab_id: 't2', label: '2. Review PR 3' },
+        { tab_id: 't3', label: '3.' },
+        { tab_id: 't4', label: '4. Logs' },
+    ];
+    const panes = ['t1', 't2', 't3', 't4'].map((t) => ({ tab_id: t, pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
+    const idle = () => true;
+    const none = () => false;
+    assert.equal(findEmptyTab(tabs, panes, 10, () => true, none, idle).tab.tab_id, 't3');
+    // Tab 2's agent exited from it; tab 4's account last left another tab.
+    const vacated = (n, id) => (n === 2 && id === 't2') || (n === 4 && id === 'elsewhere');
+    assert.equal(findEmptyTab(tabs, panes, 10, () => true, vacated, idle).tab.tab_id, 't2');
+    // Not while an agent runs there, nor without an idle shell.
+    assert.equal(findEmptyTab(tabs.slice(0, 1), panes, 10, () => true, () => true, idle), null);
+    assert.equal(findEmptyTab(tabs.slice(1, 2), panes, 10, () => true, vacated, () => false), null);
+});
+
+test('markVacated: remembered per account', async () => {
+    process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
+    const { markVacated, vacatedTab } = await import('../src/agents.js');
+    assert.equal(vacatedTab('x-tab-2'), null);
+    markVacated('x-tab-2', 'wJ:t2');
+    assert.equal(vacatedTab('x-tab-2'), 'wJ:t2');
+    assert.equal(vacatedTab('x-tab-3'), null);
 });

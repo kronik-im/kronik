@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForTab, agentForPane, forgetPane, forgetTab } from './agents.js';
+import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated } from './agents.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
@@ -145,8 +145,15 @@ export function bridgeStatus(paneId, agentStatus) {
  * closed, or the agent exited): log its account out, so the room stops
  * showing it as there.
  */
-export function agentGone({ paneId, tabId }) {
-    for (const account of paneId ? forgetPane(paneId) : forgetTab(tabId)) logOut(account);
+/**
+ * An agent's pane or tab closed, or (`exited`) its agent exited and left the
+ * pane's shell: log its accounts out, and in the last case note the tab as
+ * one a handoff may use again.
+ */
+export function agentGone({ paneId, tabId, exited = false }) {
+    const gone = paneId ? forgetPane(paneId) : forgetTab(tabId);
+    for (const account of new Set(gone.map((p) => p.account))) logOut(account);
+    if (exited) for (const { account, tab } of gone) markVacated(account, tab);
 }
 
 function logOut(account) {

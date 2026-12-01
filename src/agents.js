@@ -3,7 +3,9 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { loadConfig, workspaceConfig, readState, writeState } from './config.js';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadConfig, workspaceConfig, readState, writeState, stateDir } from './config.js';
 import { tabNumber, nickFor, accountFor } from './naming.js';
 
 /**
@@ -63,16 +65,24 @@ function rememberPane(paneId, account, tabId) {
     if (panes[paneId]?.account === account && panes[paneId]?.tab === tabId) return;
     panes[paneId] = { account, tab: tabId };
     writeState('panes.json', panes);
+    rmSync(join(stateDir(), vacatedFile(account)), { force: true });
 }
 
-/** Forget the panes that match, and return their accounts. */
+// The tab an account's agent last exited from, leaving its shell behind: a
+// handoff may start an agent there again, whatever the tab's label says. One
+// file per account, so that no write races another.
+const vacatedFile = (account) => `vacated/${account}.json`;
+export const markVacated = (account, tabId) => writeState(vacatedFile(account), tabId);
+export const vacatedTab = (account) => readState(vacatedFile(account), null);
+
+/** Forget the panes that match, and return what they were: [{ account, tab }]. */
 function forget(match) {
     const panes = readState('panes.json', {});
     const gone = Object.entries(panes).filter(([id, p]) => match(id, p));
     if (!gone.length) return [];
     for (const [id] of gone) delete panes[id];
     writeState('panes.json', panes);
-    return [...new Set(gone.map(([, p]) => p.account))];
+    return gone.map(([, p]) => p);
 }
 
 export const forgetPane = (paneId) => forget((id) => id === paneId);
