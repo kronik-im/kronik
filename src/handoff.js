@@ -14,7 +14,6 @@ import * as converse from './converse.js';
 import { run } from './exec.js';
 import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath, withLock } from './config.js';
 import { agentForTab, allAgents } from './agents.js';
-import { ensureRelay } from './relay.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -162,23 +161,6 @@ function makeWorktree(repo, name) {
     return dir;
 }
 
-/**
- * The relay's socket for an account. The relay says where its sockets are in
- * relay.json; with no relay running there is none, so start one, which takes
- * this process's environment and so the same runtime dir, and wait for it.
- */
-async function relaySocketPath(account) {
-    if (!readState('relay.json', null)) {
-        try {
-            ensureRelay();
-            for (let i = 0; i < 25 && !readState('relay.json', null); i++) await new Promise((r) => setTimeout(r, 200));
-        } catch {
-            // No relay to be had: this process's runtime dir is the best guess.
-        }
-    }
-    return socketPath(account);
-}
-
 function recordDelegate(askerAccount, nick) {
     if (!askerAccount) return;
     const all = readState('handoffs.json', {});
@@ -288,7 +270,7 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         ...(cfg.owner && { CONVERSE_OWNER: cfg.owner }),
         // Only a launcher can keep Kronik's state from the agent, so only
         // its agents ask the relay; the others hand off themselves.
-        ...(ws.launcher && { KRONIK_SOCKET: dryRun ? socketPath(account) : await relaySocketPath(account) }),
+        ...(ws.launcher && { KRONIK_SOCKET: socketPath(account) }),
     };
 
     if (opts.run && !skillInstalled(harness, opts.run, cwd)) {

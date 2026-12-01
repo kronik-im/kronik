@@ -39,19 +39,38 @@ function alive(pid) {
     }
 }
 
-export function relayPid() {
+// The pid file holds the relay's pid and what it can do, so that a relay
+// from before the sockets is told apart and replaced.
+const FEATURES = 'sockets';
+
+function readPidFile() {
     try {
-        const pid = Number(readFileSync(pidFile(), 'utf8'));
-        return pid && alive(pid) ? pid : null;
+        const [pid, ...features] = readFileSync(pidFile(), 'utf8').trim().split(/\s+/);
+        return { pid: Number(pid), features };
     } catch {
-        return null;
+        return { pid: 0, features: [] };
     }
 }
 
-/** Start the relay in the background unless it's running. Returns its pid. */
+export function relayPid() {
+    const { pid } = readPidFile();
+    return pid && alive(pid) ? pid : null;
+}
+
+/**
+ * Start the relay in the background unless it's running. A relay running
+ * from an older Kronik, without the sockets, is stopped and replaced.
+ * Returns its pid.
+ */
 export function ensureRelay() {
     const running = relayPid();
-    if (running) return running;
+    if (running && readPidFile().features.includes(FEATURES)) return running;
+    if (running) {
+        process.kill(running, 'SIGTERM');
+        const until = Date.now() + 3000;
+        while (alive(running) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        rmSync(pidFile(), { force: true });
+    }
     mkdirSync(stateDir(), { recursive: true });
     const out = openSync(logFile(), 'a');
     const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'kronik.js');
@@ -158,7 +177,7 @@ export async function runRelay() {
     mkdirSync(stateDir(), { recursive: true });
     for (let tries = 0; ; tries++) {
         try {
-            writeFileSync(pidFile(), String(process.pid), { flag: 'wx' });
+            writeFileSync(pidFile(), `${process.pid} ${FEATURES}`, { flag: 'wx' });
             break;
         } catch (e) {
             if (e.code !== 'EEXIST' || tries > 0) throw e;
@@ -328,9 +347,8 @@ export async function runRelay() {
         log(`stopping: ${why}`);
         for (const child of watchers.values()) child.kill();
         for (const [account, server] of sockets) unlisten(server, socketPath(account));
-        rmSync(join(stateDir(), 'relay.json'), { force: true });
         try {
-            if (Number(readFileSync(pidFile(), 'utf8')) === process.pid) rmSync(pidFile());
+            if (readPidFile().pid === process.pid) rmSync(pidFile());
         } catch {
             // Gone already.
         }
@@ -339,9 +357,6 @@ export async function runRelay() {
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
 
-    // Where the sockets are, for `kronik handoff` to tell the agents it
-    // starts: its own environment may not have the relay's runtime dir.
-    writeState('relay.json', { runtime_dir: runtimeDir() });
     log(`relay started (pid ${process.pid})`);
     reconcile();
     setInterval(reconcile, RECONCILE_MS);

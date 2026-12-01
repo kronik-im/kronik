@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -269,27 +269,45 @@ test('handoffs take turns through a lock file, and a dead holder loses it', asyn
     await Promise.all([withLock('t.lock', slow('a')), withLock('t.lock', slow('b'))]);
     assert.deepEqual(order, ['a in', 'a out', 'b in', 'b out']);
 
-    writeFileSync(join(stateDir(), 't.lock'), '999999999'); // A holder that died.
+    const ns = readlinkSync('/proc/self/ns/pid');
+    writeFileSync(join(stateDir(), 't.lock'), `999999999 ${ns} x`); // A holder that died.
     assert.equal(await withLock('t.lock', async () => 'got it', { waitMs: 1000 }), 'got it');
     assert.ok(!existsSync(join(stateDir(), 't.lock')));
 
     // Two waiters on one dead holder: one takes it over, the other waits.
-    writeFileSync(join(stateDir(), 't.lock'), '999999999');
+    writeFileSync(join(stateDir(), 't.lock'), `999999999 ${ns} y`);
     order.length = 0;
     await Promise.all([withLock('t.lock', slow('c')), withLock('t.lock', slow('d'))]);
-    assert.deepEqual(order, ['c in', 'c out', 'd in', 'd out']);
+    // Either may win, but they don't overlap.
+    assert.ok(['c in,c out,d in,d out', 'd in,d out,c in,c out'].includes(order.join()), order.join());
     assert.deepEqual(readdirSync(stateDir()).filter((f) => f.startsWith('t.lock')), [], 'no lock or temp files left');
+
+    // A holder in another pid namespace can't be judged by its pid: its lock
+    // holds until it's old.
+    writeFileSync(join(stateDir(), 't.lock'), '3 pid:[1] z');
+    await assert.rejects(withLock('t.lock', async () => 'no', { waitMs: 300 }), /holds/);
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(join(stateDir(), 't.lock'), old, old);
+    assert.equal(await withLock('t.lock', async () => 'taken over', { waitMs: 1000 }), 'taken over');
+
+    // A lock that isn't its own any more is left alone on release.
+    await withLock('t.lock', async () => writeFileSync(join(stateDir(), 't.lock'), `1 ${ns} someone-else`));
+    assert.ok(existsSync(join(stateDir(), 't.lock')));
+    rmSync(join(stateDir(), 't.lock'));
 });
 
-test("new agents get the socket in the relay's runtime dir, not the asker's", () => {
-    const saved = process.env.KRONIK_RUNTIME_DIR;
+test('every process puts the sockets in one place, whatever its environment', () => {
+    const saved = { ...process.env };
     try {
-        writeFileSync(join(process.env.KRONIK_STATE_DIR, 'relay.json'), JSON.stringify({ runtime_dir: '/run/relay' }));
-        process.env.KRONIK_RUNTIME_DIR = '/elsewhere';
-        assert.equal(socketPath('a-tab-1'), '/run/relay/a-tab-1/sock');
+        delete process.env.KRONIK_RUNTIME_DIR;
+        process.env.XDG_RUNTIME_DIR = '/elsewhere';
+        const run = `/run/user/${process.getuid()}`;
+        const want = existsSync(run) ? join(run, 'kronik') : join(process.env.KRONIK_STATE_DIR, 'run');
+        assert.equal(socketPath('a-tab-1'), join(want, 'a-tab-1', 'sock'));
     } finally {
-        rmSync(join(process.env.KRONIK_STATE_DIR, 'relay.json'));
-        process.env.KRONIK_RUNTIME_DIR = saved;
+        process.env.KRONIK_RUNTIME_DIR = saved.KRONIK_RUNTIME_DIR;
+        if (saved.XDG_RUNTIME_DIR === undefined) delete process.env.XDG_RUNTIME_DIR;
+        else process.env.XDG_RUNTIME_DIR = saved.XDG_RUNTIME_DIR;
     }
 });
 

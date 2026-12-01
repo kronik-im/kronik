@@ -69,7 +69,8 @@ which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
 
 State (presence, the relay's queue and log, who handed work to whom) is in
 `~/.local/state/kronik`, and the relay's sockets in
-`$XDG_RUNTIME_DIR/kronik/<account>/sock`. `kronik relay status` shows the
+`/run/user/<uid>/kronik/<account>/sock` (or `run/` in the state dir when
+there is no `/run/user/<uid>`). `kronik relay status` shows the
 relay's pid and log.
 
 ## Agent skills and hooks
