@@ -108,7 +108,9 @@ export function dropVacated(keep) {
     // Not writeState's temp files, which a handoff is about to rename.
     for (const name of names.filter((n) => n.endsWith('.json'))) {
         const mark = readState(join(VACATED, name), null);
-        if (!keep(mark?.tab)) rmSync(join(stateDir(), VACATED, name), { force: true });
+        if (keep(mark?.tab)) continue;
+        // A handoff may have written the file since: read it again first.
+        if (readState(join(VACATED, name), null)?.tab === mark?.tab) rmSync(join(stateDir(), VACATED, name), { force: true });
     }
 }
 

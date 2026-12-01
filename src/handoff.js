@@ -1,6 +1,6 @@
-// `kronik handoff <ref>`: start an agent in a new tab of this workspace and
-// give it a task. A new tab is always free, so there is no search for an
-// empty one and no claim protocol.
+// `kronik handoff <ref>`: start an agent in a tab of its own in this
+// workspace and give it a task: a free tab (see findEmptyTab), or else a new
+// one, so there is no claim protocol in the room.
 //
 // The new agent's first prompt is written here, from a ticket or PR reference
 // and an optional one-line note. It reaches the agent as if the user had typed
@@ -333,13 +333,18 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
+        // Another handoff may have taken the tab since it was picked.
+        if (!herdr.shellIdle(pane.pane_id) || herdr.getPane(pane.pane_id).agent) {
+            throw new Error(`tab "${tab.label}" was taken while this handoff started; try again`);
+        }
         // The user may have left a command half typed, which the shell's
-        // state doesn't show: Ctrl-C drops it, in any line editing mode.
+        // state doesn't show: Ctrl-C drops it, in any line editing mode. The
+        // terminal flushes its input when it handles ^C, so wait for that
+        // before typing.
         herdr.sendKeys(pane.pane_id, 'ctrl+c');
+        await new Promise((r) => setTimeout(r, 300));
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
-        // A tab an agent exited from still shows that agent's task.
-        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
     } else {
         // The socket stays off the tab's own shell, which the user may type
         // in once the agent is gone: it's only on the agent's command line.
@@ -353,8 +358,14 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     if (herdr.shellIdle(pane.pane_id)) {
         throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
-    // The agent has started: a state dir we can't write mustn't fail the
-    // handoff, or a retry would start a second one.
+    // The agent has started: nothing after this may fail the handoff, or a
+    // retry would start a second one.
+    try {
+        // A tab an agent exited from still shows that agent's task.
+        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
+    } catch (e) {
+        console.error(`kronik: the handoff worked, but the tab couldn't be renamed: ${e.message}`);
+    }
     try {
         recordDelegate(asker?.account, nick);
         noteStarted(account, tab.tab_id);
