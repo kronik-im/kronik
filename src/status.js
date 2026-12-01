@@ -7,7 +7,7 @@ import { agentForTab, agentForPane, forgetPane, forgetTab } from './agents.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
-import { request, unreachable } from './relay-socket.js';
+import { request, unreachable, NoAnswerError } from './relay-socket.js';
 
 const presenceFile = (account) => `presence/${account}.json`;
 export const readPresence = (account) => readState(presenceFile(account), { show: null, text: '' });
@@ -103,7 +103,11 @@ async function record(account, show, text) {
                 // Out of reach too.
             }
         }
-        warn(`Kronik's relay can't be reached at ${socket}, so it did not record the presence: ${e.message}`);
+        warn(
+            e instanceof NoAnswerError
+                ? `Kronik's relay may not have recorded the presence: ${e.message}`
+                : `Kronik's relay can't be reached at ${socket}, so it did not record the presence: ${e.message}`,
+        );
     }
 }
 

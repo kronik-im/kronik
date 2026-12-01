@@ -83,17 +83,31 @@ export function parseRequest(line) {
 export function listen(path, onRequest) {
     const dir = dirname(path);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
+    chmodSync(dir, 0o700); // A launcher may have made it.
     rmSync(path, { force: true }); // Left by a relay that died.
-    // Half-open, so that a client that shuts its side after the line (as
-    // `nc -N` does) still waits for the answer rather than dropping it.
-    const server = createServer({ allowHalfOpen: true }, (conn) => {
+    // The socket keeps the mode umask gives it: the 0700 directory is what
+    // keeps others out. A chmod of the path could follow a symlink an agent
+    // put in its place.
+    let open = 0;
+    // Not half-open: a client that shuts its side has gone, and its queued
+    // handoff is dropped. Clients keep their side open until the answer.
+    const server = createServer((conn) => {
+        conn.setEncoding('utf8');
+        conn.on('error', () => {}); // The client went away.
+        if (open >= MAX_CONNECTIONS) {
+            conn.end(`${JSON.stringify(failure(1, 'the relay is busy with this agent\'s other requests'))}\n`);
+            return;
+        }
+        open++;
+        let counted = true;
+        const done = () => counted && ((counted = false), open--);
         let buf = '';
         let answered = false;
         const gone = new AbortController();
-        conn.setEncoding('utf8');
-        conn.on('error', () => {}); // The client went away.
-        conn.on('close', () => gone.abort());
+        conn.on('close', () => {
+            done();
+            gone.abort();
+        });
         conn.setTimeout(LINE_TIMEOUT_MS, () => answered || conn.destroy());
         conn.on('data', async (chunk) => {
             if (answered) return;
@@ -112,17 +126,16 @@ export function listen(path, onRequest) {
             } catch (e) {
                 answer = failure(1, e.message);
             }
-            conn.end(`${JSON.stringify(answer)}\n`);
+            done();
+            if (!conn.destroyed) conn.end(`${JSON.stringify(answer)}\n`);
         });
     });
-    server.maxConnections = MAX_CONNECTIONS;
     // Such as EMFILE on accept: the relay carries on, and the client retries.
     server.on('error', () => {});
     return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(path, () => {
             server.off('error', reject);
-            chmodSync(path, 0o600);
             resolve(server);
         });
     });

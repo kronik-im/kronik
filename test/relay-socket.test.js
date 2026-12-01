@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,9 +53,18 @@ test('the sockets are for each configured prefix, from tab 1 to max_tabs', () =>
 
 test('a client that sends no line is dropped, and a socket takes few connections', async () => {
     const path = join(root, 'slow', 'sock');
-    const server = await listen(path, async () => ({ ok: true }));
+    let release;
+    const held = new Promise((r) => (release = r));
+    const server = await listen(path, () => held.then(() => ({ ok: true })));
     try {
-        assert.equal(server.maxConnections, MAX_CONNECTIONS);
+        // Fill the socket with waiting requests: the next one gets a refusal.
+        const waiting = Array.from({ length: MAX_CONNECTIONS }, () => request(path, 'presence', { show: 'dnd' }));
+        await new Promise((r) => setTimeout(r, 100));
+        const refused = await request(path, 'presence', { show: 'dnd' });
+        assert.equal(refused.ok, false);
+        assert.match(refused.error.message, /busy/);
+        release();
+        for (const w of await Promise.all(waiting)) assert.equal(w.ok, true);
         const started = Date.now();
         await new Promise((resolve) => {
             const conn = createConnection(path);
@@ -70,13 +79,32 @@ test('a client that sends no line is dropped, and a socket takes few connections
     }
 });
 
-test('a socket is 0600 in a 0700 directory, answers one line, and drops an endless one', async () => {
+test('a client that goes while its request waits aborts it', async () => {
+    const path = join(root, 'gone', 'sock');
+    let aborted;
+    const seen = new Promise((r) => (aborted = r));
+    const server = await listen(path, (line, signal) => {
+        signal.addEventListener('abort', () => aborted(true));
+        return new Promise(() => {});
+    });
+    try {
+        const conn = createConnection(path);
+        conn.on('error', () => {});
+        conn.write('{"method":"handoff","params":{"ref":"PR 2"}}\n');
+        await new Promise((r) => setTimeout(r, 100));
+        conn.destroy();
+        assert.equal(await Promise.race([seen, new Promise((r) => setTimeout(() => r(false), 2000))]), true);
+    } finally {
+        unlisten(server, path);
+    }
+});
+
+test('a socket is in a 0700 directory, answers one line, and drops an endless one', async () => {
     const path = join(root, 'sockets', 'a-tab-1', 'sock');
     mkdirSync(join(root, 'sockets', 'a-tab-1'), { recursive: true, mode: 0o755 }); // A launcher made it.
     const server = await listen(path, async (line) => ({ ok: true, result: { got: JSON.parse(line) } }));
     try {
         assert.equal(statSync(join(root, 'sockets', 'a-tab-1')).mode & 0o777, 0o700);
-        assert.equal(statSync(path).mode & 0o777, 0o600);
         const answer = await request(path, 'presence', { show: 'dnd', text: 'hi' });
         assert.deepEqual(answer.result.got, { method: 'presence', params: { show: 'dnd', text: 'hi' } });
 
@@ -244,6 +272,13 @@ test('handoffs take turns through a lock file, and a dead holder loses it', asyn
     writeFileSync(join(stateDir(), 't.lock'), '999999999'); // A holder that died.
     assert.equal(await withLock('t.lock', async () => 'got it', { waitMs: 1000 }), 'got it');
     assert.ok(!existsSync(join(stateDir(), 't.lock')));
+
+    // Two waiters on one dead holder: one takes it over, the other waits.
+    writeFileSync(join(stateDir(), 't.lock'), '999999999');
+    order.length = 0;
+    await Promise.all([withLock('t.lock', slow('c')), withLock('t.lock', slow('d'))]);
+    assert.deepEqual(order, ['c in', 'c out', 'd in', 'd out']);
+    assert.deepEqual(readdirSync(stateDir()).filter((f) => f.startsWith('t.lock')), [], 'no lock or temp files left');
 });
 
 test("new agents get the socket in the relay's runtime dir, not the asker's", () => {

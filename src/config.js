@@ -18,7 +18,7 @@
 // tab 3 of "Converse" is the XMPP account converse-tab-3. launcher, when set,
 // starts each agent (`<launcher> <harness> -- <args>`), such as a sandbox.
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as herdr from './herdr.js';
@@ -147,32 +147,66 @@ function liveIds(live) {
 
 /**
  * Run fn holding a lock file in the state dir, shared by every Kronik
- * process. A lock whose holder died is taken over. Where the state dir can't
+ * process. The lock appears whole, with its holder's pid in it (a hard link
+ * to a file already written), and a lock whose holder died is taken over by
+ * renaming it away, which only one waiter can do. Where the state dir can't
  * be written, as in some sandboxes, fn runs without it.
  */
 export async function withLock(name, fn, { waitMs = 60_000 } = {}) {
     const path = join(stateDir(), name);
+    const mine = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+    try {
+        mkdirSync(stateDir(), { recursive: true });
+        writeFileSync(mine, String(process.pid));
+    } catch {
+        return fn();
+    }
     const until = Date.now() + waitMs;
-    for (;;) {
-        try {
-            mkdirSync(stateDir(), { recursive: true });
-            writeFileSync(path, String(process.pid), { flag: 'wx' });
-            break;
-        } catch (e) {
-            if (e.code !== 'EEXIST') return fn();
-            const holder = Number(readFileSync(path, 'utf8').trim() || 0);
-            if (!holder || !alive(holder)) {
-                rmSync(path, { force: true });
+    try {
+        for (;;) {
+            try {
+                linkSync(mine, path);
+                break;
+            } catch (e) {
+                if (e.code !== 'EEXIST') throw e;
+            }
+            let holder;
+            try {
+                holder = readFileSync(path, 'utf8').trim();
+            } catch (e) {
+                if (e.code === 'ENOENT') continue; // Let go just now.
+                throw e;
+            }
+            if (holder && !alive(Number(holder))) {
+                // Rename it away; if it isn't the dead holder's lock any
+                // more, another waiter took it over first, so put it back.
+                const grave = `${mine}.stale`;
+                try {
+                    renameSync(path, grave);
+                } catch (e) {
+                    if (e.code === 'ENOENT') continue;
+                    throw e;
+                }
+                if (readFileSync(grave, 'utf8').trim() !== holder) {
+                    try {
+                        linkSync(grave, path);
+                    } catch {
+                        // Someone else holds it now anyway.
+                    }
+                }
+                rmSync(grave, { force: true });
                 continue;
             }
-            if (Date.now() > until) throw new Error(`another handoff (pid ${holder}) holds ${path}`);
+            if (Date.now() > until) throw new Error(`another handoff (pid ${holder || '?'}) holds ${path}`);
             await new Promise((r) => setTimeout(r, 200));
         }
-    }
-    try {
-        return await fn();
+        try {
+            return await fn();
+        } finally {
+            rmSync(path, { force: true });
+        }
     } finally {
-        rmSync(path, { force: true });
+        rmSync(mine, { force: true });
     }
 }
 
