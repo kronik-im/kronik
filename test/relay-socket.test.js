@@ -32,6 +32,7 @@ test('requests are checked: method, params and their types', () => {
         'not json',
         '[]',
         '{"method":"run","params":{}}',
+        '{"method":["presence"],"params":{"show":"chat"}}',
         '{"method":"handoff","params":{"cwd":"/etc"}}',
         '{"method":"handoff","params":{"launcher":"/bin/sh"}}',
         '{"method":"handoff","params":{"auto":"yes"}}',

@@ -177,6 +177,7 @@ export async function runRelay() {
     const ownIds = new Map(); // account -> Set
     const sockets = new Map(); // account -> server, or null while it starts
     let handoffs = Promise.resolve();
+    let syncing = Promise.resolve();
     let stopping = false;
     let herdrDown = 0;
 
@@ -270,8 +271,9 @@ export async function runRelay() {
     };
 
     // One handoff at a time, so that two can't take the same tab. One whose
-    // client hung up while it waited is dropped, so that a retry after a
-    // timeout doesn't start a second agent.
+    // client hung up while it waited in the queue is dropped; one already
+    // running finishes, which is why a timed-out client is told it may still
+    // start.
     // And one waiting per account, so that one agent can't hold up the rest.
     const waiting = new Set();
     const oneAtATime = (opts, from, signal, account) => {
@@ -299,7 +301,10 @@ export async function runRelay() {
         let current;
         try {
             const accounts = converse.listAccounts();
-            syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }).catch((e) => log(`sockets: ${e.message}`));
+            // Chained, so that a slow sync can't undo a newer one.
+            syncing = syncing
+                .then(() => syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }))
+                .catch((e) => log(`sockets: ${e.message}`));
             current = allAgents({ accounts });
             herdrDown = 0;
         } catch (e) {

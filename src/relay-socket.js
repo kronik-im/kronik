@@ -59,7 +59,7 @@ export function parseRequest(line) {
     if (!req || typeof req !== 'object' || Array.isArray(req)) throw new RequestError('the request is not an object');
     const { method, params = {}, ...rest } = req;
     if (Object.keys(rest).length) throw new RequestError(`unknown fields: ${Object.keys(rest).join(', ')}`);
-    if (!Object.hasOwn(PARAMS, method)) throw new RequestError(`unknown method "${method}"`);
+    if (typeof method !== 'string' || !Object.hasOwn(PARAMS, method)) throw new RequestError(`unknown method "${method}"`);
     if (!params || typeof params !== 'object' || Array.isArray(params)) throw new RequestError('params must be an object');
     for (const [k, v] of Object.entries(params)) {
         if (!Object.hasOwn(PARAMS[method], k)) throw new RequestError(`${method} takes no param "${k}"`);
@@ -78,7 +78,7 @@ export function parseRequest(line) {
  * Listen on a socket for one account. `onRequest(line, signal)` answers a
  * line with an object to send back; `signal` aborts when the client hangs up
  * before the answer, so work that hasn't started yet can be dropped. The directory is made 0700 if it's missing (a
- * launcher may have made it already), and the socket is 0600.
+ * launcher may have made it already); the socket keeps the mode umask gives it.
  */
 export function listen(path, onRequest) {
     const dir = dirname(path);
