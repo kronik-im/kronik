@@ -18,7 +18,7 @@
 // tab 3 of "Converse" is the XMPP account converse-tab-3. launcher, when set,
 // starts each agent (`<launcher> <harness> -- <args>`), such as a sandbox.
 
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as herdr from './herdr.js';
@@ -32,7 +32,9 @@ export const stateDir = () => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STAT
  * Where the relay's sockets go, one directory per agent account:
  * /run/user/<uid>/kronik, from the user id rather than the environment, so
  * the relay and whoever starts an agent agree on it. Without that directory,
- * run/ in the state dir. KRONIK_RUNTIME_DIR overrides it, for tests.
+ * run/ in the state dir: that one depends on KRONIK_STATE_DIR or
+ * XDG_STATE_HOME, so on such a system the relay and every agent launcher
+ * must agree on those. KRONIK_RUNTIME_DIR overrides it, for tests.
  */
 export function runtimeDir() {
     if (process.env.KRONIK_RUNTIME_DIR) return process.env.KRONIK_RUNTIME_DIR;
@@ -143,135 +145,6 @@ function liveIds(live) {
         return new Set((live ?? herdr.listWorkspaces()).map((w) => w.workspace_id));
     } catch {
         return null; // Can't tell: keep every pin.
-    }
-}
-
-function alive(pid) {
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch (e) {
-        return e.code === 'EPERM';
-    }
-}
-
-/** This process's pid namespace, so that a pid is only judged from its own. */
-function pidNamespace() {
-    try {
-        return readlinkSync('/proc/self/ns/pid');
-    } catch {
-        return 'unknown';
-    }
-}
-
-// A lock older than this is taken over even when its holder can't be judged
-// (from another pid namespace): a handoff takes seconds.
-const LOCK_STALE_MS = 5 * 60_000;
-
-/** Is the lock with this content, last changed at mtimeMs, still held? */
-function lockHeld(content, mtimeMs) {
-    const [pid, ns] = content.split(' ');
-    if (ns === pidNamespace() && Number(pid) && !alive(Number(pid))) return false;
-    return Date.now() - mtimeMs < LOCK_STALE_MS;
-}
-
-/**
- * Run fn holding a lock file in the state dir, shared by every Kronik
- * process. The lock appears whole, holding "<pid> <pid namespace> <nonce>"
- * (a hard link to a file already written). A lock whose holder died is
- * removed under a second lock, `<name>.takeover`, so that two waiters can't
- * both remove it, and a holder removes the lock only while it's still its
- * own. Where the state dir can't be written, as in some sandboxes, fn runs
- * without it.
- */
-export async function withLock(name, fn, { waitMs = 60_000 } = {}) {
-    const path = join(stateDir(), name);
-    const nonce = Math.random().toString(36).slice(2);
-    const mine = `${path}.${process.pid}.${nonce}`;
-    const content = `${process.pid} ${pidNamespace()} ${nonce}`;
-    try {
-        mkdirSync(stateDir(), { recursive: true });
-        writeFileSync(mine, content);
-    } catch {
-        return fn();
-    }
-    const until = Date.now() + waitMs;
-    sweepTempFiles(name);
-    const read = (p) => {
-        try {
-            return { content: readFileSync(p, 'utf8').trim(), mtimeMs: statSync(p).mtimeMs };
-        } catch (e) {
-            if (e.code === 'ENOENT') return null;
-            throw e;
-        }
-    };
-    try {
-        for (;;) {
-            try {
-                linkSync(mine, path);
-                break;
-            } catch (e) {
-                if (e.code !== 'EEXIST') throw e;
-            }
-            const held = read(path);
-            if (!held) continue; // Let go just now.
-            if (!lockHeld(held.content, held.mtimeMs)) {
-                await takeOver(path, held.content, mine, read);
-                continue;
-            }
-            if (Date.now() > until) throw new Error(`another handoff (${held.content.split(' ')[0]}) holds ${path}`);
-            await new Promise((r) => setTimeout(r, 200));
-        }
-        try {
-            return await fn();
-        } finally {
-            try {
-                if (read(path)?.content === content) rmSync(path, { force: true });
-            } catch {
-                // Can't tell; a lock left behind goes stale.
-            }
-        }
-    } finally {
-        rmSync(mine, { force: true });
-    }
-}
-
-/** Remove the temp files of lockers that died before cleaning up. */
-function sweepTempFiles(name) {
-    let files = [];
-    try {
-        files = readdirSync(stateDir()).filter((f) => f.startsWith(`${name}.`) && f !== `${name}.takeover`);
-    } catch {
-        return;
-    }
-    for (const f of files) {
-        const p = join(stateDir(), f);
-        try {
-            if (!lockHeld(readFileSync(p, 'utf8').trim(), statSync(p).mtimeMs)) rmSync(p, { force: true });
-        } catch {
-            // Gone already.
-        }
-    }
-}
-
-/** Remove a dead holder's lock, if it's still that one, under the takeover lock. */
-async function takeOver(path, deadContent, mine, read) {
-    const guard = `${path}.takeover`;
-    try {
-        linkSync(mine, guard);
-    } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        // Another waiter is taking it over; one that died doing so leaves a
-        // guard that goes stale quickly.
-        const other = read(guard);
-        if (other && Date.now() - other.mtimeMs > 10_000) rmSync(guard, { force: true });
-        await new Promise((r) => setTimeout(r, 50));
-        return;
-    }
-    try {
-        if (read(path)?.content === deadContent) rmSync(path, { force: true });
-    } finally {
-        rmSync(guard, { force: true });
     }
 }
 

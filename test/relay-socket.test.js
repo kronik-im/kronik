@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,49 +265,28 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
     assert.throws(() => fromAgent('test-tab-1'), /control characters/);
-});
 
-test('handoffs take turns through a lock file, and a dead holder loses it', async () => {
-    const { withLock, stateDir } = await import('../src/config.js');
-    const order = [];
-    const slow = (name) => async () => {
-        order.push(`${name} in`);
-        await new Promise((r) => setTimeout(r, 50));
-        order.push(`${name} out`);
-    };
-    await Promise.all([withLock('t.lock', slow('a')), withLock('t.lock', slow('b'))]);
-    assert.deepEqual(order, ['a in', 'a out', 'b in', 'b out']);
-
-    const ns = readlinkSync('/proc/self/ns/pid');
-    writeFileSync(join(stateDir(), 't.lock'), `999999999 ${ns} x`); // A holder that died.
-    assert.equal(await withLock('t.lock', async () => 'got it', { waitMs: 1000 }), 'got it');
-    assert.ok(!existsSync(join(stateDir(), 't.lock')));
-
-    // Two waiters on one dead holder: one takes it over, the other waits.
-    writeFileSync(join(stateDir(), 't.lock'), `999999999 ${ns} y`);
-    order.length = 0;
-    await Promise.all([withLock('t.lock', slow('c')), withLock('t.lock', slow('d'))]);
-    // Either may win, but they don't overlap.
-    assert.ok(['c in,c out,d in,d out', 'd in,d out,c in,c out'].includes(order.join()), order.join());
-    assert.deepEqual(readdirSync(stateDir()).filter((f) => f.startsWith('t.lock')), [], 'no lock or temp files left');
-
-    // A holder in another pid namespace can't be judged by its pid: its lock
-    // holds until it's old.
-    writeFileSync(join(stateDir(), 't.lock'), '3 pid:[1] z');
-    await assert.rejects(withLock('t.lock', async () => 'no', { waitMs: 300 }), /holds/);
-    const old = new Date(Date.now() - 10 * 60_000);
-    utimesSync(join(stateDir(), 't.lock'), old, old);
-    assert.equal(await withLock('t.lock', async () => 'taken over', { waitMs: 1000 }), 'taken over');
-
-    // The temp file of a locker that died is swept up.
-    writeFileSync(join(stateDir(), 't.lock.999999999.dead'), `999999999 ${ns} dead`);
-    await withLock('t.lock', async () => {});
-    assert.ok(!existsSync(join(stateDir(), 't.lock.999999999.dead')));
-
-    // A lock that isn't its own any more is left alone on release.
-    await withLock('t.lock', async () => writeFileSync(join(stateDir(), 't.lock'), `1 ${ns} someone-else`));
-    assert.ok(existsSync(join(stateDir(), 't.lock')));
-    rmSync(join(stateDir(), 't.lock'));
+    // A real handoff: the socket is on the agent's command line, not in the
+    // new tab's environment, where the host shell would have it too.
+    herdr['pane list'].panes[0].cwd = repo;
+    herdr['tab create'] = { tab: { tab_id: 'w1:t2', label: '2.' }, root_pane: { pane_id: 'w1:p2' } };
+    herdr['pane run'] = {};
+    herdr['pane process-info'] = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 1 }, { pid: 2 }] } };
+    const calls = join(root, 'herdr-calls');
+    writeFileSync(
+        join(bin, 'herdr'),
+        `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n` +
+            `const r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
+            `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+    );
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    await handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1'));
+    const argvs = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const create = argvs.find((a) => a[0] === 'tab' && a[1] === 'create');
+    const typed = argvs.find((a) => a[0] === 'pane' && a[1] === 'run');
+    assert.ok(create.includes('CONVERSE_ACCOUNT=test-tab-2'));
+    assert.ok(!create.some((a) => a.startsWith('KRONIK_SOCKET=')), 'the tab env has no KRONIK_SOCKET');
+    assert.match(typed[3], /KRONIK_SOCKET=/);
 });
 
 test('every process puts the sockets in one place, whatever its environment', () => {

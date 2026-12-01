@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath, withLock } from './config.js';
+import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
 import { agentForTab, allAgents } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
@@ -243,10 +243,7 @@ export function fromAgent(account) {
  */
 export async function handoff(opts, from = fromHere) {
     validate(opts);
-    const where = typeof from === 'function' ? from() : from;
-    // One handoff at a time, through the relay or not, so that two can't
-    // take the same tab.
-    return opts.dryRun ? start(opts, where) : withLock('handoff.lock', () => start(opts, where));
+    return start(opts, typeof from === 'function' ? from() : from);
 }
 
 async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
@@ -317,7 +314,10 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
     } else {
-        ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env }));
+        // The socket stays off the tab's own shell, which the user may type
+        // in once the agent is gone: it's only on the agent's command line.
+        const { KRONIK_SOCKET, ...tabEnv } = env;
+        ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
         herdr.runInPane(pane.pane_id, commandLine);
     }
     recordDelegate(asker?.account, nick);
