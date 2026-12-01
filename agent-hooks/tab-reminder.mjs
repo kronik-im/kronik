@@ -2,12 +2,13 @@
 // message with converse but doesn't rename the Herdr tab, remind the agent
 // to rename it, with the exact command. Agents tend to post their status and
 // forget the tab, and a reminder at that moment works however long the session
-// has run. Does nothing unless coordination is always-on and applies in this
-// Herdr tab's workspace. Never blocks: any failure exits 0 with no output.
+// has run. Does nothing unless coordination is always-on and Kronik is set up
+// for this Herdr tab's workspace. Never blocks: any failure exits 0 with no
+// output.
 
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { coordinationAllowed, flagFile, herdrTab } from "./session-start.mjs";
+import { flagFile, herdrTab, kronikApplies } from "./session-start.mjs";
 
 // converse options that take a value, so the word after them is not the
 // subcommand.
@@ -36,17 +37,17 @@ export function sendsMessage(command) {
 
 export function run(input) {
   try {
-    if (!fs.existsSync(flagFile("coordination"))) return;
+    if (!fs.existsSync(flagFile())) return;
     const command = JSON.parse(input).tool_input?.command;
     if (typeof command !== "string" || !sendsMessage(command)) return;
     if (/\bherdr\s+tab\s+rename\b/.test(command)) return;
 
     const tab = herdrTab();
-    if (!tab || !coordinationAllowed()) return;
+    if (!tab || !kronikApplies()) return;
     const additionalContext =
       `You posted a status to the MUC without renaming your Herdr tab, which is labelled ${JSON.stringify(tab.label)}. ` +
       `If that message was a status update, rename the tab to match it now: herdr tab rename ${tab.id} "${tab.prefix}<name>". ` +
-      `Keep the name to 15 characters or fewer after the prefix, and next time rename it before the post, so that a failed post can't skip it.`;
+      `Keep the name to 15 characters or fewer after the prefix, and post status updates with kronik status next time, which does both.`;
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext } }));
   } catch {
     // Never block the session.
