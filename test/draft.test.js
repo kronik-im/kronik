@@ -40,6 +40,11 @@ test('claudeDraft: coloured drafts, long drafts, and rules in a reply', () => {
     const long = Array.from({ length: 40 }, (_, i) => `  line ${i}`);
     assert.equal(claudeDraft(screen('❯\u00a0start', ...long)), true);
     // A rule in the reply, and the box's top rule carrying a label.
-    const labelled = ['● text', RULE, 'more reply', `── label ${RULE}`, '❯\u00a0', RULE, '  status'].join('\r\n');
-    assert.equal(claudeDraft(labelled), false);
+    const labelled = (input) => ['● text', RULE, 'more reply', `── label ${RULE}`, input, RULE, '  status'].join('\r\n');
+    assert.equal(claudeDraft(labelled('❯\u00a0')), false);
+    assert.equal(claudeDraft(labelled('❯\u00a0a draft')), true);
+    // A border drawn dim is still a border.
+    const dimRule = `\x1b[2m${RULE}\x1b[0m`;
+    assert.equal(claudeDraft(['● ok', dimRule, '❯\u00a0a draft', dimRule].join('\r\n')), true);
+    assert.equal(claudeDraft(screen('>\u00a0older prompt')), true, 'older prompt glyph');
 });
