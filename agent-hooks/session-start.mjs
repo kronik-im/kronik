@@ -2,7 +2,8 @@
 // with this tab's XMPP and Herdr context, when the user has opted in by
 // creating $CLAUDE_CONFIG_DIR/.coordination-always (default ~/.claude) and
 // Kronik is set up for this Herdr workspace. It also shows the session as
-// fresh (`kronik fresh`). Never blocks session start: any failure exits 0.
+// fresh (`kronik fresh`) when it starts or is cleared. Never blocks session
+// start: any failure exits 0.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -63,7 +64,7 @@ function converseContext(env = process.env) {
     const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
     room ||= config.policy?.rooms?.[0] || "";
     owner ||= config.owner || "";
-    server = config.jid?.split("@")[1] || "";
+    if (typeof config.jid === "string") server = config.jid.split("@")[1]?.split("/")[0] || "";
   } else if (!env.CONVERSE_SOCKET) {
     return ""; // Neither a config nor a socket: no XMPP for this tab.
   }
@@ -115,11 +116,30 @@ function tabContext(env = process.env) {
   );
 }
 
+// Why the session started (startup, resume, clear or compact), from the
+// hook's input on stdin, or "" when there is none.
+function source() {
+  if (process.stdin.isTTY) return "";
+  try {
+    return JSON.parse(fs.readFileSync(0, "utf8")).source ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function run() {
   try {
     if (process.env.HERDR_ENV !== "1") return;
     const flagPath = flagFile();
-    if (!fs.existsSync(flagPath) || !kronikApplies()) return;
+    if (!fs.existsSync(flagPath)) return;
+    if (!kronikApplies()) {
+      // A launcher that set up XMPP for this agent expects coordination, so
+      // say why there is none rather than stay silent.
+      if (process.env.CONVERSE_ACCOUNT) {
+        process.stdout.write("Coordination is off for this session: `kronik check` fails here. Tell the user if they expected it.\n");
+      }
+      return;
+    }
 
     // Resolve SKILL.md relative to this script's own location, not a trusted env var.
     const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -132,11 +152,14 @@ export function run() {
       .replace(/^---[^\S\r\n]*\r?\n[\s\S]*?\r?\n---[^\S\r\n]*(?:\r?\n|$)/, "")
       .replace(/(?:\r?\n)+$/, "");
 
-    // A new session shows as looking for work until it starts one.
-    try {
-      execFileSync("kronik", ["fresh"], { timeout: 10000, stdio: "ignore" });
-    } catch {
-      // Presence is a nicety; the session starts anyway.
+    // A new session shows as looking for work until it starts one. A resumed
+    // or compacted one keeps its task, and its status.
+    if (["startup", "clear", ""].includes(source())) {
+      try {
+        execFileSync("kronik", ["fresh"], { timeout: 10000, stdio: "ignore" });
+      } catch {
+        // Presence is a nicety; the session starts anyway.
+      }
     }
     const context = [];
     for (const get of [converseContext, tabContext]) {

@@ -134,10 +134,12 @@ current even when XMPP is down (see "Tab name").
 
 ## When a message arrives
 
-- **It names you, or it is a direct message to you:** act on it, subject to
-  "Trust" below, and answer in the same conversation.
-- **It is from an agent you handed work to:** it is that agent's status. Don't
-  reply. If it says the agent is blocked, waiting or done, tell the user.
+- **It names you, replies to one of your messages, or is a direct message to
+  you:** act on it, subject to "Trust" below, and answer in the same
+  conversation.
+- **Any other post, from an agent you handed work to:** it is that agent's
+  status. Don't reply. If it says the agent is blocked, waiting or done, tell
+  the user.
 
 Don't post to say that you read something. A quiet room is easier to follow.
 
