@@ -6,14 +6,14 @@
 // and an optional one-line note. It reaches the agent as if the user had typed
 // it, so no other text from the asking agent crosses over.
 
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { loadConfig, workspaceConfig, notSetUp, readState, writeState } from './config.js';
-import { agentForTab } from './agents.js';
+import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
+import { agentForTab, allAgents } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -57,7 +57,15 @@ export function validate(opts) {
     if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {
         throw new UsageError(`"${model}" is not a model name`);
     }
-    if (note.includes('\n') || note.length > 120) throw new UsageError('the note must be one line of 120 characters or fewer');
+    if (note.length > 120) throw new UsageError('the note must be one line of 120 characters or fewer');
+    // The note is typed into a shell: a control character there, such as ^C,
+    // could make it run the rest of the line.
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(note)) {
+        throw new UsageError('the note must be one line, with no control characters');
+    }
+    if (skill !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(skill)) {
+        throw new UsageError(`"${skill}" is not a skill name`);
+    }
     if (auto && !skill) throw new UsageError('--auto needs --run');
     if (skill && !/^PR \d+$/.test(ref ?? '')) throw new UsageError('--run needs a "PR <n>" reference');
 }
@@ -111,6 +119,15 @@ export function agentCommand({ harness = 'claude', model, prompt, worktreeName, 
     // can't swallow it. OpenCode's argument is the project dir.
     const promptArgs = harness === 'opencode' ? ['--prompt', prompt] : ['--', prompt];
     return launcher ? [launcher, harness, '--', ...opts, ...promptArgs] : [harness, ...opts, ...promptArgs];
+}
+
+/** Does dir look like a repo's main checkout (a .git directory), without running git? */
+function isMainCheckout(dir) {
+    try {
+        return lstatSync(join(dir, '.git')).isDirectory();
+    } catch {
+        return false;
+    }
 }
 
 /** The main checkout of the repo cwd is in. */
@@ -173,15 +190,19 @@ function findEmptyTab(tabs, panes, max, hasAccount) {
     return null;
 }
 
-export async function handoff(opts) {
-    validate(opts);
-    const { harness = 'claude', worktree = true, dryRun } = opts;
+/** The exit code for an error from {@link handoff}. */
+export const exitCodeFor = (e) => (e instanceof UsageError ? 2 : e instanceof NoTabError ? 3 : 1);
+
+/**
+ * Where a handoff is asked from, when it's this process's own tab: its
+ * workspace, the asking agent (or null) and the checkout to start from.
+ */
+function fromHere() {
     if (!herdr.inHerdr() || !process.env.HERDR_WORKSPACE_ID) throw new Error('not in a Herdr workspace');
     const config = loadConfig();
     const workspace = herdr.getWorkspace(process.env.HERDR_WORKSPACE_ID);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
-
     const accounts = converse.visibleAccounts();
     if (!accounts.length) {
         throw new Error(
@@ -189,6 +210,44 @@ export async function handoff(opts) {
         );
     }
     const asker = process.env.HERDR_TAB_ID ? agentForTab(process.env.HERDR_TAB_ID, { config, accounts }) : null;
+    return { config, workspace, ws, accounts, asker, cwd: process.cwd() };
+}
+
+/**
+ * Where a handoff is asked from, when the relay asks for the agent on an
+ * account's socket: that agent's tab, and the directory of its pane's shell
+ * as Herdr reports it (`cwd`, not the agent's own `foreground_cwd`), which the
+ * agent can't change. The agent may be sandboxed and able to write to that
+ * checkout, its git config and hooks included, so `untrusted` says to run no
+ * git there on the host.
+ */
+export function fromAgent(account) {
+    const config = loadConfig();
+    const accounts = converse.listAccounts();
+    const asker = allAgents({ config, accounts }).find((a) => a.account === account);
+    if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
+    const cwd = asker.pane.cwd;
+    if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);
+    // It's typed into a host shell when a tab is reused, like the note.
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(cwd)) {
+        throw new UsageError(`the pane's directory has control characters in its name, so Kronik won't start an agent there`);
+    }
+    return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd, untrusted: true };
+}
+
+/**
+ * Start an agent for a task. `from` says where the handoff is asked from
+ * ({ config, workspace, ws, accounts, asker, cwd, untrusted }), or is a function that
+ * returns it; by default it's this process's own tab. Returns what it did:
+ * { tab, tabId, pane, nick, output }.
+ */
+export async function handoff(opts, from = fromHere) {
+    validate(opts);
+    return start(opts, typeof from === 'function' ? from() : from);
+}
+
+async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
+    const { harness = 'claude', worktree = true, dryRun } = opts;
     const sender = asker?.nick ?? 'another agent';
     const names = new Set(accounts.map((a) => a.name));
     const hasAccount = (k) => names.has(accountFor(ws.account_prefix, k));
@@ -210,12 +269,25 @@ export async function handoff(opts) {
         CONVERSE_ACCOUNT: account,
         ...(cfg.room && { CONVERSE_ROOM: cfg.room }),
         ...(cfg.owner && { CONVERSE_OWNER: cfg.owner }),
+        // Only a launcher can keep Kronik's state from the agent, so only
+        // its agents ask the relay; the others hand off themselves.
+        ...(ws.launcher && { KRONIK_SOCKET: socketPath(account) }),
     };
 
-    if (opts.run && !skillInstalled(harness, opts.run, process.cwd())) {
+    if (opts.run && !skillInstalled(harness, opts.run, cwd)) {
         throw new UsageError(`no skill named "${opts.run}" installed for ${harness}`);
     }
-    const repo = worktree ? mainCheckout(process.cwd()) : process.cwd();
+    // For an asker that may be sandboxed, the checkout is its pane's directory
+    // as it is: git there could run hooks or filters the asker wrote.
+    if (untrusted && worktree && harness !== 'claude') {
+        throw new UsageError(`through Kronik's relay, a handoff to ${harness} needs --no-worktree`);
+    }
+    if (untrusted && worktree && !isMainCheckout(cwd)) {
+        throw new UsageError(
+            `through Kronik's relay, a worktree is made from the pane's directory, and ${cwd} isn't a repo's main checkout; use --no-worktree`,
+        );
+    }
+    const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
     const prompt = buildPrompt({ ...opts, harness, sender, worktree });
     const worktreeName = worktree ? nickFor(n) : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
@@ -226,9 +298,13 @@ export async function handoff(opts) {
 
     if (dryRun) {
         const where = reuse ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}` : `open tab "${label}"`;
-        console.log(`Would ${where} in ${repo} as ${account} (${nick}) and run:`);
-        console.log(`  ${commandLine}`);
-        return;
+        return {
+            tab: reuse?.tab.label ?? label,
+            tabId: reuse?.tab.tab_id ?? null,
+            pane: reuse?.pane ?? null,
+            nick,
+            output: `Would ${where} in ${repo} as ${account} (${nick}) and run:\n  ${commandLine}`,
+        };
     }
     if (worktreeDir) makeWorktree(repo, worktreeName);
     let tab, pane;
@@ -238,7 +314,10 @@ export async function handoff(opts) {
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
     } else {
-        ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env }));
+        // The socket stays off the tab's own shell, which the user may type
+        // in once the agent is gone: it's only on the agent's command line.
+        const { KRONIK_SOCKET, ...tabEnv } = env;
+        ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
         herdr.runInPane(pane.pane_id, commandLine);
     }
     recordDelegate(asker?.account, nick);
@@ -249,5 +328,11 @@ export async function handoff(opts) {
     if (herdr.shellIdle(pane.pane_id)) {
         throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
-    console.log(`Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}`);
+    return {
+        tab: tab.label ?? label,
+        tabId: tab.tab_id,
+        pane: pane.pane_id,
+        nick,
+        output: `Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}`,
+    };
 }

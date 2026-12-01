@@ -18,7 +18,7 @@
 // tab 3 of "Converse" is the XMPP account converse-tab-3. launcher, when set,
 // starts each agent (`<launcher> <harness> -- <args>`), such as a sandbox.
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as herdr from './herdr.js';
@@ -27,6 +27,23 @@ const xdg = (name, fallback) => process.env[name] || join(homedir(), fallback);
 
 export const configDir = () => process.env.KRONIK_CONFIG_DIR || join(xdg('XDG_CONFIG_HOME', '.config'), 'kronik');
 export const stateDir = () => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STATE_HOME', '.local/state'), 'kronik');
+
+/**
+ * Where the relay's sockets go, one directory per agent account:
+ * /run/user/<uid>/kronik, from the user id rather than the environment, so
+ * the relay and whoever starts an agent agree on it. Without that directory,
+ * run/ in the state dir: that one depends on KRONIK_STATE_DIR or
+ * XDG_STATE_HOME, so on such a system the relay and every agent launcher
+ * must agree on those. KRONIK_RUNTIME_DIR overrides it, for tests.
+ */
+export function runtimeDir() {
+    if (process.env.KRONIK_RUNTIME_DIR) return process.env.KRONIK_RUNTIME_DIR;
+    const run = `/run/user/${process.getuid()}`;
+    return existsSync(run) ? join(run, 'kronik') : join(stateDir(), 'run');
+}
+
+/** The relay's socket for an agent account, which a launcher reaches by mounting its directory. */
+export const socketPath = (account) => join(runtimeDir(), account, 'sock');
 
 export function loadConfig() {
     let raw = {};

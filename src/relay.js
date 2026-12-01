@@ -7,16 +7,19 @@
 // time, so a relay that died is back within seconds.
 
 import { spawn } from 'node:child_process';
-import { openSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { existsSync, openSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { allAgents } from './agents.js';
-import { stateDir, readState, writeState } from './config.js';
+import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
 import { enqueue, flush, pending } from './queue.js';
+import { handoff, fromAgent, exitCodeFor } from './handoff.js';
+import { recordPresence } from './status.js';
+import { parseRequest, listen, unlisten, socketAccounts, socketDirs, failure } from './relay-socket.js';
 
 const TICK_MS = 5_000;
 const RECONCILE_MS = 15_000;
@@ -77,6 +80,76 @@ export function deliverIfIdle(account, paneId) {
     return flush(account, (text) => herdr.promptAgent(paneId, text));
 }
 
+/**
+ * The relay's answer to a request on an account's socket. The account is the
+ * asker: the request never says who it's from.
+ */
+export async function answerRequest(
+    account,
+    line,
+    { runHandoff = handoff, from = fromAgent, record = recordPresence, signal } = {},
+) {
+    let req;
+    try {
+        req = parseRequest(line);
+    } catch (e) {
+        return failure(2, e.message);
+    }
+    if (req.method === 'presence') {
+        try {
+            record(account, req.params.show, req.params.text ?? '');
+        } catch (e) {
+            return failure(1, e.message);
+        }
+        return { ok: true, result: {} };
+    }
+    try {
+        return { ok: true, result: await runHandoff(req.params, () => from(account), signal) };
+    } catch (e) {
+        return failure(exitCodeFor(e), e.message);
+    }
+}
+
+/**
+ * Keep a socket for every account of every configured workspace, whether or
+ * not its tab has an agent yet, since a launcher mounts its directory before
+ * the agent starts. `sockets` maps accounts to their servers (null while one
+ * starts), and is updated; `onRequest(account, line, signal)` answers a
+ * request. A socket that goes is removed, but never its directory.
+ */
+export async function syncSockets(sockets, accountNames, onRequest, { config = loadConfig(), log = () => {} } = {}) {
+    const wanted = new Set(socketAccounts(config, accountNames));
+    for (const account of wanted) {
+        const server = sockets.get(account);
+        // A socket file something else removed, such as a cleaner of the
+        // runtime dir: listen again.
+        if (server && !existsSync(socketPath(account))) {
+            server.close();
+            sockets.delete(account);
+            log(`${account}: socket file gone, listening again`);
+        }
+        if (sockets.has(account)) continue;
+        sockets.set(account, null);
+        try {
+            sockets.set(account, await listen(socketPath(account), (line, signal) => onRequest(account, line, signal)));
+            log(`${account}: socket at ${socketPath(account)}`);
+        } catch (e) {
+            sockets.delete(account);
+            log(`${account}: socket: ${e.message}`);
+        }
+    }
+    for (const [account, server] of sockets) {
+        if (wanted.has(account) || server === null) continue;
+        unlisten(server, socketPath(account));
+        sockets.delete(account);
+        log(`${account}: no longer configured, socket removed`);
+    }
+    // Those a relay that stopped left behind.
+    for (const dir of socketDirs(runtimeDir())) {
+        if (!wanted.has(dir)) unlisten(null, socketPath(dir));
+    }
+}
+
 /** Run the relay in the foreground, until SIGTERM or Herdr goes away. */
 export async function runRelay() {
     // One relay at a time: claim the pid file, or leave it to the other.
@@ -102,6 +175,9 @@ export async function runRelay() {
     const watchers = new Map(); // account -> child
     const occupants = new Map(); // account -> { at, map }
     const ownIds = new Map(); // account -> Set
+    const sockets = new Map(); // account -> server, or null while it starts
+    let handoffs = Promise.resolve();
+    let syncing = Promise.resolve();
     let stopping = false;
     let herdrDown = 0;
 
@@ -194,10 +270,42 @@ export async function runRelay() {
         log(`${account}: watching`);
     };
 
+    // One handoff at a time, so that two can't take the same tab. One whose
+    // client hung up while it waited in the queue is dropped; one already
+    // running finishes, which is why a timed-out client is told it may still
+    // start.
+    // And one waiting per account, so that one agent can't hold up the rest.
+    const waiting = new Set();
+    const oneAtATime = (opts, from, signal, account) => {
+        if (waiting.has(account)) {
+            return Promise.reject(new Error('this agent has a handoff waiting already; try again when it is done'));
+        }
+        waiting.add(account);
+        const done = handoffs.then(() => {
+            waiting.delete(account);
+            if (signal?.aborted) throw new Error('the asker hung up before the handoff started, so it was dropped');
+            return handoff(opts, from);
+        });
+        handoffs = done.catch(() => {});
+        return done;
+    };
+    const onRequest = async (account, line, signal) => {
+        const runHandoff = (opts, from, s) => oneAtATime(opts, from, s, account);
+        const a = await answerRequest(account, line, { runHandoff, signal });
+        const said = a.ok ? (a.result.output?.split('\n')[0] ?? 'presence recorded') : `refused (${a.error.exit}): ${a.error.message}`;
+        log(`${account}: ${said}`);
+        return a;
+    };
+
     const reconcile = () => {
         let current;
         try {
-            current = allAgents();
+            const accounts = converse.listAccounts();
+            // Chained, so that a slow sync can't undo a newer one.
+            syncing = syncing
+                .then(() => syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }))
+                .catch((e) => log(`sockets: ${e.message}`));
+            current = allAgents({ accounts });
             herdrDown = 0;
         } catch (e) {
             log(`reconcile: ${e.message}`);
@@ -224,6 +332,7 @@ export async function runRelay() {
         stopping = true;
         log(`stopping: ${why}`);
         for (const child of watchers.values()) child.kill();
+        for (const [account, server] of sockets) unlisten(server, socketPath(account));
         try {
             if (Number(readFileSync(pidFile(), 'utf8')) === process.pid) rmSync(pidFile());
         } catch {

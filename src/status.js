@@ -7,6 +7,7 @@ import { agentForTab, agentForPane, forgetPane, forgetTab } from './agents.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
+import { request, unreachable, NoAnswerError } from './relay-socket.js';
 
 const presenceFile = (account) => `presence/${account}.json`;
 export const readPresence = (account) => readState(presenceFile(account), { show: null, text: '' });
@@ -21,6 +22,9 @@ function setShow(account, show) {
     writeState(presenceFile(account), { ...readPresence(account), show });
 }
 
+/** Record an agent's show and text, for the bridge. */
+export const recordPresence = (account, show, text) => writeState(presenceFile(account), { show, text });
+
 const warn = (msg) => process.stderr.write(`kronik: ${msg}\n`);
 
 /**
@@ -29,7 +33,7 @@ const warn = (msg) => process.stderr.write(`kronik: ${msg}\n`);
  * The rename comes first and doesn't depend on XMPP, so the tab bar stays
  * right when the room can't be reached.
  */
-export function postStatus(message, label) {
+export async function postStatus(message, label) {
     const tabId = process.env.HERDR_TAB_ID;
     if (!herdr.inHerdr() || !tabId) throw new Error('not in a Herdr tab');
     const tab = herdr.getTab(tabId);
@@ -58,22 +62,52 @@ export function postStatus(message, label) {
         warn(`the presence was not set: ${e.message}`);
         return;
     }
-    try {
-        writeState(presenceFile(agent.account), { show, text: message });
-    } catch {
-        // A state dir this agent can't write: the room still has it.
-    }
+    await record(agent.account, show, message);
 }
 
 /** `kronik fresh`: a new session, looking for work (show chat, no text). */
-export function markFresh() {
+export async function markFresh() {
     const agent = process.env.HERDR_TAB_ID && agentForTab(process.env.HERDR_TAB_ID);
     if (!agent) return;
     converse.setPresence(process.env.CONVERSE_SOCKET ? null : agent.account, 'chat', '');
+    await record(agent.account, 'chat', '');
+}
+
+/**
+ * Record the presence the agent just set, for the bridge: through the relay
+ * when the agent has its socket (KRONIK_SOCKET), since Kronik's state may be
+ * out of reach. The room shows the presence either way, so a failure here is
+ * only a warning.
+ */
+async function record(account, show, text) {
+    const socket = process.env.KRONIK_SOCKET;
+    if (!socket) {
+        try {
+            recordPresence(account, show, text);
+        } catch {
+            // A state dir this agent can't write: the room still has it.
+        }
+        return;
+    }
     try {
-        writeState(presenceFile(agent.account), { show: 'chat', text: '' });
-    } catch {
-        // A state dir this agent can't write: the room still has it.
+        // Short: this runs in hooks, which mustn't hang on a stalled relay.
+        const answer = await request(socket, 'presence', { show, text }, { timeout: 5_000 });
+        if (!answer.ok) warn(`the relay did not record the presence: ${answer.error?.message}`);
+    } catch (e) {
+        if (unreachable(e)) {
+            // No relay: record it here, where Kronik's state can be written.
+            try {
+                recordPresence(account, show, text);
+                return;
+            } catch {
+                // Out of reach too.
+            }
+        }
+        warn(
+            e instanceof NoAnswerError
+                ? `Kronik's relay may not have recorded the presence: ${e.message}`
+                : `Kronik's relay can't be reached at ${socket}, so it did not record the presence: ${e.message}`,
+        );
     }
 }
 
