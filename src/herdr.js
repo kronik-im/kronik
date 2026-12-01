@@ -1,6 +1,7 @@
 // Every call Kronik makes to Herdr. No formal adapter interface until a second
 // multiplexer (tmux) shows what one needs.
 
+import { spawnSync } from 'node:child_process';
 import { run } from './exec.js';
 
 const bin = () => process.env.HERDR_BIN_PATH || 'herdr';
@@ -33,10 +34,16 @@ export function createTab({ workspaceId, cwd, label, env = {} }) {
 /** Type a command line into a pane's shell and press Enter. */
 export const runInPane = (paneId, commandLine) => run(bin(), ['pane', 'run', paneId, commandLine]);
 
-/** Is the pane's shell at its prompt, running nothing? */
-export function shellIdle(paneId) {
+/**
+ * Is the pane's shell at its prompt, running nothing? With `noJobs`, it may
+ * also have no child at all, such as an agent stopped with Ctrl-Z, which
+ * leaves the shell in the foreground.
+ */
+export function shellIdle(paneId, { noJobs = false } = {}) {
     const p = call('pane', 'process-info', '--pane', paneId).process_info;
-    return p.foreground_processes.length === 1 && p.foreground_processes[0].pid === p.shell_pid;
+    if (p.foreground_processes.length !== 1 || p.foreground_processes[0].pid !== p.shell_pid) return false;
+    // pgrep exits 1 when the shell has no children.
+    return !noJobs || spawnSync('pgrep', ['-P', String(p.shell_pid)], { stdio: 'ignore' }).status === 1;
 }
 
 export const readPane = (paneId, lines = 5) =>

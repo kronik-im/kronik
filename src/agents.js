@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, workspaceConfig, readState, writeState, stateDir } from './config.js';
 import { tabNumber, nickFor, accountFor } from './naming.js';
@@ -27,7 +27,8 @@ export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
 export function agentForPane(paneId, opts) {
     const pane = herdr.getPane(paneId);
     const agent = agentForTab(pane.tab_id, opts);
-    if (agent) rememberPane(paneId, agent.account, pane.tab_id);
+    // Only a pane with an agent in it: one whose agent exited is forgotten.
+    if (agent && pane.agent) rememberPane(paneId, agent.account, pane.tab_id);
     return agent && { ...agent, pane };
 }
 
@@ -68,12 +69,28 @@ function rememberPane(paneId, account, tabId) {
     rmSync(join(stateDir(), vacatedFile(account)), { force: true });
 }
 
-// The tab an account's agent last exited from, leaving its shell behind: a
-// handoff may start an agent there again, whatever the tab's label says. One
-// file per account, so that no write races another.
-const vacatedFile = (account) => `vacated/${account}.json`;
-export const markVacated = (account, tabId) => writeState(vacatedFile(account), tabId);
+// The tab an account's agent last exited from, leaving its shell behind, and
+// the tab's label then: { tab, label }. While the label stays as the agent
+// left it, a handoff may start an agent there again; a label the user changed
+// says the tab is theirs. One file per account, so that no write races
+// another.
+const VACATED = 'vacated';
+const vacatedFile = (account) => `${VACATED}/${account}.json`;
+export const markVacated = (account, tab, label) => writeState(vacatedFile(account), { tab, label });
 export const vacatedTab = (account) => readState(vacatedFile(account), null);
+
+/** Drop the marks for a tab that closed, in case Herdr hands its id out again. */
+export function clearVacated(tabId) {
+    let names = [];
+    try {
+        names = readdirSync(join(stateDir(), VACATED));
+    } catch {
+        return; // None yet.
+    }
+    for (const name of names) {
+        if (readState(join(VACATED, name), null)?.tab === tabId) rmSync(join(stateDir(), VACATED, name), { force: true });
+    }
+}
 
 /** Forget the panes that match, and return what they were: [{ account, tab }]. */
 function forget(match) {

@@ -66,18 +66,21 @@ test('findEmptyTab: a bare label, or a tab its agent exited from', () => {
     const none = () => false;
     assert.equal(findEmptyTab(tabs, panes, 10, () => true, none, idle).tab.tab_id, 't3');
     // Tab 2's agent exited from it; tab 4's account last left another tab.
-    const vacated = (n, id) => (n === 2 && id === 't2') || (n === 4 && id === 'elsewhere');
+    const vacated = (n, tab) => (n === 2 && tab.tab_id === 't2') || (n === 4 && tab.tab_id === 'elsewhere');
     assert.equal(findEmptyTab(tabs, panes, 10, () => true, vacated, idle).tab.tab_id, 't2');
     // Not while an agent runs there, nor without an idle shell.
     assert.equal(findEmptyTab(tabs.slice(0, 1), panes, 10, () => true, () => true, idle), null);
     assert.equal(findEmptyTab(tabs.slice(1, 2), panes, 10, () => true, vacated, () => false), null);
 });
 
-test('markVacated: remembered per account', async () => {
+test('markVacated: remembered per account, and dropped when the tab closes', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
-    const { markVacated, vacatedTab } = await import('../src/agents.js');
+    const { markVacated, vacatedTab, clearVacated } = await import('../src/agents.js');
     assert.equal(vacatedTab('x-tab-2'), null);
-    markVacated('x-tab-2', 'wJ:t2');
-    assert.equal(vacatedTab('x-tab-2'), 'wJ:t2');
-    assert.equal(vacatedTab('x-tab-3'), null);
+    markVacated('x-tab-2', 'wJ:t2', '2. Done');
+    markVacated('x-tab-3', 'wJ:t3', '3. Done');
+    assert.deepEqual(vacatedTab('x-tab-2'), { tab: 'wJ:t2', label: '2. Done' });
+    clearVacated('wJ:t2');
+    assert.equal(vacatedTab('x-tab-2'), null);
+    assert.deepEqual(vacatedTab('x-tab-3'), { tab: 'wJ:t3', label: '3. Done' });
 });

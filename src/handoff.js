@@ -174,11 +174,11 @@ function recordDelegate(askerAccount, nick) {
  * left it labelled with just its number ("5."), or when its account's agent
  * exited from it (`vacated`), whatever its label still says.
  */
-export function findEmptyTab(tabs, panes, max, hasAccount, vacated = () => false, idle = herdr.shellIdle) {
+export function findEmptyTab(tabs, panes, max, hasAccount, vacated = () => false, idle = (id) => herdr.shellIdle(id, { noJobs: true })) {
     const free = tabs
         .filter((t) => {
             const n = tabNumber(t.label);
-            return n !== null && n <= max && hasAccount(n) && (isBareLabel(t.label) || vacated(n, t.tab_id));
+            return n !== null && n <= max && hasAccount(n) && (isBareLabel(t.label) || vacated(n, t));
         })
         .sort((a, b) => tabNumber(a.label) - tabNumber(b.label));
     for (const tab of free) {
@@ -261,7 +261,10 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     // tab is used in place: one the user left labelled with just its number,
     // or one an agent exited from, with no agent in it and a pane at a bare
     // shell prompt.
-    const vacated = (k, tabId) => vacatedTab(accountFor(ws.account_prefix, k)) === tabId;
+    const vacated = (k, tab) => {
+        const mark = vacatedTab(accountFor(ws.account_prefix, k));
+        return mark?.tab === tab.tab_id && mark.label === tab.label;
+    };
     const reuse = findEmptyTab(tabs, herdr.listPanes(workspace.workspace_id), config.max_tabs, hasAccount, vacated);
     const n = reuse ? tabNumber(reuse.tab.label) : freeTabNumber(tabs.map((t) => t.label), config.max_tabs, hasAccount);
     if (n === null) {
