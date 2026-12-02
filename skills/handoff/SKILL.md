@@ -77,6 +77,13 @@ If one does, don't hand it off. Tell the user which tab has it.
 - `--no-worktree`: when the task changes no code in this repo, such as a wiki
   edit or a ticket triage. Without it, the new agent gets its own git worktree
   (`tab-N`).
+- `--repo <dir>`: when the task lives in another repo than the one you're
+  in, such as a PR of another repo. Give that repo's checkout, such as
+  `--repo ~/src/cashier`. The new agent starts there, in a worktree of that
+  repo. Without it, the new agent starts in your own checkout. A sandboxed
+  agent may only name a directory that some pane in this workspace is in
+  (`herdr pane list` shows each pane's `cwd`). If none is, tell the user, who
+  can open a pane there.
 - `--harness codex` or `--harness opencode`: when the user names Codex or
   OpenCode. Without it, Kronik starts Claude Code.
 - `--model <name>`: when the user names a model. Pass the name as given,
@@ -102,6 +109,7 @@ kronik handoff CSH-180
 kronik handoff --run /pr-followup "PR 445"
 kronik handoff --model sonnet CSH-181
 kronik handoff --harness codex --model gpt-5.6 CSH-182
+kronik handoff --repo ~/src/cashier "PR 717"
 kronik handoff --no-worktree --note "Tidy the wiki index"
 ```
 
@@ -110,9 +118,10 @@ agent exited, or else opens a new tab. Act on the exit code:
 
 - **0:** an agent started. Note the tab from the line it prints.
 - **2:** bad usage, such as a malformed reference, an unknown harness, a
-  skill that isn't installed, or a malformed model name. A sandboxed agent
-  also gets it when a worktree can't be made from where it is, and the error
-  says to add `--no-worktree`. Fix the call and run it again. If you can't,
+  skill that isn't installed, a malformed model name, or a `--repo` that
+  isn't a checkout (or, for a sandboxed agent, that no pane is in). A
+  sandboxed agent also gets it when a worktree can't be made from where it
+  is, and the error says to add `--no-worktree`. Fix the call and run it again. If you can't,
   tell the user.
 - **3:** every tab number with an XMPP account is in use. Don't ask the room:
   tell the user, since only they can add accounts or free a tab. With several

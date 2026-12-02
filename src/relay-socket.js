@@ -43,6 +43,7 @@ const PARAMS = {
         harness: 'string',
         model: 'string',
         worktree: 'boolean',
+        repo: 'string',
         dryRun: 'boolean',
     },
     presence: { show: 'string', text: 'string' },

@@ -22,8 +22,8 @@ hand off, whom to trust), through the `coordination` skill.
   and gives it the task, in its own worktree (`tab-N`). It uses a tab the user
   left labelled with just its number (`5.`), or one whose agent exited, if
   there is one, else opens a new tab. Options: `--note`, `--run <skill>`,
-  `--auto`, `--harness claude|codex|opencode`, `--model`, `--no-worktree`,
-  `--dry-run`.
+  `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
+  `--no-worktree`, `--dry-run`.
 
 ## Install
 

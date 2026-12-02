@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { postStatus, markFresh } from '../src/status.js';
 import { handoff, validate, exitCodeFor } from '../src/handoff.js';
 import { request, NoAnswerError, unreachable } from '../src/relay-socket.js';
@@ -27,6 +28,8 @@ Commands:
                       --auto             run that skill with --auto
                       --harness <name>   claude (default), codex or opencode
                       --model <name>     the model for the agent
+                      --repo <dir>       start in that repo's checkout (and a
+                                         worktree of it), not this one
                       --no-worktree      start in the checkout, not a worktree
                       --dry-run          print what would be started
   check             Exit 0 if Kronik is set up for this Herdr workspace
@@ -67,6 +70,7 @@ try {
                     harness: { type: 'string' },
                     model: { type: 'string' },
                     'no-worktree': { type: 'boolean' },
+                    repo: { type: 'string' },
                     'dry-run': { type: 'boolean' },
                 },
             });
@@ -79,6 +83,7 @@ try {
                 harness: values.harness,
                 model: values.model,
                 worktree: !values['no-worktree'],
+                repo: values.repo === undefined ? undefined : resolve(values.repo),
                 dryRun: values['dry-run'],
             };
             const socket = process.env.KRONIK_SOCKET;
