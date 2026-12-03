@@ -246,6 +246,24 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(wt.output, new RegExp(`in ${repo} as`));
     await assert.rejects(handoff({ ref: 'PR 2', harness: 'codex', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
     await assert.rejects(handoff({ ref: 'PR 2', run: '../../etc', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+
+    // --repo: another repo that a pane in the workspace is in, and no other.
+    const other = join(root, 'other');
+    mkdirSync(other);
+    execFileSync('git', ['-C', other, 'init', '-q']);
+    herdr['pane list'].panes.push({ pane_id: 'w1:p9', tab_id: 'w1:t1', workspace_id: 'w1', cwd: other });
+    writeFileSync(
+        join(bin, 'herdr'),
+        `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
+            `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+    );
+    const there = await handoff({ ref: 'PR 2', repo: other, dryRun: true }, () => fromAgent('test-tab-1'));
+    assert.match(there.output, new RegExp(`open tab "2\\." in ${other} as test-tab-2`));
+    assert.match(there.output, /--worktree tab-2/);
+    await assert.rejects(handoff({ ref: 'PR 2', repo: root, worktree: false, dryRun: true }, () => fromAgent('test-tab-1')), /none is in/);
+    await assert.rejects(handoff({ ref: 'PR 2', repo: 'other', dryRun: true }, () => fromAgent('test-tab-1')), /absolute path/);
+    herdr['pane list'].panes.pop();
+
     // A pane in a subdirectory or a worktree isn't a main checkout.
     mkdirSync(join(repo, 'sub'));
     herdr['pane list'].panes[0].cwd = join(repo, 'sub');
