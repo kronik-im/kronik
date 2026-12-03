@@ -6,7 +6,7 @@
 // and an optional one-line note. It reaches the agent as if the user had typed
 // it, so no other text from the asking agent crosses over.
 
-import { existsSync, lstatSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
@@ -134,35 +134,60 @@ function isMainCheckout(dir) {
     }
 }
 
-/** The main checkout of the repo cwd is in. */
+/**
+ * The main checkout of the repo cwd is in: the top of its work tree, or for a
+ * linked worktree, the checkout it was made from. A submodule, or a repo with
+ * its git dir elsewhere, is its own main checkout.
+ */
 function mainCheckout(cwd) {
-    const common = run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
-    return dirname(common);
+    const [top, gitDir, common] = run('git', [
+        '-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir',
+    ]).trim().split('\n');
+    return gitDir === common ? top : dirname(common);
+}
+
+/** The real path of dir, or dir itself if it can't be read. */
+function real(dir) {
+    try {
+        return realpathSync(dir);
+    } catch {
+        return dir;
+    }
 }
 
 /**
- * The directory to start in, for `--repo`. An untrusted asker may name only a
- * directory that some pane's shell in the workspace is in, as Herdr reports it,
- * so it can't start an agent anywhere else on the host.
+ * The directory to start in, for `--repo`. An untrusted asker may name only
+ * the main checkout of a repo that some pane's shell in the workspace is in,
+ * as Herdr reports it, so it can't start an agent anywhere else on the host.
  */
 export function repoDir(repo, { worktree, untrusted, panes }) {
-    const dir = normalize(repo).replace(/(.)\/+$/, '$1');
+    const dir = real(normalize(repo)).replace(/(.)\/+$/, '$1');
     if (untrusted) {
-        if (!panes.some((p) => p.cwd === dir)) {
+        if (!panes.some((p) => p.cwd && real(p.cwd) === dir)) {
             throw new UsageError(
                 `through Kronik's relay, --repo must be the directory a pane in this workspace is in, and none is in ${dir}`,
             );
         }
+        // A pane may be at a prompt in $HOME, or in /: neither is a project.
+        if (!isMainCheckout(dir) || dir === real(homedir()) || dir === '/') {
+            throw new UsageError(`through Kronik's relay, --repo must be a repo's main checkout, and ${dir} isn't`);
+        }
         return dir;
     }
     if (!worktree) {
-        if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`${dir} is not a directory`);
+        let st;
+        try {
+            st = statSync(dir);
+        } catch (e) {
+            throw new UsageError(`--repo ${dir}: ${e.code === 'ENOENT' ? 'no such directory' : e.message}`);
+        }
+        if (!st.isDirectory()) throw new UsageError(`--repo ${dir} is not a directory`);
         return dir;
     }
     try {
         return mainCheckout(dir);
-    } catch {
-        throw new UsageError(`${dir} is not in a git checkout`);
+    } catch (e) {
+        throw new UsageError(`--repo ${dir} isn't in a git checkout (${e.message})`);
     }
 }
 

@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { postStatus, markFresh } from '../src/status.js';
 import { handoff, validate, exitCodeFor } from '../src/handoff.js';
 import { request, NoAnswerError, unreachable } from '../src/relay-socket.js';
@@ -83,7 +84,8 @@ try {
                 harness: values.harness,
                 model: values.model,
                 worktree: !values['no-worktree'],
-                repo: values.repo === undefined ? undefined : resolve(values.repo),
+                // The shell leaves ~ alone in --repo=~/x.
+                repo: values.repo === undefined ? undefined : resolve(values.repo.replace(/^~(?=\/|$)/, homedir())),
                 dryRun: values['dry-run'],
             };
             const socket = process.env.KRONIK_SOCKET;
