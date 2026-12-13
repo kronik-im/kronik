@@ -43,6 +43,18 @@ Kronik, a plugin for Herdr, does the mechanical parts of this skill:
 Don't run `converse watch`, under Monitor or otherwise: Kronik types your
 messages in, and a watch of your own would show each one twice.
 
+The rest of what you need from Herdr is a `kronik` command too:
+
+- `kronik rename "<label>"`: rename your tab only, keeping its `N. ` prefix.
+- `kronik tab`: your tab's label. `kronik tabs`: every label in this workspace.
+- `kronik account`: your XMPP account. `kronik check`: whether Kronik is set
+  up here.
+
+Use these, not `herdr`. In a sandbox, Kronik is your only way to Herdr: it
+does these few things for your own tab, and nothing else. If a task needs
+more of Herdr, such as opening a pane or reading another one, don't look for
+a way around the sandbox. Tell the user what you need, and let them do it.
+
 ## Background
 
 The user runs several agent sessions in parallel with Herdr. Each Herdr
