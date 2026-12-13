@@ -13,7 +13,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
 import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
-import { agentForTab, allAgents, vacatedTab, noteStarted } from './agents.js';
+import { agentForTab, agentForAccount, vacatedTab, noteStarted } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -289,15 +289,20 @@ function fromHere() {
  * Where a handoff is asked from, when the relay asks for the agent on an
  * account's socket: that agent's tab, and the directory of its pane's shell
  * as Herdr reports it (`cwd`, not the agent's own `foreground_cwd`), which the
- * agent can't change. The agent may be sandboxed and able to write to that
+ * agent can't change. The new agent always runs under the workspace's
+ * launcher. The asker may be sandboxed and able to write to that
  * checkout, its git config and hooks included, so `untrusted` says to run no
  * git there on the host.
  */
 export function fromAgent(account) {
     const config = loadConfig();
     const accounts = converse.listAccounts();
-    const asker = allAgents({ config, accounts }).find((a) => a.account === account);
+    const asker = agentForAccount(account, { config, accounts });
     if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
+    // The asker may be sandboxed: what it starts must be too.
+    if (!asker.ws.launcher) {
+        throw new Error(`workspace "${asker.ws.label}" has no launcher in Kronik's config, so the relay won't start an agent, which would run unsandboxed`);
+    }
     const cwd = asker.pane.cwd;
     if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);
     // It's typed into a host shell when a tab is reused, like the note.

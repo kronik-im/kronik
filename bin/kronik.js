@@ -3,13 +3,12 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { postStatus, markFresh } from '../src/status.js';
+import { postStatus, markFresh, renameOwnTab, ownTab, workspaceTabs } from '../src/status.js';
 import { handoff, validate, exitCodeFor } from '../src/handoff.js';
 import { request, NoAnswerError, unreachable } from '../src/relay-socket.js';
 import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
 import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
-import { agentForTab } from '../src/agents.js';
 import * as herdr from '../src/herdr.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
@@ -20,6 +19,9 @@ Commands:
   status <message> <label>
                     Rename this tab to <label> (keeping its "N. " prefix), post
                     <message> to the workspace room and make it the presence text
+  rename <label>    Rename this tab to <label>, keeping its "N. " prefix
+  tab               Print this tab's label
+  tabs              Print the labels of this workspace's tabs, one a line
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
                     Start an agent in a new tab and give it <ref>: a ticket key
@@ -40,6 +42,9 @@ Commands:
                     and acts for agents on their sockets (KRONIK_SOCKET)
   hook              Run by the Herdr plugin's hooks
 
+With KRONIK_SOCKET set, as in a sandbox, every command an agent runs asks the
+relay, so the agent needs no way to Herdr.
+
 Exit codes: 0 ok, 1 error, 2 bad usage, 3 no tab number left for a handoff.
 `;
 
@@ -57,6 +62,16 @@ try {
             await postStatus(args[0], args[1]);
             break;
         }
+        case 'rename':
+            if (args.length !== 1 || !args[0]) fail('usage: kronik rename <label>', 2);
+            console.log(`Renamed tab to "${await renameOwnTab(args[0])}"`);
+            break;
+        case 'tab':
+            console.log((await ownTab()).label);
+            break;
+        case 'tabs':
+            for (const label of await workspaceTabs()) console.log(label);
+            break;
         case 'fresh':
             await markFresh();
             break;
@@ -118,6 +133,11 @@ try {
             break;
         }
         case 'check': {
+            if (process.env.KRONIK_SOCKET) {
+                // The relay answers only for the accounts of configured workspaces.
+                if (!(await ownTab()).account) fail("Kronik isn't set up for this tab", 1);
+                break;
+            }
             const id = process.env.HERDR_WORKSPACE_ID;
             const workspace = herdr.inHerdr() && id ? herdr.getWorkspace(id) : null;
             const config = loadConfig();
@@ -129,10 +149,16 @@ try {
             break;
         }
         case 'account': {
-            const tab = herdr.inHerdr() ? process.env.HERDR_TAB_ID : null;
-            const agent = tab ? agentForTab(tab) : null;
-            if (!agent) fail('no XMPP account for this tab', 1);
-            console.log(agent.account);
+            let account = null;
+            try {
+                ({ account } = await ownTab());
+            } catch (e) {
+                // Through the relay, its answer says why.
+                if (process.env.KRONIK_SOCKET) throw e;
+                // Not in a Herdr tab.
+            }
+            if (!account) fail('no XMPP account for this tab', 1);
+            console.log(account);
             break;
         }
         case 'relay': {
@@ -164,5 +190,5 @@ try {
             fail(`unknown command "${cmd}"; see kronik --help`, 2);
     }
 } catch (e) {
-    fail(e.message, e.code?.startsWith?.('ERR_PARSE_ARGS') ? 2 : exitCodeFor(e));
+    fail(e.message, e.code?.startsWith?.('ERR_PARSE_ARGS') ? 2 : (e.exit ?? exitCodeFor(e)));
 }

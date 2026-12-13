@@ -13,12 +13,13 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { allAgents } from './agents.js';
+import { allAgents, tabForAccount } from './agents.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
 import { enqueue, flush, pending } from './queue.js';
 import { handoff, fromAgent, exitCodeFor } from './handoff.js';
-import { recordPresence } from './status.js';
+import { recordPresence, describe } from './status.js';
+import { composeLabel } from './naming.js';
 import { parseRequest, listen, unlisten, socketAccounts, socketDirs, failure } from './relay-socket.js';
 
 const TICK_MS = 5_000;
@@ -143,6 +144,27 @@ export function claudeDraft(screen) {
     return typed.trim() !== '';
 }
 
+// What the relay does for each tab request from `agent`, the asker's own tab.
+// The label keeps the tab's own number, whatever the label holds now, so an
+// agent can't take another tab's number and with it that tab's account.
+const TAB_REQUESTS = {
+    rename: (agent, { label = '' }) => {
+        const newLabel = composeLabel(`${agent.n}.`, label);
+        herdr.renameTab(agent.tab.tab_id, newLabel);
+        return { label: newLabel };
+    },
+    tab: (agent) => describe(agent.tab, agent),
+    tabs: (agent) => ({ tabs: herdr.listTabs(agent.workspace.workspace_id).map((t) => t.label) }),
+};
+
+/** The relay's answer to a tab request from the agent running as `account`. */
+export function answerTabRequest(account, method, params, tabFor = tabForAccount) {
+    if (!Object.hasOwn(TAB_REQUESTS, method)) throw new Error(`"${method}" is not a tab request`);
+    const agent = tabFor(account);
+    if (!agent) throw new Error(`no tab is numbered for ${account} in its workspace`);
+    return TAB_REQUESTS[method](agent, params);
+}
+
 /**
  * The relay's answer to a request on an account's socket. The account is the
  * asker: the request never says who it's from.
@@ -150,7 +172,7 @@ export function claudeDraft(screen) {
 export async function answerRequest(
     account,
     line,
-    { runHandoff = handoff, from = fromAgent, record = recordPresence, signal } = {},
+    { runHandoff = handoff, from = fromAgent, record = recordPresence, tabRequest = answerTabRequest, signal } = {},
 ) {
     let req;
     try {
@@ -158,16 +180,14 @@ export async function answerRequest(
     } catch (e) {
         return failure(2, e.message);
     }
-    if (req.method === 'presence') {
-        try {
-            record(account, req.params.show, req.params.text ?? '');
-        } catch (e) {
-            return failure(1, e.message);
-        }
-        return { ok: true, result: {} };
-    }
+    const { method, params } = req;
     try {
-        return { ok: true, result: await runHandoff(req.params, () => from(account), signal) };
+        if (method === 'presence') {
+            record(account, params.show, params.text ?? '');
+            return { ok: true, result: {} };
+        }
+        if (method === 'handoff') return { ok: true, result: await runHandoff(params, () => from(account), signal) };
+        return { ok: true, result: tabRequest(account, method, params) };
     } catch (e) {
         return failure(exitCodeFor(e), e.message);
     }
@@ -355,7 +375,7 @@ export async function runRelay() {
     const onRequest = async (account, line, signal) => {
         const runHandoff = (opts, from, s) => oneAtATime(opts, from, s, account);
         const a = await answerRequest(account, line, { runHandoff, signal });
-        const said = a.ok ? (a.result.output?.split('\n')[0] ?? 'presence recorded') : `refused (${a.error.exit}): ${a.error.message}`;
+        const said = a.ok ? (a.result.output?.split('\n')[0] ?? 'answered') : `refused (${a.error.exit}): ${a.error.message}`;
         log(`${account}: ${said}`);
         return a;
     };

@@ -16,7 +16,8 @@ process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, LINE_TIMEOUT_MS } = await import(
     '../src/relay-socket.js'
 );
-const { answerRequest, syncSockets } = await import('../src/relay.js');
+const { answerRequest, answerTabRequest, syncSockets } = await import('../src/relay.js');
+const { tabForAccount } = await import('../src/agents.js');
 const { handoff, fromAgent, UsageError, NoTabError } = await import('../src/handoff.js');
 const { socketPath } = await import('../src/config.js');
 
@@ -235,10 +236,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
 
     assert.throws(() => fromAgent('test-tab-2'), /no agent is running in the tab for test-tab-2/);
 
-    // Without a launcher, nothing hides Kronik's state, so no socket.
+    // Without a launcher, the new agent would run unsandboxed.
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
-    const bare = await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'));
-    assert.doesNotMatch(bare.output, /KRONIK_SOCKET/);
+    assert.throws(() => fromAgent('test-tab-1'), /no launcher.*unsandboxed/);
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
 
     // The pane's directory as it is: no git runs there on the host.
     writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = /nonexistent\n\tbare = maybe\n');
@@ -374,5 +375,188 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
         assert.match(r.stderr, /Kronik's relay can't be reached.*and handing off here failed/);
     } finally {
         unlisten(server, path);
+    }
+});
+
+test('the relay renames and reads only the asker tab', async () => {
+    const renamed = [];
+    const herdrCalls = join(root, 'tab-herdr-calls');
+    const bin = join(root, 'tab-bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+        join(bin, 'herdr'),
+        `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(herdrCalls)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n` +
+            `const a = process.argv.slice(2);\n` +
+            `if (a[0] === 'tab' && a[1] === 'rename') console.log(JSON.stringify({ result: { tab: { tab_id: a[2], label: a[3] } } }));\n` +
+            `else if (a[0] === 'tab' && a[1] === 'list') console.log(JSON.stringify({ result: { tabs: [` +
+            `{ tab_id: 'w1:t1', workspace_id: 'w1', label: '1. Mine' }, { tab_id: 'w2:t1', workspace_id: 'w2', label: '1. Not here' }] } }));\n` +
+            `else process.exit(1);\n`,
+    );
+    chmodSync(join(bin, 'herdr'), 0o755);
+    const saved = process.env.HERDR_BIN_PATH;
+    process.env.HERDR_BIN_PATH = join(bin, 'herdr');
+    const agent = {
+        account: 'k-tab-1',
+        n: 1,
+        nick: 'tab-1',
+        tab: { tab_id: 'w1:t1', label: '1. Mine' },
+        workspace: { workspace_id: 'w1' },
+        ws: { label: 'K' },
+    };
+    const agentFor = (account) => (renamed.push(account), account === 'k-tab-1' ? agent : null);
+    const tabRequest = (account, method, params) => answerTabRequest(account, method, params, agentFor);
+    const ask = (account, line) => answerRequest(account, line, { tabRequest });
+    try {
+        const r = await ask('k-tab-1', '{"method":"rename","params":{"label":"PR 7"}}');
+        assert.deepEqual(r, { ok: true, result: { label: '1. PR 7' } });
+        const calls = readFileSync(herdrCalls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        assert.deepEqual(calls[0], ['tab', 'rename', 'w1:t1', '1. PR 7'], 'the asker tab, keeping its prefix');
+
+        assert.deepEqual((await ask('k-tab-1', '{"method":"tab"}')).result, {
+            tab: 'w1:t1',
+            label: '1. Mine',
+            account: 'k-tab-1',
+            nick: 'tab-1',
+            workspace: 'K',
+        });
+        assert.deepEqual((await ask('k-tab-1', '{"method":"tabs"}')).result, { tabs: ['1. Mine'] }, 'only its own workspace');
+
+        const long = await ask('k-tab-1', '{"method":"rename","params":{"label":"far too long for the tab bar"}}');
+        assert.equal(long.ok, false);
+        assert.match(long.error.message, /keep it to 20/);
+        assert.match((await ask('k-tab-9', '{"method":"tab"}')).error.message, /no tab is numbered for k-tab-9/);
+        assert.match((await ask('k-tab-1', '{"method":"rename","params":{"label":"PR 7\\u001b[2J"}}')).error.message, /control characters/);
+
+        // A tab labelled with a bare number keeps it: "4 x" would make it tab 4.
+        agent.tab.label = '1';
+        assert.equal((await ask('k-tab-1', '{"method":"rename","params":{"label":"4 x"}}')).result.label, '1. 4 x');
+        assert.equal((await ask('k-tab-1', '{"method":"rename","params":{"label":"4. x"}}')).result.label, '1. x');
+        assert.throws(() => answerTabRequest('k-tab-1', 'handoff', {}, agentFor), /not a tab request/);
+        assert.equal((await ask('k-tab-1', '{"method":"rename","params":{"tab":"w2:t1"}}')).error.exit, 2, 'no naming another tab');
+    } finally {
+        process.env.HERDR_BIN_PATH = saved;
+    }
+});
+
+test('with KRONIK_SOCKET, the agent commands need no Herdr and post as the environment says', async () => {
+    const path = join(root, 'agent', 'sock');
+    const got = [];
+    const answers = {
+        rename: (p) => ({ ok: true, result: { label: `4. ${p.label}` } }),
+        tab: () => ({ ok: true, result: { tab: 'w1:t4', label: '4. Old', account: 'k-tab-4', nick: 'tab-4', workspace: 'K' } }),
+        tabs: () => ({ ok: true, result: { tabs: ['1. A', '4. Old'] } }),
+        presence: () => ({ ok: true, result: {} }),
+    };
+    const server = await listen(path, async (line) => {
+        const req = JSON.parse(line);
+        got.push(req);
+        return answers[req.method](req.params ?? {});
+    });
+    const bin = join(root, 'agent-bin');
+    mkdirSync(bin, { recursive: true });
+    const sent = join(root, 'agent-converse-calls');
+    writeFileSync(
+        join(bin, 'converse'),
+        `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(sent)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log('Sent');\n`,
+    );
+    chmodSync(join(bin, 'converse'), 0o755);
+    const env = {
+        KRONIK_SOCKET: path,
+        CONVERSE_ACCOUNT: 'k-tab-4',
+        CONVERSE_ROOM: 'k@muc.example.org',
+        CONVERSE_SOCKET: join(root, 'daemon.sock'),
+        KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+        // No Herdr in the sandbox: any call to it fails.
+        HERDR_ENV: '',
+        HERDR_BIN_PATH: '/nonexistent/herdr',
+    };
+    const run = (args) =>
+        new Promise((resolve) => {
+            const out = { stdout: '', stderr: '' };
+            const child = spawn(process.execPath, [kronik, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+            child.stdout.on('data', (d) => (out.stdout += d));
+            child.stderr.on('data', (d) => (out.stderr += d));
+            child.on('exit', (status) => resolve({ ...out, status }));
+        });
+    try {
+        let r = await run(['rename', 'PR 7']);
+        assert.equal(r.status, 0, r.stderr);
+        assert.equal(r.stdout, 'Renamed tab to "4. PR 7"\n');
+        assert.deepEqual(got.at(-1), { method: 'rename', params: { label: 'PR 7' } });
+
+        assert.equal((await run(['tab'])).stdout, '4. Old\n');
+        assert.equal((await run(['tabs'])).stdout, '1. A\n4. Old\n');
+        assert.equal((await run(['account'])).stdout, 'k-tab-4\n');
+        assert.equal((await run(['check'])).status, 0);
+
+        r = await run(['rename', 'far too long for the tab bar']);
+        assert.equal(r.status, 1);
+        assert.equal(got.at(-1).method, 'tab', 'a bad label never reaches the relay');
+
+        r = await run(['status', 'Implementing PR 7', 'PR 7']);
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, /Renamed tab to "4\. PR 7"/);
+        const calls = readFileSync(sent, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        assert.deepEqual(calls[0], ['send', 'k@muc.example.org', 'Implementing PR 7']);
+        assert.deepEqual(calls[1], ['presence', 'set', 'dnd', 'Implementing PR 7']);
+        assert.deepEqual(got.at(-1), { method: 'presence', params: { show: 'dnd', text: 'Implementing PR 7' } });
+
+        answers.rename = () => ({ ok: false, error: { exit: 1, message: 'no agent is running in the tab for k-tab-4' } });
+        r = await run(['status', 'Implementing PR 7', 'PR 7']);
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /no agent is running/);
+        assert.equal(readFileSync(sent, 'utf8').trim().split('\n').length, 2, 'nothing posted when the rename was refused');
+
+        // A relay from before the upgrade: say how to restart it.
+        answers.rename = () => ({ ok: false, error: { exit: 2, message: 'unknown method "rename"' } });
+        r = await run(['rename', 'PR 7']);
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /older version.*kronik relay stop/);
+        answers.tab = () => ({ ok: false, error: { exit: 1, message: 'no tab is numbered for k-tab-4' } });
+        assert.match((await run(['account'])).stderr, /no tab is numbered/, 'the relay says why');
+
+        // No relay and no Herdr: the error says both.
+        env.KRONIK_SOCKET = join(root, 'nowhere', 'sock');
+        r = await run(['rename', 'PR 7']);
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /relay can't be reached.*and doing it here failed: not in a Herdr tab/);
+        assert.equal((await run(['check'])).status, 1);
+    } finally {
+        unlisten(server, path);
+    }
+});
+
+test('the relay finds an asker tab by its number, before Herdr sees an agent in it', () => {
+    const bin = join(root, 'find-bin');
+    mkdirSync(bin, { recursive: true });
+    const herdr = {
+        'workspace list': { workspaces: [{ workspace_id: 'w1', label: 'Find' }, { workspace_id: 'w2', label: 'Other' }] },
+        'tab list': {
+            tabs: [
+                { tab_id: 'w1:t1', workspace_id: 'w1', label: '3. Starting' },
+                { tab_id: 'w1:t2', workspace_id: 'w1', label: '13. Not it' },
+                { tab_id: 'w2:t1', workspace_id: 'w2', label: '3. Elsewhere' },
+            ],
+        },
+        'pane list': { panes: [] },
+    };
+    writeFileSync(
+        join(bin, 'herdr'),
+        `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
+            `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+    );
+    chmodSync(join(bin, 'herdr'), 0o755);
+    const saved = process.env.HERDR_BIN_PATH;
+    process.env.HERDR_BIN_PATH = join(bin, 'herdr');
+    try {
+        const config = { workspaces: { Find: { account_prefix: 'find' } }, max_tabs: 20 };
+        const t = tabForAccount('find-tab-3', { config });
+        assert.equal(t.tab.tab_id, 'w1:t1', 'no agent in the pane yet, and not tab 13 nor another workspace');
+        assert.equal(t.nick, 'tab-3');
+        assert.equal(tabForAccount('find-tab-4', { config }), null);
+        assert.equal(tabForAccount('other-tab-3', { config }), null, 'a workspace not configured');
+        assert.equal(tabForAccount('find-tab-03', { config }), null);
+    } finally {
+        process.env.HERDR_BIN_PATH = saved;
     }
 });
