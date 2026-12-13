@@ -26,6 +26,8 @@ export function labelPrefix(label) {
 export function composeLabel(current, text) {
     const bare = String(text).replace(/^\d+\.\s*/, '').trim();
     if (!bare) throw new Error('the label text is empty');
+    // The host's Herdr draws it, and other agents read it.
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(bare)) throw new Error('the label must be one line, with no control characters');
     if (bare.length > MAX_LABEL_TEXT) {
         throw new Error(`label "${bare}" is ${bare.length} characters; keep it to ${MAX_LABEL_TEXT} or fewer`);
     }

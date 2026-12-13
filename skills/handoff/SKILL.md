@@ -38,8 +38,8 @@ checks before it, and what to do with the result.
 
 ## Step 1: check the setup
 
-Handing off needs a Herdr workspace (`HERDR_ENV=1`) where `kronik check` exits
-0. Anywhere else, say so and stop. Don't start agents in other tabs by hand.
+Handing off needs a Herdr workspace where `kronik check` exits 0. Anywhere
+else, say so and stop. Don't start agents in other tabs by hand.
 
 ## Step 2: pin each task to a reference
 
@@ -57,7 +57,7 @@ note, so the details must be somewhere it can read them.
 
 For each task, check that no other agent has it:
 
-- a tab label in this workspace (`herdr tab list`) names the ticket or PR, or
+- a tab label in this workspace (`kronik tabs`) names the ticket or PR, or
 - a recent status post in the MUC (`converse read "$CONVERSE_ROOM"`)
   names it and no later post drops it.
 
@@ -82,7 +82,7 @@ If one does, don't hand it off. Tell the user which tab has it.
   `--repo ~/src/cashier`. The new agent starts there, in a worktree of that
   repo. Without it, the new agent starts in your own checkout. A sandboxed
   agent may only name a repo's main checkout that some pane in this workspace
-  is in (`herdr pane list` shows each pane's `cwd`). If none is, tell the
+  is in, and Kronik refuses others with exit 2. If none is, tell the
   user, who can open a pane there.
 - `--harness codex` or `--harness opencode`: when the user names Codex or
   OpenCode. Without it, Kronik starts Claude Code.
@@ -130,7 +130,7 @@ agent exited, or else opens a new tab. Act on the exit code:
   tasks, stop and list the rest for the user.
 - **1:** anything else, such as an agent that exited as soon as it started.
   Show the user the error. If it says the handoff may still start, check the
-  tabs (`herdr tab list`) before trying again.
+  tabs (`kronik tabs`) before trying again.
 
 Kronik remembers whom you handed work to, and types their status posts into
 this session.

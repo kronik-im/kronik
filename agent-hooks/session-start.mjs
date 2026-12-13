@@ -88,31 +88,26 @@ export function flagFile(env = process.env) {
   return path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), ".coordination-always");
 }
 
-// This Herdr tab: its ID, its label, and the "N. " prefix a rename must keep.
-// Returns null outside Herdr; throws when Herdr can't be reached.
-export function herdrTab(env = process.env) {
-  const id = env.HERDR_TAB_ID;
-  if (env.HERDR_ENV !== "1" || !id) return null;
-  const out = execFileSync(env.HERDR_BIN_PATH || "herdr", ["tab", "get", id], {
-    encoding: "utf8",
-    timeout: 5000,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  const label = JSON.parse(out).result?.tab?.label ?? "";
-  // A cleared tab may be labelled "5." rather than "5. ".
-  const number = label.match(/^\d+\./)?.[0];
-  return { id, label, prefix: number ? `${number} ` : "" };
+// Whether this agent may be in a Herdr tab: Herdr says so, or Kronik gave it
+// a relay socket, as a sandbox that hides Herdr does.
+export const inTab = (env = process.env) => env.HERDR_ENV === "1" || Boolean(env.KRONIK_SOCKET);
+
+// This tab's label, from `kronik tab`, which asks the relay when the agent has
+// no way to Herdr. Returns null outside Herdr; throws when it can't be read.
+export function tabLabel(env = process.env) {
+  if (!inTab(env)) return null;
+  return execFileSync("kronik", ["tab"], { env, encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] }).replace(/\n$/, "");
 }
 
 // This tab's current label and the exact command to rename it, as one line for
 // the coordination skill. Labels outlive sessions, so the current one is often
 // left over from earlier work.
 function tabContext(env = process.env) {
-  const tab = herdrTab(env);
-  if (!tab) return "";
+  const label = tabLabel(env);
+  if (label === null) return "";
   return (
-    `Herdr tab: ${tab.id}, labelled ${JSON.stringify(tab.label)}, which may be left from an earlier session. ` +
-    `Rename it as soon as you know your task, before any XMPP step and whether or not XMPP works: herdr tab rename ${tab.id} "${tab.prefix}<name>".`
+    `Herdr tab labelled ${JSON.stringify(label)}, which may be left from an earlier session. ` +
+    `Rename it as soon as you know your task, before any XMPP step and whether or not XMPP works: kronik rename "<name>" (it keeps the "N. " prefix).`
   );
 }
 
@@ -129,7 +124,7 @@ function source() {
 
 export function run() {
   try {
-    if (process.env.HERDR_ENV !== "1") return;
+    if (!inTab()) return;
     const flagPath = flagFile();
     if (!fs.existsSync(flagPath)) return;
     if (!kronikApplies()) {

@@ -112,7 +112,7 @@ current even when XMPP is down (see "Tab name").
 1. **Pin your context.** Work out the ticket and PR numbers for this session
    from the branch name, recent commits, the conversation, or `gh pr view`. If
    there are none, note that and use a few plain words instead.
-2. **Rename your tab** (see "Tab name") with `herdr tab rename`, before any
+2. **Rename your tab** (see "Tab name") with `kronik rename "<name>"`, before any
    XMPP step and as its own command, so that an XMPP failure can't skip it. The
    label you start with is usually left over from an earlier session, so it is
    wrong until you change it.
@@ -234,7 +234,7 @@ Name the tab after the ticket and PR, or failing that a two-word topic:
 Aim for 15 characters or fewer after the prefix, and never more than 20. Use
 the ticket key exactly as the tracker writes it (`CSH-177`, not `CSH 177`).
 
-Only rename your own tab, and only when `HERDR_ENV=1`. Rename and post with
+Only rename your own tab, and only in a Herdr tab. Rename and post with
 `kronik status`:
 
 ```bash
@@ -244,9 +244,9 @@ kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"
 The second argument is the label without the prefix: it keeps the tab's
 `N. ` prefix and refuses labels over 20 characters. It renames first, so the
 tab is updated even if the post fails, and exits with the post's error. If it
-can't run, rename with `herdr tab rename`, using the
-command given at the top of this skill if there is one, and post with
-`converse send`. Never join the two with `&&` in the
+fails before renaming, rename with `kronik rename "<label>"`, and post with
+`converse send`. Don't call `herdr` for any of this: in a sandbox, Kronik is
+the only way to the tab. Never join the two with `&&` in the
 order post, then rename: a failed post would skip the rename.
 
 Work that has no ticket or PR still gets a name: use the two-word topic from

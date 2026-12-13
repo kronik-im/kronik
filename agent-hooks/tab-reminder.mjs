@@ -1,6 +1,6 @@
 // PostToolUse hook (Bash) for the coordination skill: when a command sends a
 // message with converse but doesn't rename the Herdr tab, remind the agent
-// to rename it, with the exact command. Agents tend to post their status and
+// to rename it, with the command. Agents tend to post their status and
 // forget the tab, and a reminder at that moment works however long the session
 // has run. Does nothing unless coordination is always-on and Kronik is set up
 // for this Herdr tab's workspace. Never blocks: any failure exits 0 with no
@@ -8,7 +8,7 @@
 
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { flagFile, herdrTab, kronikApplies } from "./session-start.mjs";
+import { flagFile, tabLabel, kronikApplies } from "./session-start.mjs";
 
 // converse options that take a value, so the word after them is not the
 // subcommand.
@@ -40,13 +40,14 @@ export function run(input) {
     if (!fs.existsSync(flagFile())) return;
     const command = JSON.parse(input).tool_input?.command;
     if (typeof command !== "string" || !sendsMessage(command)) return;
-    if (/\bherdr\s+tab\s+rename\b/.test(command)) return;
+    if (/\b(herdr\s+tab|kronik)\s+rename\b/.test(command)) return;
 
-    const tab = herdrTab();
-    if (!tab || !kronikApplies()) return;
+    if (!kronikApplies()) return;
+    const label = tabLabel();
+    if (label === null) return;
     const additionalContext =
-      `You posted a status to the MUC without renaming your Herdr tab, which is labelled ${JSON.stringify(tab.label)}. ` +
-      `If that message was a status update, rename the tab to match it now: herdr tab rename ${tab.id} "${tab.prefix}<name>". ` +
+      `You posted a status to the MUC without renaming your Herdr tab, which is labelled ${JSON.stringify(label)}. ` +
+      `If that message was a status update, rename the tab to match it now: kronik rename "<name>" (it keeps the "N. " prefix). ` +
       `Keep the name to 15 characters or fewer after the prefix, and post status updates with kronik status next time, which does both.`;
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext } }));
   } catch {

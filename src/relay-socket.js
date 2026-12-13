@@ -9,6 +9,10 @@
 //   {"ok": false, "error": {"exit": 3, "message": "..."}}
 //
 // `exit` is the code the command would have exited with.
+//
+// The methods are all an agent may ask of Herdr: hand off, rename its own
+// tab, and read its own tab and the labels of its workspace's tabs. Then a
+// sandboxed agent needs no way to Herdr itself.
 
 import { createConnection, createServer } from 'node:net';
 import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -26,6 +30,14 @@ const SHOWS = ['chat', 'dnd', 'away'];
  * the request mustn't be made another way.
  */
 export class NoAnswerError extends Error {}
+
+/** The relay refused a request: `exit` is the code the command exits with. */
+export class RelayError extends Error {
+    constructor(message, exit = 1) {
+        super(message);
+        this.exit = exit;
+    }
+}
 
 /** The relay isn't there: nothing listens on the socket. */
 export const unreachable = (e) => ['ENOENT', 'ECONNREFUSED'].includes(e.code);
@@ -47,6 +59,9 @@ const PARAMS = {
         dryRun: 'boolean',
     },
     presence: { show: 'string', text: 'string' },
+    rename: { label: 'string' },
+    tab: {},
+    tabs: {},
 };
 
 /** Parse and check one request line: { method, params }. Throws RequestError. */
@@ -216,4 +231,38 @@ export function request(path, method, params, { timeout = 120_000 } = {}) {
             }
         });
     });
+}
+
+/**
+ * Ask the relay on KRONIK_SOCKET, and return its result. With no socket, or
+ * no relay listening on it, `local()` does it here instead, which works where
+ * Herdr and Kronik's state can be reached. Throws RelayError when the relay
+ * refuses, and NoAnswerError when it took the request and gave no answer.
+ */
+export async function viaRelay(method, params, local, { timeout } = {}) {
+    const socket = process.env.KRONIK_SOCKET;
+    if (!socket) return local();
+    let answer;
+    try {
+        answer = await request(socket, method, params, { timeout });
+    } catch (e) {
+        if (e instanceof NoAnswerError) throw e;
+        const why = `Kronik's relay can't be reached at ${socket} (${e.message})`;
+        if (!unreachable(e)) throw new Error(why);
+        try {
+            return await local();
+        } catch (here) {
+            here.message = `${why}, and doing it here failed: ${here.message}`;
+            throw here;
+        }
+    }
+    if (!answer?.ok) {
+        const message = answer?.error?.message ?? `the relay refused the ${method} request`;
+        // A relay started before Kronik was upgraded, still running the old code.
+        if (message.startsWith('unknown method')) {
+            throw new RelayError(`Kronik's relay runs an older version that can't do this (${message}): ask the user to run \`kronik relay stop\`, and it starts again by itself`);
+        }
+        throw new RelayError(message, answer?.error?.exit ?? 1);
+    }
+    return answer.result;
 }

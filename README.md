@@ -63,7 +63,11 @@ a room and an owner. A launcher that hides the converse configs or Kronik's
 state from the agent should pass these on, with `CONVERSE_SOCKET` for the
 daemon, mount the directory of `KRONIK_SOCKET` (creating it `0700` if it isn't
 there yet), and let the agent read Kronik's config. Through that socket the
-relay hands off and records presence for the agent. An agent started another
+relay does everything the agent asks of Herdr (renaming its tab, reading its
+tab and the workspace's labels, handing off) and records its presence, so the
+launcher should give the agent no way to Herdr itself. A handoff through the
+relay always starts the new agent under the launcher, and is refused in a
+workspace that has none. An agent started another
 way needs them from its launcher. The host shell in an agent's tab sits in its
 checkout, so a shell prompt that runs git honours that checkout's git config,
 which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
@@ -110,7 +114,7 @@ passes, nor where the Kronik checkout isn't mounted (a sandbox, say):
 ```
 
 - **`session-start.mjs`** injects the skill, with the tab's XMPP account,
-  room and your JID, and the tab's rename command, and runs `kronik fresh`.
+  room and your JID, and the tab's label and rename command, and runs `kronik fresh`.
   The account is `CONVERSE_ACCOUNT` when set (Kronik sets it in the tabs it
   starts), else `kronik account`, and the room and JID come from its converse
   config. In Claude Code it exports `CONVERSE_ACCOUNT`, `CONVERSE_ROOM` and

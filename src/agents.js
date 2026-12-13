@@ -58,6 +58,29 @@ export function allAgents({ config = loadConfig(), accounts = converse.listAccou
     return out;
 }
 
+/** The agent running as an account, or null: the asker on its relay socket. */
+export const agentForAccount = (account, opts) => allAgents(opts).find((a) => a.account === account) ?? null;
+
+/**
+ * The tab an account belongs to, by its configured workspace and tab number,
+ * whether or not Herdr shows an agent in it yet: { tab, workspace, ws, n,
+ * nick, account }, or null. Of two tabs with that number, one with an agent.
+ */
+export function tabForAccount(account, { config = loadConfig() } = {}) {
+    const live = herdr.listWorkspaces();
+    for (const workspace of live) {
+        const ws = workspaceConfig(config, workspace, { live });
+        const n = ws && account.startsWith(`${ws.account_prefix}-tab-`) ? tabNumber(account.slice(ws.account_prefix.length + 5)) : null;
+        if (n === null || n > config.max_tabs || accountFor(ws.account_prefix, n) !== account) continue;
+        const tabs = herdr.listTabs(workspace.workspace_id).filter((t) => tabNumber(t.label) === n);
+        if (!tabs.length) return null;
+        const panes = tabs.length > 1 ? herdr.listPanes(workspace.workspace_id) : [];
+        const tab = tabs.find((t) => herdr.agentPane(panes, t.tab_id)) ?? tabs[0];
+        return { tab, workspace, ws, n, nick: nickFor(n), account };
+    }
+    return null;
+}
+
 // Which account and tab an agent's pane belonged to, for when Herdr reports
 // the pane or its tab closed and can no longer say. Closing a tab sends only
 // tab.closed, not pane.closed for its panes.

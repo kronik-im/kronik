@@ -7,7 +7,7 @@ import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated, dropVaca
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
-import { request, unreachable, NoAnswerError } from './relay-socket.js';
+import { request, unreachable, NoAnswerError, viaRelay } from './relay-socket.js';
 
 const presenceFile = (account) => `presence/${account}.json`;
 export const readPresence = (account) => readState(presenceFile(account), { show: null, text: '' });
@@ -28,20 +28,95 @@ export const recordPresence = (account, show, text) => writeState(presenceFile(a
 const warn = (msg) => process.stderr.write(`kronik: ${msg}\n`);
 
 /**
+ * This agent's account and room, or null when Kronik doesn't apply. With
+ * KRONIK_SOCKET they come from its environment, since a sandboxed agent may
+ * reach neither Herdr nor the converse configs; else from its tab.
+ */
+function ownAgent() {
+    if (process.env.KRONIK_SOCKET) {
+        const account = process.env.CONVERSE_ACCOUNT;
+        return account ? { account, room: process.env.CONVERSE_ROOM, fromEnv: true } : null;
+    }
+    const tabId = process.env.HERDR_TAB_ID;
+    return herdr.inHerdr() && tabId ? agentForTab(tabId) : null;
+}
+
+function herdrTabId() {
+    const tabId = process.env.HERDR_TAB_ID;
+    if (!herdr.inHerdr() || !tabId) throw new Error('not in a Herdr tab');
+    return tabId;
+}
+
+// What an agent learns of its own tab: { tab, label, account, nick, workspace }.
+export const describe = (tab, agent) => ({
+    tab: tab.tab_id,
+    label: tab.label,
+    account: agent?.account ?? null,
+    nick: agent?.nick ?? null,
+    workspace: agent?.ws.label ?? null,
+});
+
+/**
+ * Rename this agent's tab to <label>, keeping its "N. " prefix, through the
+ * relay when the agent has its socket. Returns the new label.
+ */
+export async function renameOwnTab(label) {
+    composeLabel('', label); // Bad text is refused before anything is asked.
+    const result = await viaRelay(
+        'rename',
+        { label },
+        () => {
+            const tab = herdr.getTab(herdrTabId());
+            const newLabel = composeLabel(tab.label, label);
+            herdr.renameTab(tab.tab_id, newLabel);
+            return { label: newLabel };
+        },
+        { timeout: 10_000 },
+    );
+    return result.label;
+}
+
+/**
+ * This agent's tab: { tab, label, account, nick, workspace }, through the
+ * relay when the agent has its socket. `account` is null when the tab has
+ * none.
+ */
+export const ownTab = () =>
+    viaRelay(
+        'tab',
+        {},
+        () => {
+            const tabId = herdrTabId();
+            return describe(herdr.getTab(tabId), agentForTab(tabId));
+        },
+        { timeout: 10_000 },
+    );
+
+/** The labels of the tabs in this agent's workspace, through the relay when it has its socket. */
+export const workspaceTabs = async () =>
+    (
+        await viaRelay(
+            'tabs',
+            {},
+            () => {
+                const id = process.env.HERDR_WORKSPACE_ID;
+                if (!herdr.inHerdr() || !id) throw new Error('not in a Herdr workspace');
+                return { tabs: herdr.listTabs(id).map((t) => t.label) };
+            },
+            { timeout: 10_000 },
+        )
+    ).tabs;
+
+/**
  * `kronik status <message> <label>`: rename this tab to <label> (keeping its
  * "N. " prefix), post <message> to the room, and make it the presence text.
  * The rename comes first and doesn't depend on XMPP, so the tab bar stays
  * right when the room can't be reached.
  */
 export async function postStatus(message, label) {
-    const tabId = process.env.HERDR_TAB_ID;
-    if (!herdr.inHerdr() || !tabId) throw new Error('not in a Herdr tab');
-    const tab = herdr.getTab(tabId);
-    const newLabel = composeLabel(tab.label, label);
-    herdr.renameTab(tabId, newLabel);
-    console.log(`Renamed tab to "${newLabel}"`);
+    console.log(`Renamed tab to "${await renameOwnTab(label)}"`);
 
-    const agent = agentForTab(tabId);
+    const agent = ownAgent();
     if (!agent) throw new Error("Kronik isn't set up for this workspace or tab, so nothing was posted");
     if (!agent.room) {
         throw new Error(
@@ -67,7 +142,7 @@ export async function postStatus(message, label) {
 
 /** `kronik fresh`: a new session, looking for work (show chat, no text). */
 export async function markFresh() {
-    const agent = process.env.HERDR_TAB_ID && agentForTab(process.env.HERDR_TAB_ID);
+    const agent = ownAgent();
     if (!agent) return;
     converse.setPresence(process.env.CONVERSE_SOCKET ? null : agent.account, 'chat', '');
     await record(agent.account, 'chat', '');
