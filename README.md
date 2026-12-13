@@ -88,7 +88,7 @@ ln -s ~/src/xmpp/kronik/skills/handoff ~/.claude/skills/handoff
 
 Two Claude Code hooks in `agent-hooks/` go with the coordination skill. They
 do nothing unless `~/.claude/.coordination-always` exists and `kronik check`
-passes:
+passes, nor where the Kronik checkout isn't mounted (a sandbox, say):
 
 ```json
 {
@@ -96,13 +96,13 @@ passes:
     "SessionStart": [
       {
         "matcher": "startup|resume|clear|compact",
-        "hooks": [{ "type": "command", "command": "node /path/to/kronik/agent-hooks/session-start.mjs" }]
+        "hooks": [{ "type": "command", "command": "f=/path/to/kronik/agent-hooks/session-start.mjs; [ ! -f $f ] || node $f" }]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "node /path/to/kronik/agent-hooks/tab-reminder.mjs" }]
+        "hooks": [{ "type": "command", "command": "f=/path/to/kronik/agent-hooks/tab-reminder.mjs; [ ! -f $f ] || node $f" }]
       }
     ]
   }
