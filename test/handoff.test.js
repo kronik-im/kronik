@@ -15,6 +15,12 @@ test('the prompt names the ref, the sender and the skill', () => {
     assert.doesNotMatch(codex, /worktree/);
 });
 
+test('the prompt names the breakout room, when there is one', () => {
+    const p = buildPrompt({ ref: 'PR 9', run: 'review-gauntlet', sender: 'tab-1', breakout: 'ws-tab-1-tab-3@c.org' });
+    assert.match(p, /Talk with tab-1 in the breakout room ws-tab-1-tab-3@c\.org, which Kronik has put you both in,/);
+    assert.doesNotMatch(buildPrompt({ ref: 'PR 9', sender: 'tab-1' }), /breakout/);
+});
+
 test('the agent command fits each harness and launcher', () => {
     assert.deepEqual(agentCommand({ prompt: 'go', worktreeName: 'tab-3', model: 'sonnet' }), [
         'claude', '--worktree', 'tab-3', '--model', 'sonnet', '--', 'go',

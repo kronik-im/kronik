@@ -143,3 +143,26 @@ export const watch = (account) =>
         env: envFor(account),
         stdio: ['ignore', 'pipe', 'pipe'],
     });
+
+// A breakout room: members only, with the members' JIDs shown to everyone in
+// it (so the relay can tell who wrote), kept when empty, and not listed.
+const BREAKOUT_SETTINGS = ['membersonly=true', 'whois=anyone', 'persistentroom=true', 'publicroom=false'];
+
+/**
+ * Create a breakout room, owned by the account and joined as nick, with these
+ * JIDs as members. A room that exists already is left as it is. Creating a
+ * room takes full access, so this works only outside a sandbox.
+ */
+export const createRoom = (account, room, { nick, members = [] }) =>
+    call(
+        account,
+        'rooms', 'create', room, '--nick', nick,
+        ...BREAKOUT_SETTINGS.flatMap((s) => ['--set', s]),
+        ...members.flatMap((jid) => ['--member', jid]),
+    );
+
+export const joinRoom = (account, room, nick) => call(account, 'rooms', 'join', room, '--nick', nick);
+
+export const leaveRoom = (account, room) => call(account, 'rooms', 'leave', room);
+
+export const destroyRoom = (account, room, reason) => call(account, 'rooms', 'destroy', room, '--reason', reason);

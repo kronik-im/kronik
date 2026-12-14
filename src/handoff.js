@@ -16,6 +16,7 @@ import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, socketPath } from '.
 import { agentForTab, agentForAccount, vacatedTab, noteStarted } from './agents.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
+import { breakoutRoom, openBreakout } from './breakout.js';
 
 export class UsageError extends Error {}
 export class NoTabError extends Error {}
@@ -76,11 +77,16 @@ export function validate(opts) {
 }
 
 /** The new agent's first prompt. */
-export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true }) {
-    const wtHint = worktree
+export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true, breakout }) {
+    let hints = worktree
         ? ' Your worktree may be left from an earlier task, so start any new branch' +
           ' from an up to date default branch, not from the branch it is on.'
         : '';
+    if (breakout) {
+        hints +=
+            ` Talk with ${sender} in the breakout room ${breakout}, which Kronik has put you both in,` +
+            ' and keep the workspace room for your status posts.';
+    }
     let p;
     if (ref) {
         p = `You were started in this tab by ${sender}, using kronik handoff, to take ${ref}.`;
@@ -95,12 +101,12 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
             p += ' Read it in the tracker or on GitHub, then announce it, rename your tab and start,';
             p += ' as the coordination skill describes.';
         }
-        p += wtHint;
+        p += hints;
         if (note) p += ` Note from ${sender}: ${note}`;
     } else {
         p = `You were started in this tab by ${sender}, using kronik handoff, to work on: ${note.replace(/\.$/, '')}.`;
         p += ' Announce it, rename your tab and start, as the coordination skill describes.';
-        p += wtHint;
+        p += hints;
     }
     // Claude gets the coordination skill from its SessionStart hook; the
     // others load it themselves, before anything the prompt asks for.
@@ -363,6 +369,12 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     const account = accountFor(ws.account_prefix, n);
     const cfg = converse.accountConfig(account, accounts);
     const nick = nickFor(n);
+    if (opts.breakout && !(asker && cfg.room)) {
+        throw new UsageError(
+            asker ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',
+        );
+    }
+    const breakout = opts.breakout ? breakoutRoom(cfg.room, asker.nick, nick) : null;
     const env = {
         CONVERSE_ACCOUNT: account,
         ...(cfg.room && { CONVERSE_ROOM: cfg.room }),
@@ -386,7 +398,7 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         );
     }
     const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
-    const prompt = buildPrompt({ ...opts, harness, sender, worktree });
+    const prompt = buildPrompt({ ...opts, harness, sender, worktree, breakout });
     const worktreeName = worktree ? nickFor(n) : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
     const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
@@ -401,8 +413,19 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
             tabId: reuse?.tab.tab_id ?? null,
             pane: reuse?.pane ?? null,
             nick,
-            output: `Would ${where} in ${repo} as ${account} (${nick}) and run:\n  ${commandLine}`,
+            output:
+                `Would ${where} in ${repo} as ${account} (${nick})` +
+                `${breakout ? `, open the breakout room ${breakout}` : ''} and run:\n  ${commandLine}`,
         };
+    }
+    if (breakout) {
+        const jid = accounts.find((a) => a.name === account)?.jid;
+        if (!jid) throw new Error(`the converse accounts don't say what ${account}'s JID is, so it can't join a breakout room`);
+        try {
+            openBreakout({ room: cfg.room, asker, agent: { account, nick, jid }, owner: cfg.owner });
+        } catch (e) {
+            throw new Error(`couldn't open the breakout room ${breakout}: ${e.message}`);
+        }
     }
     if (worktreeDir) makeWorktree(repo, worktreeName);
     let tab, pane;
@@ -470,6 +493,8 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         tabId: tab.tab_id,
         pane: pane.pane_id,
         nick,
-        output: `Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}`,
+        output:
+            `Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}` +
+            (breakout ? `. Talk with it in the breakout room ${breakout}` : ''),
     };
 }

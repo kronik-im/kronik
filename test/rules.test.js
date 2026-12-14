@@ -93,3 +93,16 @@ test('nick matching takes whole words and @mentions', () => {
 test('pane text carries a marker with the sender and id', () => {
     assert.equal(formatForPane(roomMsg('tab-3', 'tab-1: a\nb'), ctx), '[room tab-3 m1]: tab-1: a b');
 });
+
+test('in a breakout room every member is relayed, with a marker naming the room', () => {
+    const BREAKOUT = 'agents-tab-1-tab-3@conference.example.org';
+    const b = { ...ctx, breakouts: new Set([BREAKOUT]) };
+    const msg = (nick, body) => ({ id: 'b1', direction: 'incoming', conversation: BREAKOUT, nick, from: `${BREAKOUT}/${nick}`, body });
+    assert.equal(relayReason(msg('tab-3', 'findings at /x'), b), 'breakout');
+    assert.equal(relayReason(msg('jc', 'looks fine'), b), 'breakout');
+    assert.equal(relayReason(msg('guest', 'hi'), b), null);
+    assert.equal(relayReason(msg('tab-1', 'mine'), b), null);
+    assert.equal(formatForPane(msg('tab-3', 'findings\nat /x'), b), `[breakout ${BREAKOUT} tab-3 b1]: findings at /x`);
+    // Not one of the agent's breakouts: a room message is no DM.
+    assert.equal(relayReason(msg('tab-3', 'tab-1: hi'), ctx), null);
+});

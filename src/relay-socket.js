@@ -56,6 +56,7 @@ const PARAMS = {
         model: 'string',
         worktree: 'boolean',
         repo: 'string',
+        breakout: 'boolean',
         dryRun: 'boolean',
     },
     presence: { show: 'string', text: 'string' },

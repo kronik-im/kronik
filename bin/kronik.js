@@ -36,6 +36,8 @@ Commands:
                       --repo <dir>       start in that repo's checkout (and a
                                          worktree of it), not this one
                       --no-worktree      start in the checkout, not a worktree
+                      --breakout         talk with it in a room of your own,
+                                         not the workspace room
                       --dry-run          print what would be started
   sandbox <harness> [-- args]
                     Start an agent in this tab inside Kronik's sandbox,
@@ -96,6 +98,7 @@ try {
                     model: { type: 'string' },
                     'no-worktree': { type: 'boolean' },
                     repo: { type: 'string' },
+                    breakout: { type: 'boolean' },
                     'dry-run': { type: 'boolean' },
                 },
             });
@@ -110,6 +113,7 @@ try {
                 worktree: !values['no-worktree'],
                 // The shell leaves ~ alone in --repo=~/x.
                 repo: values.repo === undefined ? undefined : resolve(values.repo.replace(/^~(?=\/|$)/, homedir())),
+                breakout: values.breakout,
                 dryRun: values['dry-run'],
             };
             const socket = process.env.KRONIK_SOCKET;

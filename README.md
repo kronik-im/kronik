@@ -16,14 +16,20 @@ hand off, whom to trust), through the `coordination` skill.
 - **Relay.** A background process watches each agent's account and types into
   its pane, when Herdr shows it idle, the messages meant for it: those that
   name it, replies to its messages, posts from agents it handed work to, and
-  direct messages from the user. Only room members and the user are relayed.
-  Each arrives with a marker: `[room tab-3 <id>]: ...`, `[dm jc <id>]: ...`.
+  direct messages from the user, and everything in its breakout rooms. Only
+  room members and the user are relayed. Each arrives with a marker:
+  `[room tab-3 <id>]: ...`, `[breakout <room> tab-3 <id>]: ...`,
+  `[dm jc <id>]: ...`.
 - **Handoff.** `kronik handoff CSH-180` starts an agent in this workspace
   and gives it the task, in its own worktree (`tab-N`). It uses a tab the user
   left labelled with just its number (`5.`), or one whose agent exited, if
   there is one, else opens a new tab. Options: `--note`, `--run <skill>`,
   `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
-  `--no-worktree`, `--dry-run`.
+  `--no-worktree`, `--breakout`, `--dry-run`.
+- **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
+  for the two agents and the user (`<room>-tab-1-tab-3@<service>`), so an
+  implementor and its reviewer talk there, not in the workspace room. The
+  relay closes it once either agent has gone.
 
 ## Install
 
@@ -54,7 +60,9 @@ Tab `N` of a workspace uses the converse account `<account_prefix>-tab-N`
 (the prefix defaults to the label in lowercase), so create those accounts with
 `converse` first. Each account's config names the room (the send policy's
 first room) and the owner, and needs `"policy": { "presence": true }` for the
-status bridge.
+status bridge. For breakout rooms, `policy.rooms` also lists
+`<room>-*@<service>` (such as `kronik-*@conference.example.org`), which needs
+a converse that takes such a pattern.
 
 ### Sandbox
 
