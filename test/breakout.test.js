@@ -30,15 +30,21 @@ test('a breakout room is named after the workspace room and both agents', () => 
 });
 
 test('opening one creates it as the asker, with the other agent and the user as members, and joins the other', () => {
-    const jid = openBreakout({
+    const { jid, inviteError } = openBreakout({
         room: 'ws@conference.example.org',
         asker: { account: 'ws-tab-1', nick: 'tab-1' },
         agent: { account: 'ws-tab-3', nick: 'tab-3', jid: 'ws-tab-3@example.org' },
         owner: 'jc@example.org',
+        about: 'PR 9',
         now: 1000,
     });
     assert.equal(jid, 'ws-tab-1-tab-3@conference.example.org');
-    const [create, join] = takeCalls();
+    assert.equal(inviteError, null);
+    const [create, join, invite] = takeCalls();
+    assert.equal(
+        invite,
+        'rooms invite ws-tab-1-tab-3@conference.example.org jc@example.org --reason tab-1 and tab-3 on PR 9 --account ws-tab-1',
+    );
     assert.match(create, /^rooms create ws-tab-1-tab-3@conference\.example\.org --nick tab-1 /);
     assert.match(create, /--set membersonly=true/);
     assert.match(create, /--member ws-tab-3@example\.org --member jc@example\.org --account ws-tab-1$/);
@@ -46,6 +52,28 @@ test('opening one creates it as the asker, with the other agent and the user as 
     assert.deepEqual(breakoutsOf('ws-tab-1'), new Set([jid]));
     assert.deepEqual(breakoutsOf('ws-tab-3'), new Set([jid]));
     assert.deepEqual(breakoutsOf('ws-tab-2'), new Set());
+});
+
+test('an invite that fails leaves the room open, and says why', () => {
+    writeFileSync(bin, `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in *"rooms invite"*) echo offline >&2; exit 1;; esac\n`);
+    try {
+        const opened = openBreakout({
+            room: 'ws@conference.example.org',
+            asker: { account: 'ws-tab-2', nick: 'tab-2' },
+            agent: { account: 'ws-tab-4', nick: 'tab-4', jid: 'ws-tab-4@example.org' },
+            owner: 'jc@example.org',
+            now: 1000,
+        });
+        assert.match(opened.inviteError, /offline/);
+        assert.ok(breakoutsOf('ws-tab-4').has(opened.jid));
+    } finally {
+        writeFileSync(
+            bin,
+            `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in *"destroy stuck"*) echo down >&2; exit 7;; *"destroy gone"*) exit 3;; esac\n`,
+        );
+        writeState('breakouts.json', { 'ws-tab-1-tab-3@conference.example.org': readState('breakouts.json', {})['ws-tab-1-tab-3@conference.example.org'] });
+        writeFileSync(calls, '');
+    }
 });
 
 test('a room is closed once an agent has gone, but not while the new one may be starting', () => {
