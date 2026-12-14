@@ -25,16 +25,26 @@ export function breakoutRoom(room, askerNick, nick) {
 /**
  * Open the breakout room for `asker` ({ account, nick }) and the agent it
  * hands work to ({ account, nick, jid }), with the user (`owner`) as a member
- * too, so they can look in. Both agents are in it when this returns.
+ * too, invited so their client offers to join it. Both agents are in it when
+ * this returns. Returns { jid, inviteError }: an invite that failed leaves
+ * the room working, so it doesn't fail the rest.
  */
-export function openBreakout({ room, asker, agent, owner, now = Date.now() }) {
+export function openBreakout({ room, asker, agent, owner, about, now = Date.now() }) {
     const jid = breakoutRoom(room, asker.nick, agent.nick);
     converse.createRoom(asker.account, jid, { nick: asker.nick, members: [agent.jid, owner].filter(Boolean) });
     converse.joinRoom(agent.account, jid, agent.nick);
     const all = readState(FILE, {});
     all[jid] = { owner: asker.account, members: [agent.account], at: now };
     writeState(FILE, all);
-    return jid;
+    let inviteError = null;
+    if (owner) {
+        try {
+            converse.inviteToRoom(asker.account, jid, owner, `${asker.nick} and ${agent.nick}${about ? ` on ${about}` : ''}`);
+        } catch (e) {
+            inviteError = e.message;
+        }
+    }
+    return { jid, inviteError };
 }
 
 /** The breakout rooms an account is in. */

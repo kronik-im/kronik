@@ -163,6 +163,10 @@ export const createRoom = (account, room, { nick, members = [] }) =>
 
 export const joinRoom = (account, room, nick) => call(account, 'rooms', 'join', room, '--nick', nick);
 
+/** Invite a JID to a room the account is in (XEP-0249), so their client offers to join it. */
+export const inviteToRoom = (account, room, jid, reason) =>
+    call(account, 'rooms', 'invite', room, jid, ...(reason ? ['--reason', reason] : []));
+
 export const leaveRoom = (account, room) => call(account, 'rooms', 'leave', room);
 
 export const destroyRoom = (account, room, reason) => call(account, 'rooms', 'destroy', room, '--reason', reason);

@@ -27,7 +27,8 @@ hand off, whom to trust), through the `coordination` skill.
   `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
   `--no-worktree`, `--breakout`, `--dry-run`.
 - **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
-  for the two agents and the user (`<room>-tab-1-tab-3@<service>`), so an
+  for the two agents and the user, who gets an invite
+  (`<room>-tab-1-tab-3@<service>`), so an
   implementor and its reviewer talk there, not in the workspace room. The
   relay closes it once either agent has gone.
 
@@ -62,7 +63,8 @@ Tab `N` of a workspace uses the converse account `<account_prefix>-tab-N`
 first room) and the owner, and needs `"policy": { "presence": true }` for the
 status bridge. For breakout rooms, `policy.rooms` also lists
 `<room>-*@<service>` (such as `kronik-*@conference.example.org`), which needs
-a converse that takes such a pattern.
+a converse that takes such a pattern and has `rooms invite` and
+`rooms destroy`.
 
 ### Sandbox
 
