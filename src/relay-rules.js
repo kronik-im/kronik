@@ -6,6 +6,7 @@
 //   2. replies to the agent's own messages
 //   3. status posts from agents it handed work to
 //   4. direct messages from the user's JID
+//   5. every message in a breakout room the agent is in (see breakout.js)
 //
 // and only from room members and the user's JID. Everything else stays in the
 // room, and so does what was posted there before the agent started.
@@ -35,11 +36,15 @@ export function namesNick(body, nick) {
  *   ownIds      Set of the ids of the agent's own messages
  *   delegates   Set of nicks of agents this one handed work to
  *   since       when the agent started, in ms, or null when not known
+ *   breakouts   Set of the JIDs of the breakout rooms the agent is in
+ *
+ * In a breakout room, `occupants` are that room's.
  */
 export function relayReason(msg, ctx) {
     if (!msg || msg.direction !== 'incoming' || msg.retracted) return null;
     const owner = bare(ctx.owner);
-    if (bare(msg.conversation) !== bare(ctx.room)) {
+    const breakout = isBreakout(msg, ctx);
+    if (!breakout && bare(msg.conversation) !== bare(ctx.room)) {
         // A direct message: only the user's.
         return owner && bare(msg.from) === owner ? 'dm' : null;
     }
@@ -51,15 +56,22 @@ export function relayReason(msg, ctx) {
     const fromOwner = owner && occupant && bare(occupant.jid) === owner;
     if (!fromOwner && !MEMBER_AFFILIATIONS.has(occupant?.affiliation)) return null;
 
+    // A breakout room holds only the agents talking there, and the user.
+    if (breakout) return 'breakout';
     if (namesNick(msg.body, ctx.nick)) return 'named';
     if (msg.reply_to && ctx.ownIds?.has(msg.reply_to)) return 'reply';
     if (ctx.delegates?.has(nick)) return 'delegate';
     return null;
 }
 
+const isBreakout = (msg, ctx) => Boolean(ctx.breakouts?.has(bare(msg.conversation)));
+
 /** The text typed into the pane: a marker saying where it came from, then the body. */
 export function formatForPane(msg, ctx) {
     const body = (msg.body ?? '').replace(/\s*\n\s*/g, ' ').trim();
+    if (isBreakout(msg, ctx)) {
+        return `[breakout ${bare(msg.conversation)} ${msg.nick ?? resource(msg.from)} ${msg.id}]: ${body}`;
+    }
     if (bare(msg.conversation) !== bare(ctx.room)) {
         const who = bare(msg.from).split('@')[0];
         return `[dm ${who} ${msg.id}]: ${body}`;

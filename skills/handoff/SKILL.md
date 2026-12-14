@@ -77,6 +77,11 @@ If one does, don't hand it off. Tell the user which tab has it.
 - `--no-worktree`: when the task changes no code in this repo, such as a wiki
   edit or a ticket triage. Without it, the new agent gets its own git worktree
   (`tab-N`).
+- `--breakout`: when you and the new agent will talk back and forth, as in a
+  review you'll fix and it will check. The two of you, and the user, get a
+  room of your own, which the output names, so that talk stays out of the
+  workspace room. Talk to it there. If the room can't be opened, the
+  handoff fails: hand off again without `--breakout`.
 - `--repo <dir>`: when the task lives in another repo than the one you're
   in, such as a PR of another repo. Give that repo's checkout, such as
   `--repo ~/src/cashier`. The new agent starts there, in a worktree of that

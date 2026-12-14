@@ -20,6 +20,7 @@ import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
 import { enqueue, flush, pending } from './queue.js';
 import { handoff, fromAgent, exitCodeFor } from './handoff.js';
 import { recordPresence, describe } from './status.js';
+import { breakoutsOf, closeBreakouts } from './breakout.js';
 import { composeLabel } from './naming.js';
 import { parseRequest, listen, unlisten, socketAccounts, socketDirs, failure } from './relay-socket.js';
 
@@ -263,7 +264,7 @@ export async function runRelay() {
 
     const agents = new Map(); // account -> agent
     const watchers = new Map(); // account -> child
-    const occupants = new Map(); // account -> { at, map }
+    const occupants = new Map(); // "account room" -> { at, map }
     const ownIds = new Map(); // account -> Set
     const sockets = new Map(); // account -> server, or null while it starts
     let handoffs = Promise.resolve();
@@ -271,12 +272,13 @@ export async function runRelay() {
     let stopping = false;
     let herdrDown = 0;
 
-    const occupantsFor = (agent, nick) => {
-        let c = occupants.get(agent.account);
+    const occupantsFor = (agent, room, nick) => {
+        const key = `${agent.account} ${room}`;
+        let c = occupants.get(key);
         if (!c || Date.now() - c.at > OCCUPANTS_TTL_MS || (nick && !c.map.has(nick))) {
             try {
-                c = { at: Date.now(), map: converse.occupants(agent.account, agent.room) };
-                occupants.set(agent.account, c);
+                c = { at: Date.now(), map: converse.occupants(agent.account, room) };
+                occupants.set(key, c);
             } catch (e) {
                 log(`${agent.account}: occupants: ${e.message}`);
                 return c?.map ?? new Map();
@@ -314,11 +316,14 @@ export async function runRelay() {
     const onMessage = (account, msg) => {
         const agent = agents.get(account);
         if (!agent || !msg.id || judged(account, msg.id)) return;
+        const breakouts = breakoutsOf(account);
+        const conversation = (msg.conversation ?? '').toLowerCase();
         const ctx = {
             nick: agent.nick,
             room: agent.room,
             owner: agent.owner,
-            occupants: occupantsFor(agent, msg.nick),
+            breakouts,
+            occupants: occupantsFor(agent, breakouts.has(conversation) ? conversation : agent.room, msg.nick),
             ownIds: ownIdsFor(agent, msg.reply_to),
             delegates: delegatesOf(account),
             since: runSince(account),
@@ -417,6 +422,11 @@ export async function runRelay() {
             agents.delete(account);
             watchers.get(account)?.kill();
             log(`${account}: no agent any more, stopped watching`);
+        }
+        try {
+            closeBreakouts(seen, { log });
+        } catch (e) {
+            log(`breakouts: ${e.message}`);
         }
     };
 
