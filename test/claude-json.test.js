@@ -30,6 +30,15 @@ test("the sandbox's .claude.json takes the host's values, MCP servers and login,
     });
 });
 
+test('the dirs the launcher gives Claude are trusted in the copy', () => {
+    const host = { projects: { '/a': { hasTrustDialogAccepted: false, lastCost: 1 } } };
+    assert.deepEqual(refresh(host, {}, ['/a', '/b']).projects, {
+        '/a': { hasTrustDialogAccepted: true, lastCost: 1 },
+        '/b': { hasTrustDialogAccepted: true },
+    });
+    assert.equal(host.projects['/a'].hasTrustDialogAccepted, false);
+});
+
 test('a copy that is not what Claude writes does no harm', () => {
     for (const copy of [null, [], 'x', { projects: [] }, { projects: { '/p': null } }, JSON.parse('{"__proto__":{"x":1},"projects":{"__proto__":{"y":1}}}')]) {
         const out = refresh({ mcpServers: { a: {} } }, copy);

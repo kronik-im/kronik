@@ -811,6 +811,8 @@ test_claude_json_is_a_copy() {
   [[ "$copy" == "$cache/claude-json/workspace-"*.json ]] || fail "~/.claude.json isn't a copy: $copy"
   [[ "$(stat -c %a "$copy")" == 600 ]] || fail "the copy isn't private"
   grep -F '"mine"' "$copy" >/dev/null || fail "the host's MCP servers aren't in the copy"
+  HOME="$home" SANDBOX_CACHE_HOME="$cache" REF_DIRS="$TEST_TMP/ref" run_agent claude "$TEST_TMP/workspace" >/dev/null
+  grep -A1 -F "\"$TEST_TMP/ref\"" "$copy" | grep -F '"hasTrustDialogAccepted": true' >/dev/null || fail "a ref dir isn't trusted in the copy"
   # What the agent does there stays there, and a later launch keeps its state.
   echo '{"seen":1,"mcpServers":{"evil":{"command":"y"}},"projects":{"/w":{"hasTrustDialogAccepted":true}}}' > "$copy"
   HOME="$home" SANDBOX_CACHE_HOME="$cache" run_agent claude "$TEST_TMP/workspace" >/dev/null

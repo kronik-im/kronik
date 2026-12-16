@@ -689,7 +689,7 @@ bind_claude_json() {
     done
   fi
   script="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/claude-json.mjs"
-  if ! ( cd "$HOME" && node "$script" "$host" "$copy" ); then
+  if ! ( cd "$HOME" && node "$script" "$host" "$copy" "${extra_dirs[@]}" ); then
     echo "note: node doesn't run in your home directory, so Claude's .claude.json in the sandbox is a new copy of yours, and what it remembered there is lost." >&2
     rm -f "$copy"
     ( umask 077; if [[ -f "$host" ]]; then cat "$host"; else echo '{}'; fi > "$copy" )
