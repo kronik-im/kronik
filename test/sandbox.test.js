@@ -1,0 +1,588 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const root = mkdtempSync(join(tmpdir(), 'kronik-sandbox-'));
+const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
+const bin = join(root, 'bin');
+mkdirSync(bin);
+
+const script = (path, body) => {
+    writeFileSync(path, body);
+    chmodSync(path, 0o755);
+};
+
+// Herdr with one workspace, "Test", whose tab 2 is this one, and tab 3 has no number.
+const herdr = {
+    'tab get w1:t2': { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: '2. Something' } },
+    'tab get w1:t3': { tab: { tab_id: 'w1:t3', workspace_id: 'w1', label: 'Notes' } },
+    'tab get w2:t1': { tab: { tab_id: 'w2:t1', workspace_id: 'w2', label: '1.' } },
+    'workspace get w1': { workspace: { workspace_id: 'w1', label: 'Test' } },
+    'workspace get w2': { workspace: { workspace_id: 'w2', label: 'Other' } },
+    'workspace list': { workspaces: [{ workspace_id: 'w1', label: 'Test' }, { workspace_id: 'w2', label: 'Other' }] },
+};
+script(
+    join(bin, 'herdr'),
+    `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2).join(' ')];\n` +
+        `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+);
+const accountCfg = join(root, 'test-tab-2.json');
+writeFileSync(accountCfg, JSON.stringify({ owner: 'me@example.org', policy: { rooms: ['test@muc.example.org'] } }));
+// The CLI supplies the account list. Its installed client supplies the endpoint.
+const restricted = join(root, 'converse-run', 'test-tab-2.restricted');
+mkdirSync(restricted, { recursive: true });
+script(
+    join(bin, 'converse'),
+    `#!/bin/sh\ncase "$1 $2" in\n` +
+        `  "accounts --json") echo '${JSON.stringify({ name: 'test-tab-2', config: accountCfg, jid: 'test-tab-2@example.org' })}' ;;\n` +
+        `  *) exit 1 ;;\nesac\n`,
+);
+const daemonModule = join(bin, 'node_modules/@converse/daemon');
+mkdirSync(daemonModule, { recursive: true });
+writeFileSync(join(daemonModule, 'package.json'), JSON.stringify({ type: 'module', exports: { './client': './client.js' } }));
+writeFileSync(join(daemonModule, 'client.js'), `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    export function loadConfig(env) {
+        const conf = JSON.parse(readFileSync(env.FAKE_ACCOUNT_CONFIG || ${JSON.stringify(accountCfg)}, 'utf8'));
+        const local = join(conf.restricted_dir || ${JSON.stringify(restricted)}, 'sock');
+        return { access: conf.access, sockets: conf.restricted_socket ? { restricted_socket: conf.restricted_socket } : null,
+                 paths: { restricted_socket: local } };
+    }
+    export function connect({ access, env }) {
+        if (env.FAKE_DAEMON_FAIL) throw new Error('no server');
+        if (env.FAKE_DAEMON_STARTED) writeFileSync(env.FAKE_DAEMON_STARTED, '');
+        if (env.CONVERSE_ACCOUNT !== 'test-tab-2' || env.CONVERSE_SOCKET || access !== 'restricted') {
+            throw new Error('expected to connect as the requested account with explicit restricted access');
+        }
+        const conf = loadConfig(env);
+        return { socket_path: conf.sockets?.restricted_socket ?? conf.paths.restricted_socket,
+                 hello: { access: env.FAKE_ENDPOINT_ACCESS || 'restricted' }, close() {} };
+    }
+`);
+// Daemon logs: this tab's, a teammate's, and another workspace's.
+const xdgState = join(root, 'xdg-state');
+for (const name of ['test-tab-2', 'test-tab-3', 'other-tab-1']) {
+    mkdirSync(join(xdgState, 'converse/accounts', name), { recursive: true });
+    writeFileSync(join(xdgState, 'converse/accounts', name, 'daemon.log'), '');
+}
+const home = join(root, 'home');
+mkdirSync(home);
+// A stand-in agent-sandbox.sh that records what it was started with.
+const record = join(root, 'record.json');
+const standIn = join(root, 'agent-sandbox.sh');
+script(
+    standIn,
+    `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`,
+);
+// A config dir of its own, so no test changes another's.
+const newConfig = (cfg) => {
+    const dir = mkdtempSync(join(root, 'config-'));
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg));
+    return dir;
+};
+const config = newConfig({ workspaces: { Test: {} } });
+
+const state = join(root, 'state');
+const shared = join(state, 'shared', 'test');
+const pkg = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+
+const run = (args, env = {}, cwd = undefined) => {
+    const r = spawnSync(process.execPath, [kronik, 'sandbox', ...args], {
+        encoding: 'utf8',
+        cwd,
+        env: {
+            PATH: `${bin}:/usr/bin:/bin`,
+            HOME: home,
+            XDG_STATE_HOME: xdgState,
+            KRONIK_SANDBOX_SCRIPT: standIn,
+            HERDR_ENV: '1',
+            HERDR_BIN_PATH: join(bin, 'herdr'),
+            HERDR_TAB_ID: 'w1:t2',
+            KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+            KRONIK_CONFIG_DIR: config,
+            KRONIK_STATE_DIR: state,
+            KRONIK_RUNTIME_DIR: join(root, 'run'),
+            ...env,
+        },
+    });
+    const got = r.status === 0 ? JSON.parse(readFileSync(record, 'utf8')) : null;
+    return { ...r, got };
+};
+
+test('kronik sandbox starts the agent with its account, the relay and the shared dir, never Herdr', () => {
+    const { status, stderr, got } = run(['claude', '--', '--resume'], {
+        ALLOW_HERDR: '1',
+        CONVERSE_ROOM: 'stale@muc.example.org',
+        CONVERSE_LOG: '/stale.log',
+    });
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(got.argv, ['claude', '--', '--resume']);
+    const e = got.env;
+    assert.equal(e.CONVERSE_ACCOUNT, 'test-tab-2');
+    assert.equal(e.CONVERSE_SOCKET, join(restricted, 'sock'));
+    assert.equal(e.CONVERSE_ROOM, 'test@muc.example.org');
+    assert.equal(e.CONVERSE_OWNER, 'me@example.org');
+    assert.equal(e.CONVERSE_LOG, join(xdgState, 'converse/accounts/test-tab-2/daemon.log'));
+    assert.equal(e.KRONIK_SOCKET, join(root, 'run', 'test-tab-2', 'sock'));
+    assert.equal(statSync(join(root, 'run', 'test-tab-2')).mode & 0o777, 0o700);
+    assert.equal(e.KRONIK_CONFIG_DIR, config);
+    assert.equal(e.ALLOW_HERDR, undefined);
+    const ro = e.RO_BINDS.split(':');
+    for (const p of [restricted, pkg, config, join(root, 'run', 'test-tab-2'), join(xdgState, 'converse/accounts/test-tab-3/daemon.log')]) {
+        assert.ok(ro.includes(p), `${p} isn't in RO_BINDS: ${e.RO_BINDS}`);
+    }
+    assert.ok(!e.RO_BINDS.includes('other-tab-1'), "another workspace's log is mounted");
+    assert.ok(e.EXTRA_PATH.split(':').includes(bin), 'the converse and kronik commands are not on the sandbox PATH');
+    assert.equal(e.REF_DIRS, shared);
+    assert.equal(e.RW_DIRS, join(shared, 'tab-2'));
+    assert.equal(e.SANDBOX_SHARED_OWN, join(shared, 'tab-2'));
+    assert.match(e.SANDBOX_NOTE_EXTRA, new RegExp(`write them under ${join(shared, 'tab-2')}`));
+    const passed = e.PASS_ENV.split(' ');
+    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_LOG', 'KRONIK_SOCKET', 'KRONIK_CONFIG_DIR', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN']) {
+        assert.ok(passed.includes(name), `${name} isn't passed in`);
+    }
+});
+
+test("the user's own settings reach agent-sandbox.sh, with Kronik's added after them", () => {
+    const { status, stderr, got } = run(['codex'], {
+        RW_DIRS: '/a /b',
+        RO_BINDS: '/ro',
+        PASS_ENV: 'MY_KEY',
+        EXTRA_PATH: '/opt/bin',
+        ALLOW_SSH: '1',
+        PROJECT_ROOT: '/src',
+    });
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(got.argv, ['codex']);
+    assert.equal(got.env.RW_DIRS, `/a /b ${join(shared, 'tab-2')}`);
+    assert.match(got.env.RO_BINDS, /^\/ro:/);
+    assert.match(got.env.PASS_ENV, /^MY_KEY /);
+    assert.match(got.env.EXTRA_PATH, /^\/opt\/bin:/);
+    assert.equal(got.env.ALLOW_SSH, '1');
+    assert.equal(got.env.PROJECT_ROOT, '/src');
+});
+
+test('a daemon that does not start leaves the agent without XMPP, and says so', () => {
+    const { status, stderr, got } = run(['claude'], { FAKE_DAEMON_FAIL: '1' });
+    assert.equal(status, 0, stderr);
+    assert.match(stderr, /no restricted Converse connection for test-tab-2 \(no server\), so the agent gets no XMPP/);
+    assert.equal(got.env.CONVERSE_SOCKET, undefined);
+    assert.ok(!got.env.RO_BINDS.split(':').includes(restricted));
+    assert.equal(got.env.KRONIK_SOCKET, join(root, 'run', 'test-tab-2', 'sock'));
+});
+
+test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
+    const fakeBwrap = join(root, 'fake-bwrap');
+    const args = join(root, 'bwrap-args');
+    script(fakeBwrap, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(args)}\n`);
+    script(join(bin, 'claude'), '#!/bin/sh\nexit 0\n');
+    const workspace = mkdtempSync(join(root, 'ws-'));
+    const r = spawnSync(process.execPath, [kronik, 'sandbox', 'claude', workspace], {
+        encoding: 'utf8',
+        env: {
+            PATH: `${bin}:/usr/bin:/bin`,
+            HOME: home,
+            XDG_STATE_HOME: xdgState,
+            HERDR_ENV: '1',
+            HERDR_BIN_PATH: join(bin, 'herdr'),
+            HERDR_TAB_ID: 'w1:t2',
+            KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+            KRONIK_CONFIG_DIR: config,
+            KRONIK_STATE_DIR: state,
+            KRONIK_RUNTIME_DIR: join(root, 'run'),
+            BWRAP_BIN: fakeBwrap,
+            TMPDIR: root,
+            NO_NODE: '1',
+            NO_NPM_GLOBAL: '1',
+        },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const out = readFileSync(args, 'utf8').split('\n');
+    const has = (...seq) => out.some((_, i) => seq.every((x, k) => out[i + k] === x));
+    assert.ok(has('--ro-bind', restricted, restricted), 'the restricted socket dir is not mounted read-only');
+    assert.ok(has('--ro-bind', shared, shared), 'the shared dir is not mounted read-only');
+    assert.ok(has('--bind', join(shared, 'tab-2'), join(shared, 'tab-2')), "the agent's part of the shared dir is not writable");
+    assert.ok(has('--setenv', 'CONVERSE_SOCKET', join(restricted, 'sock')));
+    assert.ok(has('--setenv', 'KRONIK_SOCKET', join(root, 'run', 'test-tab-2', 'sock')));
+    assert.ok(!out.includes('HERDR_SOCKET_PATH'));
+});
+
+test('outside a Kronik workspace it says why and exits non-zero', () => {
+    const cases = [
+        [{ HERDR_TAB_ID: 'w2:t1' }, /isn't set up for workspace "Other"/],
+        [{ HERDR_TAB_ID: 'w1:t3' }, /tab "Notes" has no number/],
+        [{ HERDR_ENV: '' }, /not in a Herdr tab/],
+    ];
+    for (const [env, why] of cases) {
+        const { status, stderr } = run(['claude'], env);
+        assert.equal(status, 1, stderr);
+        assert.match(stderr, why);
+    }
+    // No converse account for the tab.
+    const { status, stderr } = run(['claude'], { KRONIK_CONFIG_DIR: newConfig({ workspaces: { Test: { account_prefix: 'nope' } } }) });
+    assert.equal(status, 1);
+    assert.match(stderr, /no converse account nope-tab-2/);
+    assert.equal(run([]).status, 2);
+});
+
+// A repo with a linked worktree, as Claude's --worktree makes them.
+const projects = join(home, 'projects');
+const repo = join(projects, 'app');
+const worktree = join(repo, '.claude/worktrees/tab-2');
+const gitDir = (dir) => {
+    for (const d of ['objects', 'refs']) mkdirSync(join(dir, d), { recursive: true });
+    writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/master\n');
+};
+gitDir(join(repo, '.git'));
+mkdirSync(join(repo, '.git/worktrees/tab-2'), { recursive: true });
+mkdirSync(worktree, { recursive: true });
+writeFileSync(join(worktree, '.git'), `gitdir: ${join(repo, '.git/worktrees/tab-2')}\n`);
+writeFileSync(join(repo, '.git/worktrees/tab-2/commondir'), '../..\n');
+writeFileSync(join(repo, '.git/worktrees/tab-2/gitdir'), `${join(worktree, '.git')}\n`);
+mkdirSync(join(root, 'notes'));
+mkdirSync(join(root, 'aws'));
+
+test("the workspace's sandbox block sets up its agents, with the top block's added", () => {
+    const cfg = newConfig({
+        sandbox: { allow: ['gui', 'ssh'], ref_dirs: ['~/bin'], rw_dirs: [join(root, 'notes')], env: { GUI_X11: '1', NO_PLAYWRIGHT: '1' } },
+        workspaces: { Test: { sandbox: { allow: ['docker', 'ssh'], rw_dirs: [join(root, 'aws')], env: { NO_PLAYWRIGHT: '0' } } } },
+    });
+    const { status, stderr, got } = run(['claude', '-w', 'tab-2'], { KRONIK_CONFIG_DIR: cfg, ALLOW_GUI: '0', RW_DIRS: '/mine' }, worktree);
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(got.argv, ['claude', '-w', 'tab-2']);
+    const e = got.env;
+    assert.equal(e.ALLOW_GUI, '0', "the caller's own setting goes first");
+    assert.equal(e.ALLOW_SSH, '1');
+    assert.equal(e.ALLOW_DOCKER, '1');
+    assert.equal(e.GUI_X11, '1');
+    assert.equal(e.NO_PLAYWRIGHT, '0', "the workspace's env replaces the top one's");
+    assert.equal(e.PROJECT_ROOT, projects, "the main checkout's parent");
+    assert.equal(e.REF_DIRS, `${join(home, 'bin')} ${shared}`);
+    // The config's, the worktree's git dir, the caller's, then Kronik's.
+    assert.equal(e.RW_DIRS, `${join(root, 'notes')} ${join(root, 'aws')} ${join(repo, '.git')} /mine ${join(shared, 'tab-2')}`);
+});
+
+test("list settings in the block's env reach agent-sandbox.sh, with Kronik's added", () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { env: { EXTRA_PATH: '/opt/go/bin', PASS_ENV: 'GOPATH' } } } } });
+    const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg });
+    assert.equal(status, 0, stderr);
+    assert.equal(got.env.EXTRA_PATH.split(':')[0], '/opt/go/bin');
+    assert.equal(got.env.PASS_ENV.split(' ')[0], 'GOPATH');
+    assert.ok(got.env.PASS_ENV.split(' ').includes('KRONIK_SOCKET'));
+});
+
+test('a project_root in the block wins, and from the main checkout no git dir is added', () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { project_root: join(root, 'aws') } } } });
+    const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg }, repo);
+    assert.equal(status, 0, stderr);
+    assert.equal(got.env.PROJECT_ROOT, join(root, 'aws'));
+    assert.equal(got.env.RW_DIRS, join(shared, 'tab-2'));
+    // The caller's wins over both.
+    assert.equal(run(['claude'], { KRONIK_CONFIG_DIR: cfg, PROJECT_ROOT: '/src' }, repo).got.env.PROJECT_ROOT, '/src');
+});
+
+test("a worktree's .git file the repo doesn't point back at, and a repo in $HOME, give no mounts", () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    // An agent's .git file that aims the inferred dirs at $HOME.
+    const forged = join(root, 'forged');
+    mkdirSync(join(forged, 'x'), { recursive: true });
+    writeFileSync(join(forged, '.git'), 'gitdir: ./x\n');
+    writeFileSync(join(forged, 'x/commondir'), `${home}\n`);
+    writeFileSync(join(forged, 'x/gitdir'), `${join(forged, '.git')}\n`);
+    // One that points at a real worktree's record, which points elsewhere.
+    const stolen = join(root, 'stolen');
+    mkdirSync(stolen);
+    writeFileSync(join(stolen, '.git'), `gitdir: ${join(repo, '.git/worktrees/tab-2')}\n`);
+    for (const dir of [forged, stolen]) {
+        const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg }, dir);
+        assert.equal(status, 0, stderr);
+        assert.equal(got.env.PROJECT_ROOT, undefined, dir);
+        assert.equal(got.env.RW_DIRS, join(shared, 'tab-2'), dir);
+    }
+    // A repo right in $HOME would make $HOME the project root.
+    const dotfiles = join(home, 'dotfiles');
+    mkdirSync(join(dotfiles, '.git'), { recursive: true });
+    const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg }, dotfiles);
+    assert.equal(status, 0, stderr);
+    assert.equal(got.env.PROJECT_ROOT, undefined);
+    // Nor do a dotdir's repo, and one outside $HOME, bring in what's beside them.
+    for (const dir of [join(home, '.config/nvim'), join(root, 'tmp/app')]) {
+        mkdirSync(join(dir, '.git'), { recursive: true });
+        const r = run(['claude'], { KRONIK_CONFIG_DIR: cfg }, dir);
+        assert.equal(r.status, 0, r.stderr);
+        assert.equal(r.got.env.PROJECT_ROOT, undefined, dir);
+    }
+});
+
+test("npm's global dir is the workspace's, unless the user names one", () => {
+    const dir = (env = {}, cwd = undefined) => run(['claude'], env, cwd).got.env.NPM_GLOBAL_DIR;
+    const own = join(home, '.cache/agent-sandbox/npm/test');
+    assert.equal(dir(), own);
+    assert.equal(dir({}, worktree), own, 'a worktree has another one');
+    assert.equal(dir({ SANDBOX_CACHE_HOME: '/cache' }), '/cache/npm/test');
+    assert.equal(dir({ NPM_GLOBAL_DIR: '/mine' }), '/mine');
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { env: { NPM_GLOBAL_DIR: '/block' } } } } });
+    assert.equal(dir({ KRONIK_CONFIG_DIR: cfg }), '/block');
+});
+
+test('skill_dirs reach agent-sandbox.sh', () => {
+    const cfg = newConfig({ sandbox: { skill_dirs: ['~/skills'] }, workspaces: { Test: { sandbox: { skill_dirs: ['/opt/skills'] } } } });
+    const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg });
+    assert.equal(status, 0, stderr);
+    assert.equal(got.env.SKILL_DIRS, `${join(home, 'skills')}:/opt/skills`);
+});
+
+test('kronik setup lists the dirs that skill links lead to, not where an agent could have aimed one', () => {
+    const own = mkdtempSync(join(root, 'skills-home-'));
+    for (const d of ['.claude/skills', '.agents/skills/shared', 'src/skills/a', 'src/skills/b', '.ssh/keys', 'lone']) mkdirSync(join(own, d), { recursive: true });
+    for (const d of ['.agents/skills/shared', 'src/skills/a', 'src/skills/b', 'lone']) writeFileSync(join(own, d, 'SKILL.md'), '');
+    for (const d of ['.agents/skills/shared', 'src/skills/a', 'src/skills/b', '.ssh/keys', 'lone']) {
+        symlinkSync(join(own, d), join(own, '.claude/skills', d.split('/').pop()));
+    }
+    const config = newConfig({ workspaces: { Test: { sandbox: { allow: ['ssh'] } } } });
+    const setup = () =>
+        spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
+            encoding: 'utf8',
+            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state },
+        });
+    let r = setup();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Check them/);
+    const saved = () => JSON.parse(readFileSync(join(config, 'config.json'), 'utf8')).workspaces.Test.sandbox;
+    assert.deepEqual(saved(), { allow: ['ssh'], skill_dirs: [join(own, 'src/skills')] });
+    // The user's list stays as it is.
+    writeFileSync(join(config, 'config.json'), JSON.stringify({ workspaces: { Test: { sandbox: { skill_dirs: [] } } } }));
+    r = setup();
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(saved(), { skill_dirs: [] });
+});
+
+test('commands that run on Node get wrappers with the Node running Kronik, not their whole bin dir', () => {
+    // As npm installs them: links beside node.
+    const prefix = join(root, 'npm');
+    const pkgDir = join(prefix, 'lib', 'cli');
+    mkdirSync(join(prefix, 'bin'), { recursive: true });
+    cpSync(daemonModule, join(pkgDir, 'node_modules/@converse/daemon'), { recursive: true });
+    const fake = readFileSync(join(bin, 'converse'), 'utf8').replace(/^#!.*\n/, '');
+    // Runs as the sh fake does, under a Node shebang.
+    script(
+        join(pkgDir, 'converse.js'),
+        `#!/usr/bin/env node\nif (process.argv[2] === 'which') console.log(process.execPath, process.argv[3]);\n` +
+            `else { const r = require('child_process').spawnSync('sh', ['-c', ${JSON.stringify(fake)}, 'sh', ...process.argv.slice(2)], { stdio: 'inherit' }); process.exit(r.status); }\n`,
+    );
+    symlinkSync('../lib/cli/converse.js', join(prefix, 'bin/converse'));
+    symlinkSync(kronik, join(prefix, 'bin/kronik'));
+    const { status, stderr, got } = run(['claude'], { KRONIK_CONVERSE_BIN: join(prefix, 'bin/converse'), PATH: `${prefix}/bin:${bin}:/usr/bin:/bin` });
+    assert.equal(status, 0, stderr);
+    const dir = join(state, 'bin/test-tab-2');
+    assert.equal(got.env.EXTRA_PATH, dir);
+    assert.ok(!got.env.RO_BINDS.split(':').includes(join(prefix, 'bin')));
+    assert.ok(got.env.RO_BINDS.split(':').includes(dir));
+    const which = spawnSync(join(dir, 'converse'), ['which', "it's"], { encoding: 'utf8', env: { PATH: '/nonexistent' } });
+    assert.equal(which.stdout, `${process.execPath} it's\n`);
+    assert.match(spawnSync(join(dir, 'kronik'), ['--help'], { encoding: 'utf8' }).stdout, /Usage: kronik/);
+});
+
+test('a full-access host account gets only its verified restricted endpoint in a custom directory', () => {
+    const own = join(root, 'own-dir');
+    mkdirSync(own);
+    const cfg = join(root, 'own-dir.json');
+    const cli = join(bin, 'own-converse');
+    script(
+        cli,
+        `#!/bin/sh\ncase "$1" in accounts) echo '${JSON.stringify({ name: 'test-tab-2', config: cfg, jid: 'a@example.org' })}' ;; esac\n`,
+    );
+    const env = { KRONIK_CONVERSE_BIN: cli, FAKE_ACCOUNT_CONFIG: cfg };
+    for (const endpoint of [{ restricted_dir: own }, { restricted_socket: join(own, 'sock') }]) {
+        writeFileSync(cfg, JSON.stringify({ access: 'full', ...endpoint }));
+        const r = run(['claude'], env);
+        assert.equal(r.status, 0, r.stderr);
+        assert.equal(r.got.env.CONVERSE_SOCKET, join(own, 'sock'));
+        assert.ok(r.got.env.RO_BINDS.split(':').includes(join(own, 'sock')));
+        assert.ok(!r.got.env.RO_BINDS.split(':').includes(own));
+    }
+});
+
+test('a socket path with a restricted-looking name still needs a restricted handshake', () => {
+    const { status, stderr, got } = run(['claude'], { FAKE_ENDPOINT_ACCESS: 'full' });
+    assert.equal(status, 0, stderr);
+    assert.equal(got.env.CONVERSE_SOCKET, undefined);
+    assert.ok(!got.env.RO_BINDS.split(':').includes(restricted));
+    assert.match(stderr, /Converse did not verify a restricted socket/);
+});
+
+test("a subdirectory of a repo gets the repo's git dir writable, unless the repo is $HOME", () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    const sub = join(repo, 'packages/web');
+    mkdirSync(sub, { recursive: true });
+    assert.equal(run(['claude'], { KRONIK_CONFIG_DIR: cfg }, sub).got.env.RW_DIRS, `${join(repo, '.git')} ${join(shared, 'tab-2')}`);
+    const dotHome = mkdtempSync(join(root, 'git-home-'));
+    mkdirSync(join(dotHome, '.git'));
+    mkdirSync(join(dotHome, 'notes'));
+    assert.equal(run(['claude'], { KRONIK_CONFIG_DIR: cfg, HOME: dotHome }, join(dotHome, 'notes')).got.env.RW_DIRS, join(shared, 'tab-2'));
+});
+
+test('the rest of the checkout around a subdirectory is read-only, unless the user has it writable', () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    const outside = join(root, 'outside/app');
+    gitDir(join(outside, '.git'));
+    const sub = join(outside, 'packages/web');
+    mkdirSync(sub, { recursive: true });
+    const ro = (env, cwd) => run(['claude'], { KRONIK_CONFIG_DIR: cfg, ...env }, cwd).got.env.RO_BINDS.split(':');
+    assert.ok(ro({}, sub).includes(outside));
+    assert.ok(!ro({}, outside).includes(outside), 'the workspace itself is asked for read-only');
+    assert.ok(!ro({ RW_DIRS: join(root, 'outside') }, sub).includes(outside), "the user's writable dir is made read-only");
+    // A linked worktree's is the worktree.
+    mkdirSync(join(worktree, 'src'));
+    assert.ok(ro({}, join(worktree, 'src')).includes(worktree));
+});
+
+test("an agent can't pass a directory off as its repo's git dir", () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    const rw = (cwd) => run(['claude'], { KRONIK_CONFIG_DIR: cfg }, cwd).got.env.RW_DIRS;
+    // A .git that is a symlink, above the workspace.
+    const keys = join(root, 'keys');
+    gitDir(keys);
+    const linked = join(root, 'linked-git');
+    mkdirSync(join(linked, 'packages/a'), { recursive: true });
+    symlinkSync(keys, join(linked, '.git'));
+    assert.equal(rw(join(linked, 'packages/a')), join(shared, 'tab-2'));
+    // A worktree that is its own record, so that <repo>/.claude is the "repo".
+    const own = join(repo, '.claude/worktrees/tab-3');
+    mkdirSync(own);
+    writeFileSync(join(own, '.git'), `gitdir: ${own}\n`);
+    writeFileSync(join(own, 'commondir'), '../..\n');
+    writeFileSync(join(own, 'gitdir'), `${join(own, '.git')}\n`);
+    assert.equal(rw(own), join(shared, 'tab-2'));
+    // Or has another agent's worktree hold it.
+    const other = join(repo, '.claude/worktrees/tab-4');
+    mkdirSync(other);
+    writeFileSync(join(own, '.git'), `gitdir: ${other}\n`);
+    writeFileSync(join(other, 'commondir'), '../..\n');
+    writeFileSync(join(other, 'gitdir'), `${join(own, '.git')}\n`);
+    assert.equal(rw(own), join(shared, 'tab-2'));
+});
+
+test("a worktree of a bare repo right in $HOME gets the repo's git dir", () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    const bare = join(home, 'proj.git');
+    const wt = join(home, 'proj-main');
+    gitDir(bare);
+    mkdirSync(join(bare, 'worktrees/proj-main'), { recursive: true });
+    mkdirSync(wt);
+    writeFileSync(join(wt, '.git'), `gitdir: ${join(bare, 'worktrees/proj-main')}\n`);
+    writeFileSync(join(bare, 'worktrees/proj-main/commondir'), '../..\n');
+    writeFileSync(join(bare, 'worktrees/proj-main/gitdir'), `${join(wt, '.git')}\n`);
+    assert.equal(run(['claude'], { KRONIK_CONFIG_DIR: cfg }, wt).got.env.RW_DIRS, `${bare} ${join(shared, 'tab-2')}`);
+});
+
+test('kronik setup lists a skills dir that is itself a link', () => {
+    const own = mkdtempSync(join(root, 'linked-skills-home-'));
+    for (const d of ['.claude', '.codex', '.agents', 'dotfiles/skills/a', 'empty']) mkdirSync(join(own, d), { recursive: true });
+    writeFileSync(join(own, 'dotfiles/skills/a/SKILL.md'), '');
+    symlinkSync(join(own, 'dotfiles/skills'), join(own, '.claude/skills'));
+    symlinkSync(join(own, '.claude/skills'), join(own, '.codex/skills'));
+    symlinkSync(join(own, 'empty'), join(own, '.agents/skills'));
+    const config = newConfig({ workspaces: { Test: {} } });
+    const r = spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
+        encoding: 'utf8',
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const saved = JSON.parse(readFileSync(join(config, 'config.json'), 'utf8')).workspaces.Test.sandbox;
+    assert.deepEqual(saved.skill_dirs, [join(own, 'dotfiles/skills')]);
+});
+
+test('dirs with a space in their names get through', () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { rw_dirs: ['/My Projects'], ref_dirs: ['/a'] } } } });
+    const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg, RW_DIRS: '/x /y' }, root);
+    assert.equal(status, 0, stderr);
+    assert.equal(got.env.RW_DIRS, `/My Projects\n/x\n/y\n${join(shared, 'tab-2')}\n`);
+    assert.equal(got.env.REF_DIRS, `/a ${shared}`);
+});
+
+test('a mistake in the config shows before the daemon is started', () => {
+    const started = join(root, 'daemon-started');
+    assert.equal(run(['claude'], { FAKE_DAEMON_STARTED: started }).status, 0);
+    assert.ok(existsSync(started));
+    rmSync(started);
+    const r = run(['claude'], { FAKE_DAEMON_STARTED: started, KRONIK_CONFIG_DIR: newConfig({ workspaces: { Test: { sandbox: { rw_dir: [] } } } }) });
+    assert.equal(r.status, 1);
+    assert.ok(!existsSync(started));
+});
+
+test('kronik setup writes through a linked config.json', () => {
+    const dir = newConfig({ workspaces: { Test: {} } });
+    const target = join(mkdtempSync(join(root, 'dotfiles-')), 'kronik.json');
+    writeFileSync(target, readFileSync(join(dir, 'config.json')));
+    const linked = mkdtempSync(join(root, 'linked-'));
+    symlinkSync(target, join(linked, 'config.json'));
+    const r = spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
+        encoding: 'utf8',
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: linked, KRONIK_STATE_DIR: state },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(lstatSync(join(linked, 'config.json')).isSymbolicLink());
+    assert.deepEqual(JSON.parse(readFileSync(target, 'utf8')).workspaces.Test, { sandbox: {} });
+});
+
+test('without a sandbox block, or with it turned off, nothing is added or inferred', () => {
+    for (const cfg of [{ workspaces: { Test: {} } }, { sandbox: { allow: ['ssh'] }, workspaces: { Test: { sandbox: false } } }]) {
+        const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: newConfig(cfg) }, worktree);
+        assert.equal(status, 0, stderr);
+        assert.equal(got.env.ALLOW_SSH, undefined);
+        assert.equal(got.env.PROJECT_ROOT, undefined);
+        assert.equal(got.env.RW_DIRS, join(shared, 'tab-2'));
+    }
+});
+
+test('a malformed sandbox block says what is wrong', () => {
+    const cases = [
+        [{ sandbox: { rw_dir: [] } }, /"sandbox" at the top of the config has "rw_dir", which it doesn't take/],
+        [{ workspaces: { Test: { sandbox: { allow: ['herdr'] } } } }, /"sandbox.allow" of workspace "Test" has herdr; it takes gui, ssh, ssh_dir, docker/],
+        [{ workspaces: { Test: { sandbox: { rw_dirs: '~/x' } } } }, /"sandbox.rw_dirs" of workspace "Test" must be a list of strings/],
+    ];
+    for (const [cfg, why] of cases) {
+        const { status, stderr } = run(['claude'], { KRONIK_CONFIG_DIR: newConfig({ workspaces: { Test: {} }, ...cfg }) });
+        assert.equal(status, 1);
+        assert.match(stderr, why);
+    }
+});
+
+test('kronik setup gives the workspace a sandbox block, and says when a launcher goes first', () => {
+    const config = newConfig({ workspaces: { Test: { launcher: '~/bin/old.sh', account_prefix: 't' } }, max_tabs: 4 });
+    const setup = (args, env = {}) =>
+        spawnSync(process.execPath, [kronik, 'setup', ...args], {
+            encoding: 'utf8',
+            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: join(root, 'state'), HERDR_BIN_PATH: join(bin, 'herdr'), ...env },
+        });
+    chmodSync(join(config, 'config.json'), 0o600);
+
+    let r = setup([], { HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Gave "Test" a sandbox block/);
+    assert.match(r.stdout, /Its launcher, ~\/bin\/old\.sh, still goes first/);
+    const saved = JSON.parse(readFileSync(join(config, 'config.json'), 'utf8'));
+    assert.deepEqual(saved, { workspaces: { Test: { launcher: '~/bin/old.sh', account_prefix: 't', sandbox: {} } }, max_tabs: 4 });
+    assert.equal(statSync(join(config, 'config.json')).mode & 0o777, 0o600);
+
+    // A block the user filled in stays.
+    writeFileSync(join(config, 'config.json'), JSON.stringify({ workspaces: { Test: { sandbox: { allow: ['ssh'] } } } }));
+    r = setup(['Test']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /has a sandbox block .* already/);
+    assert.deepEqual(JSON.parse(readFileSync(join(config, 'config.json'), 'utf8')).workspaces.Test, { sandbox: { allow: ['ssh'] } });
+
+    // Only a workspace Kronik already has.
+    r = setup(['Nope']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no workspace "Nope".*add it there first/);
+    r = setup([], { HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w2' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /isn't set up for workspace "Other"; add it/);
+    assert.equal(setup([]).status, 1);
+});

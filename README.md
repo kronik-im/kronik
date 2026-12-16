@@ -32,7 +32,7 @@ herdr plugin install jcbrand/kronik
 npm install -g kronik @converse/cli
 ```
 
-Needs Node 22 or later. The startup hook says so if `kronik` or `converse` is
+Needs Node 22.15 or later. The startup hook says so if `kronik` or `converse` is
 missing.
 
 ## Setup
@@ -56,7 +56,62 @@ Tab `N` of a workspace uses the converse account `<account_prefix>-tab-N`
 first room) and the owner, and needs `"policy": { "presence": true }` for the
 status bridge.
 
-`launcher`, when set, starts each agent `kronik handoff` starts:
+### Sandbox
+
+Kronik doesn't need a sandbox, but running agents in one is recommended.
+Unsandboxed, an agent can reach your other files, your keyring, every
+converse daemon's full-access socket and Herdr's control socket.
+
+`kronik sandbox claude` starts an agent in Kronik's bwrap sandbox
+([`sandbox/agent-sandbox.sh`](sandbox/agent-sandbox.sh), Linux) with its XMPP
+account, the `kronik` command and the shared handoff dir, and without Herdr's
+socket. It works out the workspace from the tab, and takes its directories and
+opt-ins from a `sandbox` block in the config: one at the top for every
+workspace, and one per workspace, whose lists add to the top one's.
+`kronik setup` adds a block for the current workspace (or the one named).
+
+```json
+{
+  "sandbox": { "allow": ["gui", "ssh"], "ref_dirs": ["~/bin"] },
+  "workspaces": {
+    "Converse": { "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
+    "Cashier": { "sandbox": { "rw_dirs": ["~/src/swapped", "~/.aws"], "allow": ["docker"] } }
+  }
+}
+```
+
+- `allow`: `gui`, `ssh`, `ssh_dir`, `docker` (see the top of
+  `agent-sandbox.sh` for what each opens up).
+- `ref_dirs`, `rw_dirs`: directories to mount read-only or writable.
+- `skill_dirs`: where links in your skills directories may lead. Other links
+  are reported and not followed. `kronik setup` fills it in from your links.
+- `project_root`: a directory to mount read-only. It defaults to the parent of
+  the repo you start in, `~/src/xmpp` for `~/src/xmpp/converse.js`, if that is
+  in your home directory and not in a dotdir.
+- `env`: any other `agent-sandbox.sh` setting, such as `{ "GUI_X11": "1" }`.
+
+Started in a git worktree or a subdirectory of a repo, the repo's git dir is
+writable too, since its commits go there, and the rest of the checkout is
+read-only. A workspace or writable grant that matches a protected read-only
+mount (such as Kronik's own checkout) is refused. Use a separate worktree or
+checkout for developing a tool the host runs.
+
+Kronik connects through Converse's restricted endpoint and checks the access
+level reported by its client. With the default local socket directory, a
+restarted daemon remains reachable. For a custom or forwarded endpoint,
+only that socket is mounted, so replacing the socket requires a new sandbox.
+
+A setting in your environment wins over the config
+(`ALLOW_DOCKER=0 kronik sandbox claude`), and `"sandbox": false` turns the
+top block off for a workspace. A workspace with a sandbox starts its handed
+off agents with `kronik sandbox`.
+
+The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) and a
+usr-merged distro. On Ubuntu 23.10 and later, allow it user namespaces first:
+see [`sandbox/README.md`](sandbox/README.md).
+
+`launcher`, when set, starts each agent `kronik handoff` starts in place of
+the sandbox:
 `<launcher> <harness> -- <args>`, with `CONVERSE_ACCOUNT` and `KRONIK_SOCKET`
 set, and `CONVERSE_ROOM` and `CONVERSE_OWNER` when the account's config names
 a room and an owner. A launcher that hides the converse configs or Kronik's
@@ -66,8 +121,8 @@ there yet), and let the agent read Kronik's config. Through that socket the
 relay does everything the agent asks of Herdr (renaming its tab, reading its
 tab and the workspace's labels, handing off) and records its presence, so the
 launcher should give the agent no way to Herdr itself. A handoff through the
-relay always starts the new agent under the launcher, and is refused in a
-workspace that has none. An agent started another
+relay always starts the new agent sandboxed, and is refused in a
+workspace that has neither a sandbox nor a launcher. An agent started another
 way needs them from its launcher. The host shell in an agent's tab sits in its
 checkout, so a shell prompt that runs git honours that checkout's git config,
 which a sandboxed agent can write: use a prompt that doesn't, in such tabs.

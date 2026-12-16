@@ -238,7 +238,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
 
     // Without a launcher, the new agent would run unsandboxed.
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
-    assert.throws(() => fromAgent('test-tab-1'), /no launcher.*unsandboxed/);
+    assert.throws(() => fromAgent('test-tab-1'), /no sandbox or launcher.*unsandboxed/);
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
 
     // The pane's directory as it is: no git runs there on the host.

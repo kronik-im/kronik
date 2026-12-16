@@ -10,6 +10,8 @@ import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
 import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
 import * as herdr from '../src/herdr.js';
+import { sandboxCommand } from '../src/sandbox.js';
+import { setupSandbox } from '../src/setup.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
 
@@ -35,6 +37,13 @@ Commands:
                                          worktree of it), not this one
                       --no-worktree      start in the checkout, not a worktree
                       --dry-run          print what would be started
+  sandbox <harness> [-- args]
+                    Start an agent in this tab inside Kronik's bwrap sandbox,
+                    with its XMPP account and Kronik's relay, set up by the
+                    workspace's sandbox block in Kronik's config
+  setup [<workspace>]
+                    Give the workspace (this one by default) a sandbox block
+                    in Kronik's config, so its agents start sandboxed
   check             Exit 0 if Kronik is set up for this Herdr workspace
   account           Print this tab's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
@@ -130,6 +139,27 @@ try {
             } else {
                 console.log((await handoff(opts)).output);
             }
+            break;
+        }
+        case 'sandbox': {
+            if (!args.length) fail('usage: kronik sandbox <harness> [-- args]', 2);
+            const { file, argv, env, warnings } = await sandboxCommand(args);
+            for (const w of warnings) console.error(`kronik sandbox: ${w}`);
+            process.execve(file, argv, env);
+            break;
+        }
+        case 'setup': {
+            if (args.length > 1) fail('usage: kronik setup [<workspace>]', 2);
+            const r = setupSandbox(args[0]);
+            console.log(
+                r.added
+                    ? `Gave "${r.workspace}" a sandbox block in ${r.file}: its handed off agents start with \`kronik sandbox\`. Add its directories and opt-ins there.`
+                    : `"${r.workspace}" has a sandbox block in ${r.file} already.`,
+            );
+            if (r.skillDirs.length) {
+                console.log(`Its skill_dirs are where your skill links lead. Check them, since agents can read all of each:\n${r.skillDirs.map((d) => `  ${d}`).join('\n')}`);
+            }
+            if (r.launcher) console.log(`Its launcher, ${r.launcher}, still goes first: remove it from the entry to use the sandbox.`);
             break;
         }
         case 'check': {

@@ -34,7 +34,7 @@ function skillRef(harness, name) {
 function skillInstalled(harness, name, cwd) {
     const h = homedir();
     const roots = {
-        claude: [join(h, '.claude/skills'), join(cwd, '.claude/skills')],
+        claude: [join(process.env.CLAUDE_CONFIG_DIR || join(h, '.claude'), 'skills'), join(cwd, '.claude/skills')],
         codex: [join(process.env.CODEX_HOME || join(h, '.codex'), 'skills'), join(h, '.agents/skills'), join(cwd, '.agents/skills')],
         opencode: [
             join(process.env.XDG_CONFIG_HOME || join(h, '.config'), 'opencode/skills'),
@@ -122,7 +122,7 @@ export function agentCommand({ harness = 'claude', model, prompt, worktreeName, 
     // Claude and Codex take the prompt after "--", so that a variadic option
     // can't swallow it. OpenCode's argument is the project dir.
     const promptArgs = harness === 'opencode' ? ['--prompt', prompt] : ['--', prompt];
-    return launcher ? [launcher, harness, '--', ...opts, ...promptArgs] : [harness, ...opts, ...promptArgs];
+    return launcher ? [...launcher, harness, '--', ...opts, ...promptArgs] : [harness, ...opts, ...promptArgs];
 }
 
 /** Does dir look like a repo's main checkout (a .git directory), without running git? */
@@ -301,7 +301,7 @@ export function fromAgent(account) {
     if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
     // The asker may be sandboxed: what it starts must be too.
     if (!asker.ws.launcher) {
-        throw new Error(`workspace "${asker.ws.label}" has no launcher in Kronik's config, so the relay won't start an agent, which would run unsandboxed`);
+        throw new Error(`workspace "${asker.ws.label}" has no sandbox or launcher in Kronik's config, so the relay won't start an agent, which would run unsandboxed`);
     }
     const cwd = asker.pane.cwd;
     if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);

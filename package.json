@@ -15,7 +15,7 @@
     "herdr-plugin.toml"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15"
   },
   "scripts": {
     "test": "node --test && bash test/agent-sandbox-test.sh"

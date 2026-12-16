@@ -8,7 +8,7 @@ const stateDir = mkdtempSync(join(tmpdir(), 'kronik-'));
 process.env.KRONIK_STATE_DIR = stateDir;
 after(() => rmSync(stateDir, { recursive: true, force: true }));
 
-const { resolveWorkspace, workspaceConfig, notSetUp } = await import('../src/config.js');
+const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, KRONIK_BIN } = await import('../src/config.js');
 
 const config = { workspaces: { 'Kronik test': { account_prefix: 'kronik-test' }, Cashier: {} } };
 const ws = (workspace_id, label) => ({ workspace_id, label });
@@ -108,4 +108,27 @@ test('a state dir that cannot be written still resolves, unsaved', () => {
     } finally {
         chmodSync(pinDir, 0o700);
     }
+});
+
+test("a workspace's launcher is its own command, else Kronik's sandbox when it has one", () => {
+    const cfg = {
+        sandbox: { rw_dirs: ['~/notes'] },
+        workspaces: { Own: { launcher: '~/bin/l.sh' }, Boxed: {}, Off: { sandbox: false } },
+    };
+    const list = [ws('w1', 'Own'), ws('w2', 'Boxed'), ws('w3', 'Off')];
+    rmSync(pinDir, { recursive: true, force: true });
+    assert.match(workspaceConfig(cfg, list[0], { live: list }).launcher[0], /\/bin\/l\.sh$/);
+    assert.deepEqual(workspaceConfig(cfg, list[1], { live: list }).launcher, [KRONIK_BIN, 'sandbox']);
+    assert.equal(workspaceConfig(cfg, list[2], { live: list }).launcher, null);
+    assert.equal(workspaceConfig({ workspaces: { Boxed: {} } }, list[1], { live: list }).launcher, null);
+    assert.equal(sandboxSettings(cfg, 'Off'), null);
+    assert.deepEqual(sandboxSettings(cfg, 'Boxed').allow, []);
+});
+
+test('a malformed sandbox block leaves every workspace working, and only kronik sandbox says so', () => {
+    const cfg = { sandbox: { rw_dir: ['~/x'] }, workspaces: { Boxed: {} } };
+    const list = [ws('w2', 'Boxed')];
+    rmSync(pinDir, { recursive: true, force: true });
+    assert.deepEqual(workspaceConfig(cfg, list[0], { live: list }).launcher, [KRONIK_BIN, 'sandbox']);
+    assert.throws(() => sandboxSettings(cfg, 'Boxed'), /doesn't take/);
 });
