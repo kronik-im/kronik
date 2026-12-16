@@ -1,0 +1,7 @@
+// Keep /usr/local/bin/agent-bwrap in step with /usr/bin/bwrap, so the agent
+// sandbox's copy gets bubblewrap security updates. Install as
+// /etc/apt/apt.conf.d/80agent-bwrap (see bwrap.apparmor). It only refreshes a
+// copy that already exists, so deleting agent-bwrap turns it off.
+DPkg::Post-Invoke {
+  "if [ -e /usr/local/bin/agent-bwrap ] && [ -x /usr/bin/bwrap ] && ! cmp -s /usr/bin/bwrap /usr/local/bin/agent-bwrap; then install -m 755 /usr/bin/bwrap /usr/local/bin/agent-bwrap; fi";
+};

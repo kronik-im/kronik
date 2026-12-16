@@ -11,12 +11,13 @@
     "src",
     "skills",
     "agent-hooks",
+    "sandbox",
     "herdr-plugin.toml"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test && bash test/agent-sandbox-test.sh"
   }
 }
