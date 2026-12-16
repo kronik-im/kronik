@@ -1,0 +1,42 @@
+# AppArmor profile that lets the agent sandbox create unprivileged user
+# namespaces on Ubuntu 23.10+, where kernel.apparmor_restrict_unprivileged_userns=1
+# blocks them by default.
+#
+# It attaches to /usr/local/bin/agent-bwrap, a root-owned copy of bwrap that
+# agent-sandbox.sh prefers when it is on PATH, and not to /usr/bin/bwrap.
+# /usr/bin/bwrap may already have a profile from another package: Ubuntu's
+# bwrap-userns-restrict (shipped by umu-launcher, among others) is also named
+# "bwrap" and also attaches there. Only one profile can own a path, and that one
+# strips capabilities from everything bwrap starts, which breaks Chromium's own
+# sandbox inside the agent sandbox. A separate binary keeps both: Steam, umu and
+# Flatpak keep the stricter profile, and the agent sandbox gets this one.
+#
+# The copy must be a real file. AppArmor matches the resolved path, so a symlink
+# would run under /usr/bin/bwrap's profile, and apt breaks hardlinks when it
+# replaces the file. It must be root-owned and not writable by you, or anything
+# running as you could swap in a binary that inherits this profile.
+#
+# Install:
+#   sudo install -m 755 /usr/bin/bwrap /usr/local/bin/agent-bwrap
+#   sudo cp bwrap.apparmor /etc/apparmor.d/agent-sandbox
+#   sudo apparmor_parser -r /etc/apparmor.d/agent-sandbox
+#   sudo cp agent-bwrap.apt-hook /etc/apt/apt.conf.d/80agent-bwrap
+#
+# The apt hook copies /usr/bin/bwrap again after each dpkg run, so the copy
+# picks up bubblewrap security updates.
+#
+# Verify (needs the lib symlinks too, or the dynamic loader is missing and
+# exec fails with a misleading "No such file or directory"):
+#   agent-bwrap --unshare-user --ro-bind /usr /usr \
+#     --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+#     --proc /proc /bin/true && echo OK
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile agent-sandbox /usr/local/bin/agent-bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/agent-sandbox>
+}
