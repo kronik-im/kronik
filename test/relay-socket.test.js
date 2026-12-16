@@ -18,7 +18,7 @@ const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_C
 );
 const { answerRequest, answerTabRequest, syncSockets } = await import('../src/relay.js');
 const { tabForAccount } = await import('../src/agents.js');
-const { handoff, fromAgent, UsageError, NoTabError } = await import('../src/handoff.js');
+const { handoff, agentStarted, fromAgent, UsageError, NoTabError } = await import('../src/handoff.js');
 const { socketPath } = await import('../src/config.js');
 
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
@@ -291,6 +291,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     herdr['pane list'].panes[0].cwd = repo;
     herdr['tab create'] = { tab: { tab_id: 'w1:t2', label: '2.' }, root_pane: { pane_id: 'w1:p2' } };
     herdr['pane run'] = {};
+    herdr['pane get'] = { pane: { pane_id: 'w1:p2', agent: 'claude' } };
     herdr['pane process-info'] = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 1 }, { pid: 2 }] } };
     const calls = join(root, 'herdr-calls');
     writeFileSync(
@@ -307,6 +308,42 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.ok(create.includes('CONVERSE_ACCOUNT=test-tab-2'));
     assert.ok(!create.some((a) => a.startsWith('KRONIK_SOCKET=')), 'the tab env has no KRONIK_SOCKET');
     assert.match(typed[3], /KRONIK_SOCKET=/);
+});
+
+test('an agent has started once Herdr sees it, not while its launcher is still busy', async () => {
+    const bin = join(root, 'herdr-starting');
+    const polls = join(root, 'polls');
+    // Busy for two polls, then what `end` says: an agent, or back at the prompt.
+    const herdrThat = (end) => {
+        writeFileSync(polls, '');
+        writeFileSync(
+            bin,
+            `#!/usr/bin/env node\nconst fs = require('fs');\nconst info = process.argv[3] === 'process-info';\n` +
+                `if (info) fs.appendFileSync(${JSON.stringify(polls)}, 'x');\n` +
+                `const done = fs.readFileSync(${JSON.stringify(polls)}, 'utf8').length > 2;\n` +
+                `const idle = done && '${end}' === 'idle', agent = '${end}' === 'other' ? 'codex' : done && '${end}' === 'agent' ? 'claude' : null;\n` +
+                `console.log(JSON.stringify({ result: info ? { process_info: { shell_pid: 1, foreground_processes: [{ pid: idle ? 1 : 2 }] } } : { pane: { agent } } }));\n`,
+        );
+        chmodSync(bin, 0o755);
+    };
+    const saved = process.env.HERDR_BIN_PATH;
+    process.env.HERDR_BIN_PATH = bin;
+    try {
+        const quick = { min: 1, every: 1 };
+        herdrThat('idle');
+        assert.equal(await agentStarted('p', quick), false);
+        herdrThat('agent');
+        assert.equal(await agentStarted('p', { ...quick, harness: 'claude' }), true);
+        assert.equal(readFileSync(polls, 'utf8').length, 3);
+        herdrThat('other');
+        assert.equal(await agentStarted('p', { ...quick, max: 1, harness: 'claude' }), null);
+        // One Herdr doesn't know counts in the end.
+        herdrThat('never');
+        assert.equal(await agentStarted('p', { ...quick, max: 1, harness: 'claude' }), null);
+        assert.equal(await agentStarted('p', { ...quick, max: 1 }), true);
+    } finally {
+        process.env.HERDR_BIN_PATH = saved;
+    }
 });
 
 test('every process puts the sockets in one place, whatever its environment', () => {

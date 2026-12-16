@@ -12,7 +12,7 @@ import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
+import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
 import { agentForTab, agentForAccount, vacatedTab, noteStarted } from './agents.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
@@ -313,6 +313,24 @@ export function fromAgent(account) {
 }
 
 /**
+ * True once Herdr sees the agent, false when the shell is back at its prompt.
+ * For the bundled sandbox, return null on timeout unless Herdr has identified
+ * the requested harness. A custom launcher may hide the agent from Herdr,
+ * so without an expected harness a pane still busy at the deadline counts.
+ */
+export async function agentStarted(paneId, { harness, min = 2500, max = 30_000, every = 500 } = {}) {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const end = performance.now() + max;
+    // The shell needs a moment to start the command at all.
+    for (await sleep(Math.min(min, max)); ; await sleep(Math.min(every, end - performance.now()))) {
+        if (herdr.shellIdle(paneId)) return false;
+        const agent = herdr.getPane(paneId).agent;
+        if (agent && (!harness || agent === harness)) return true;
+        if (performance.now() >= end) return harness ? null : true;
+    }
+}
+
+/**
  * Start an agent for a task. `from` says where the handoff is asked from
  * ({ config, workspace, ws, accounts, asker, cwd, untrusted }), or is a function that
  * returns it; by default it's this process's own tab. Returns what it did:
@@ -415,11 +433,11 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
         herdr.runInPane(pane.pane_id, commandLine);
     }
-    // A launcher or harness that fails at once, such as one that isn't
-    // installed, drops back to the prompt within a second or two.
-    await new Promise((r) => setTimeout(r, 2500));
-    if (herdr.shellIdle(pane.pane_id)) {
-        throw new Error(`${harness} exited straight away in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
+    const bundledSandbox = ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
+    const started = await agentStarted(pane.pane_id, { harness: bundledSandbox ? harness : undefined });
+    if (!started) {
+        const reason = started === null ? `Herdr did not detect ${harness} before the timeout` : `${harness} exited during startup`;
+        throw new Error(`${reason} in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
     // The agent has started: nothing after this may fail the handoff, or a
     // retry would start a second one.
