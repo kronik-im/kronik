@@ -1,8 +1,11 @@
 // The calls Kronik makes to the converse CLI. Each takes the account by name,
 // so one Kronik process can act for every agent.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { isAbsolute } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { run, jsonLines } from './exec.js';
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';
@@ -56,7 +59,7 @@ export function visibleAccounts() {
     }
 }
 
-/** An account's config file: owner, the send policy's rooms. */
+/** An account's config file: owner, the send policy's rooms, the restricted socket's dir if it names one. */
 export function accountConfig(account, accounts = visibleAccounts()) {
     const a = accounts.find((x) => x.name === account);
     // Configs that can be read and lack the account mean it's gone.
@@ -69,7 +72,13 @@ export function accountConfig(account, accounts = visibleAccounts()) {
         if (own) return own;
         throw e;
     }
-    return { name: a.name, jid: a.jid, owner: cfg.owner ?? null, room: cfg.policy?.rooms?.[0] ?? null };
+    return {
+        name: a.name,
+        jid: a.jid,
+        owner: cfg.owner ?? null,
+        room: cfg.policy?.rooms?.[0] ?? null,
+        restrictedDir: cfg.restricted_dir ?? null,
+    };
 }
 
 export const send = (account, to, text) => call(account, 'send', to, text);
@@ -79,6 +88,39 @@ export const setPresence = (account, show, text) =>
     call(account, 'presence', 'set', show, ...(text === undefined ? [] : [text]));
 
 export const stopDaemon = (account) => call(account, 'daemon', 'stop');
+
+/** Start the daemon as needed and verify its restricted endpoint with the installed Converse client. */
+export async function restrictedEndpoint(account, cli) {
+    const env = { ...envFor(account), CONVERSE_ACCOUNT: account };
+    const module = createRequire(realpathSync(cli)).resolve('@converse/daemon/client');
+    const { connect, loadConfig } = await import(pathToFileURL(module).href);
+    const config = loadConfig(env);
+    // Leave time for the bundled launcher to start the harness before handoff's deadline.
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out waiting for the restricted Converse connection')), 25_000);
+    });
+    const endpoint = async () => {
+        const client = await connect({ access: 'restricted', env });
+        try {
+            const socket = client.socket_path;
+            if (client.hello.access !== 'restricted' || typeof socket !== 'string' || !isAbsolute(socket)) {
+                throw new Error('Converse did not verify a restricted socket');
+            }
+            return { socket, local: !config.sockets && socket === config.paths.restricted_socket };
+        } finally {
+            client.close();
+        }
+    };
+    try {
+        return await Promise.race([endpoint(), timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** The converse command, as Kronik runs it. */
+export const converseBin = bin;
 
 /** Map of nick to { jid, affiliation, role, presence, status }. */
 export function occupants(account, room) {

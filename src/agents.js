@@ -21,7 +21,7 @@ export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
     const account = accountFor(ws.account_prefix, n);
     const cfg = converse.accountConfig(account, accounts ?? converse.visibleAccounts());
     if (!cfg) return null;
-    return { tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner, fromEnv: Boolean(cfg.fromEnv) };
+    return { tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv) };
 }
 
 export function agentForPane(paneId, opts) {

@@ -22,7 +22,7 @@ test('the agent command fits each harness and launcher', () => {
     assert.deepEqual(agentCommand({ harness: 'opencode', prompt: 'go', worktreeName: 'tab-3', worktreeDir: '/r/w' }), [
         'opencode', '/r/w', '--prompt', 'go',
     ]);
-    assert.deepEqual(agentCommand({ harness: 'codex', prompt: 'go', launcher: '/bin/l' }), ['/bin/l', 'codex', '--', '--', 'go']);
+    assert.deepEqual(agentCommand({ harness: 'codex', prompt: 'go', launcher: ['/bin/l'] }), ['/bin/l', 'codex', '--', '--', 'go']);
     assert.equal(shq("it's"), `'it'\\''s'`);
 });
 

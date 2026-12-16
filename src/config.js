@@ -4,8 +4,9 @@
 // $XDG_CONFIG_HOME/kronik/config.json:
 //
 //   {
+//     "sandbox": { "allow": ["ssh"], "ref_dirs": ["~/bin"] },
 //     "workspaces": {
-//       "Converse": { "account_prefix": "converse" },
+//       "Converse": { "account_prefix": "converse", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
 //       "Cashier": { "account_prefix": "cashier", "launcher": "~/bin/cashier.sh" }
 //     },
 //     "max_tabs": 10
@@ -15,12 +16,20 @@
 // that aren't listed. Kronik pins each workspace's Herdr id to its entry the
 // first time it sees it (in $XDG_STATE_HOME/kronik/workspaces/), so
 // renaming the workspace in Herdr afterwards keeps the entry. account_prefix defaults to the label in lowercase, so
-// tab 3 of "Converse" is the XMPP account converse-tab-3. launcher, when set,
-// starts each agent (`<launcher> <harness> -- <args>`), such as a sandbox.
+// tab 3 of "Converse" is the XMPP account converse-tab-3.
+//
+// sandbox, at the top for every workspace and in a workspace for its own,
+// says how `kronik sandbox` sets up that workspace's agents (see
+// sandboxSettings). A workspace's lists add to the top one's; its
+// project_root and env replace or add to the top one's. "sandbox": false
+// turns it off for a workspace. A workspace with a sandbox starts its handed
+// off agents with `kronik sandbox`, unless it has a launcher: a command of
+// the user's that starts each agent (`<launcher> <harness> -- <args>`).
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 
 const xdg = (name, fallback) => process.env[name] || join(homedir(), fallback);
@@ -45,14 +54,94 @@ export function runtimeDir() {
 /** The relay's socket for an agent account, which a launcher reaches by mounting its directory. */
 export const socketPath = (account) => join(runtimeDir(), account, 'sock');
 
+const configFile = () => join(configDir(), 'config.json');
+
+/** A path from the config, with a leading ~ for the home directory. */
+export const expandHome = (path) => path.replace(/^~(?=\/)/, homedir());
+
 export function loadConfig() {
     let raw = {};
     try {
-        raw = JSON.parse(readFileSync(join(configDir(), 'config.json'), 'utf8'));
+        raw = JSON.parse(readFileSync(configFile(), 'utf8'));
     } catch (e) {
-        if (e.code !== 'ENOENT') throw new Error(`can't read ${join(configDir(), 'config.json')}: ${e.message}`);
+        if (e.code !== 'ENOENT') throw new Error(`can't read ${configFile()}: ${e.message}`);
     }
-    return { workspaces: raw.workspaces ?? {}, max_tabs: raw.max_tabs ?? 10 };
+    return { workspaces: raw.workspaces ?? {}, max_tabs: raw.max_tabs ?? 10, sandbox: raw.sandbox ?? null };
+}
+
+// The opt-ins `allow` takes, and agent-sandbox.sh's setting for each.
+export const SANDBOX_ALLOW = { gui: 'ALLOW_GUI', ssh: 'ALLOW_SSH', ssh_dir: 'ALLOW_SSH_DIR', docker: 'ALLOW_DOCKER' };
+const SANDBOX_KEYS = ['allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'env'];
+
+function checkSandbox(where, sb) {
+    if (sb === undefined || sb === null) return {};
+    if (typeof sb !== 'object' || Array.isArray(sb)) throw new Error(`"sandbox" ${where} must be an object`);
+    const unknown = Object.keys(sb).filter((k) => !SANDBOX_KEYS.includes(k));
+    if (unknown.length) throw new Error(`"sandbox" ${where} has ${unknown.map((k) => `"${k}"`).join(', ')}, which it doesn't take (${SANDBOX_KEYS.join(', ')})`);
+    for (const k of ['allow', 'ref_dirs', 'rw_dirs', 'skill_dirs']) {
+        if (sb[k] !== undefined && !(Array.isArray(sb[k]) && sb[k].every((x) => typeof x === 'string'))) {
+            throw new Error(`"sandbox.${k}" ${where} must be a list of strings`);
+        }
+    }
+    const bad = (sb.allow ?? []).filter((a) => !Object.hasOwn(SANDBOX_ALLOW, a));
+    if (bad.length) throw new Error(`"sandbox.allow" ${where} has ${bad.join(', ')}; it takes ${Object.keys(SANDBOX_ALLOW).join(', ')}`);
+    if (sb.project_root !== undefined && typeof sb.project_root !== 'string') throw new Error(`"sandbox.project_root" ${where} must be a string`);
+    if (sb.env !== undefined && (typeof sb.env !== 'object' || Array.isArray(sb.env) || !Object.values(sb.env).every((v) => typeof v === 'string'))) {
+        throw new Error(`"sandbox.env" ${where} must map names to strings`);
+    }
+    return sb;
+}
+
+/**
+ * The sandbox settings of a config entry, the top block's with the entry's
+ * added, paths expanded: { allow, project_root, ref_dirs, rw_dirs, skill_dirs,
+ * env }, or null when the workspace has none or turns it off. Throws on a
+ * malformed block.
+ */
+export function sandboxSettings(config, key) {
+    const own = config.workspaces[key]?.sandbox;
+    if (own === false) return null;
+    if (!config.sandbox && own === undefined) return null;
+    const top = checkSandbox('at the top of the config', config.sandbox);
+    const mine = checkSandbox(`of workspace "${key}"`, own);
+    const both = (k) => [...(top[k] ?? []), ...(mine[k] ?? [])];
+    const root = mine.project_root ?? top.project_root;
+    return {
+        allow: [...new Set(both('allow'))],
+        project_root: root ? expandHome(root) : null,
+        ref_dirs: both('ref_dirs').map(expandHome),
+        rw_dirs: both('rw_dirs').map(expandHome),
+        skill_dirs: both('skill_dirs').map(expandHome),
+        env: { ...top.env, ...mine.env },
+    };
+}
+
+/** Kronik's own command, which a workspace's sandbox launches agents with. */
+export const KRONIK_BIN = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
+
+/**
+ * Give the config entry `key`, which must exist, a sandbox block if it has
+ * none, and the block `skillDirs` if neither it nor the top one lists any.
+ * Returns { added, skillDirs, launcher }: whether the block was added, the
+ * skill dirs that were, and the entry's own launcher, which goes first.
+ */
+export function addWorkspaceSandbox(key, skillDirs = []) {
+    // A linked config.json (a dotfiles repo's, say) is written where it is.
+    const file = realpathSync(configFile());
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    const entries = raw.workspaces ?? {};
+    if (!Object.hasOwn(entries, key)) throw new Error(`there is no workspace "${key}" in ${file}; add it there first`);
+    const entry = entries[key] ?? {};
+    const launcher = entry.launcher ?? null;
+    const added = entry.sandbox === undefined || entry.sandbox === false;
+    const block = added ? {} : checkSandbox(`of workspace "${key}"`, entry.sandbox);
+    if (block.skill_dirs || raw.sandbox?.skill_dirs) skillDirs = [];
+    if (!added && !skillDirs.length) return { added, skillDirs, launcher };
+    entries[key] = { ...entry, sandbox: { ...block, ...(skillDirs.length && { skill_dirs: skillDirs }) } };
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: statSync(file).mode & 0o777 });
+    renameSync(tmp, file);
+    return { added, skillDirs, launcher };
 }
 
 /**
@@ -96,7 +185,12 @@ export function workspaceConfig(config, workspace, { live } = {}) {
     const { key } = pinWorkspace(config, workspace, live);
     if (key === null) return null;
     const ws = config.workspaces[key] ?? {};
-    const launcher = ws.launcher ? ws.launcher.replace(/^~(?=\/)/, homedir()) : null;
+    // The command each handed off agent starts under, as argv: the user's
+    // own launcher, else Kronik's sandbox when the workspace has one. The
+    // block is checked only by `kronik sandbox`, so a mistake in it doesn't
+    // stop Kronik in every workspace.
+    const sandbox = ws.sandbox !== false && (ws.sandbox !== undefined || Boolean(config.sandbox));
+    const launcher = ws.launcher ? [expandHome(ws.launcher)] : sandbox ? [KRONIK_BIN, 'sandbox'] : null;
     return { label: key, account_prefix: ws.account_prefix ?? key.toLowerCase(), launcher };
 }
 
