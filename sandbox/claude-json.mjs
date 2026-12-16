@@ -1,4 +1,4 @@
-// node claude-json.mjs <host's .claude.json> <sandbox's copy>
+// node claude-json.mjs <host's .claude.json> <sandbox's copy> [<trusted dir>...]
 //
 // Bring the sandbox's own .claude.json up to date with the host's. Claude
 // writes its state there as it runs, and reads from it which MCP servers to
@@ -7,7 +7,9 @@
 //
 // The host's values win, except in a project's entry, where the sandbox keeps
 // its own (a folder trusted there, say). MCP servers and the login are the
-// host's alone: one that is gone there goes here too.
+// host's alone: one that is gone there goes here too. The dirs named, which
+// the launcher gives Claude with --add-dir, are trusted in the copy: Claude
+// would ask about each at every launch, and a handed off agent would sit there.
 
 import { closeSync, constants, ftruncateSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 
@@ -26,7 +28,7 @@ function combine(under, over, host, keys) {
     return out;
 }
 
-export function refresh(host, copy) {
+export function refresh(host, copy, trusted = []) {
     const out = combine(copy, host, host, HOST_ONLY);
     const [theirs, ours] = [object(object(host).projects), object(object(copy).projects)];
     const paths = new Set([...Object.keys(theirs), ...Object.keys(ours)]);
@@ -34,10 +36,11 @@ export function refresh(host, copy) {
     out.projects = Object.fromEntries(
         [...paths].map((p) => [p, combine(project(p, theirs), project(p, ours), project(p, theirs), PROJECT_HOST_ONLY)]),
     );
+    for (const dir of trusted) out.projects[dir] = { ...out.projects[dir], hasTrustDialogAccepted: true };
     return out;
 }
 
-function main([hostFile, copyFile]) {
+function main([hostFile, copyFile, ...trusted]) {
     let host = {};
     try {
         host = JSON.parse(readFileSync(hostFile, 'utf8'));
@@ -62,7 +65,7 @@ function main([hostFile, copyFile]) {
     } catch {
         // New, or an agent's doing.
     }
-    const text = `${JSON.stringify(refresh(host, copy), null, 2)}\n`;
+    const text = `${JSON.stringify(refresh(host, copy, trusted), null, 2)}\n`;
     if (text !== old) {
         ftruncateSync(fd);
         writeSync(fd, text, 0);
