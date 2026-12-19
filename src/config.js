@@ -31,6 +31,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 
@@ -214,26 +215,15 @@ export function notSetUp(config, workspace, { live } = {}) {
 const PIN_DIR = 'workspaces';
 
 function readPins() {
-    const pins = {};
-    let names = [];
-    try {
-        names = readdirSync(join(stateDir(), PIN_DIR));
-    } catch {
-        return pins; // None yet.
-    }
-    for (const name of names.filter((n) => n.endsWith('.json'))) {
-        const key = readState(join(PIN_DIR, name), null);
-        if (typeof key === 'string') pins[name.slice(0, -'.json'.length)] = key;
-    }
-    return pins;
+    return Object.fromEntries(readRecords(PIN_DIR).filter(([, key]) => typeof key === 'string'));
 }
 
 function pinWorkspace(config, workspace, live) {
     const pins = readPins();
     const result = resolveWorkspace(config, workspace, pins, liveIds(live));
     try {
-        for (const [id, key] of Object.entries(result.pins)) if (pins[id] !== key) writeState(join(PIN_DIR, `${id}.json`), key);
-        for (const id of Object.keys(pins)) if (!(id in result.pins)) rmSync(join(stateDir(), PIN_DIR, `${id}.json`), { force: true });
+        for (const [id, key] of Object.entries(result.pins)) if (pins[id] !== key) writeState(recordFile(PIN_DIR, id), key);
+        for (const id of Object.keys(pins)) if (!(id in result.pins)) removeRecord(PIN_DIR, id);
     } catch {
         // A state dir we can't write, as in some sandboxes: the lookup stands, unsaved.
     }
@@ -263,4 +253,38 @@ export function writeState(name, value) {
     const tmp = `${path}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(value, null, 2));
     renameSync(tmp, path);
+}
+
+// Records that the relay, hooks and commands all write: one file each,
+// <dir>/<key>.json, so that a change to one is a single atomic rename or
+// unlink. In one shared file, a process that read it before another's write
+// would undo that write with its own.
+
+/** The state file of the record `key` in `dir`, for readState and writeState. */
+export const recordFile = (dir, key) => join(dir, `${encodeURIComponent(key)}.json`);
+
+/** Every record in `dir`: [[key, value]]. */
+export function readRecords(dir) {
+    let names = [];
+    try {
+        names = readdirSync(join(stateDir(), dir));
+    } catch {
+        return []; // None yet.
+    }
+    // Not writeState's temp files, which are about to be renamed.
+    return names
+        .filter((n) => n.endsWith('.json'))
+        .map((n) => [decodeURIComponent(n.slice(0, -'.json'.length)), readState(join(dir, n), null)]);
+}
+
+export const removeRecord = (dir, key) => rmSync(join(stateDir(), recordFile(dir, key)), { force: true });
+
+/**
+ * Remove a record as it was read, unless another process has replaced it
+ * since. Whether it's gone.
+ */
+export function removeRecordIfSame(dir, key, value) {
+    if (!isDeepStrictEqual(readState(recordFile(dir, key), null), value)) return false;
+    removeRecord(dir, key);
+    return true;
 }

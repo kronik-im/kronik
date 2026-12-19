@@ -5,13 +5,13 @@
 // The asking agent's account owns the room, and the other agent and the user
 // are its members. Each agent's converse config must let it into the room:
 // "policy.rooms" lists "<room>-*@<service>" beside the workspace room. Kronik
-// keeps the rooms it opened in breakouts.json, and closes one once either of
-// its agents has gone.
+// keeps a file for each room it opened, breakouts/<jid>.json, and closes one
+// once either of its agents has gone.
 
 import * as converse from './converse.js';
-import { readState, writeState } from './config.js';
+import { readState, writeState, recordFile, readRecords, removeRecordIfSame } from './config.js';
 
-const FILE = 'breakouts.json';
+const DIR = 'breakouts';
 // An agent that was just handed work isn't running yet: leave its room alone
 // for a while, rather than close it before the agent starts.
 export const GRACE_MS = 5 * 60_000;
@@ -33,9 +33,7 @@ export function openBreakout({ room, asker, agent, owner, about, now = Date.now(
     const jid = breakoutRoom(room, asker.nick, agent.nick);
     converse.createRoom(asker.account, jid, { nick: asker.nick, members: [agent.jid, owner].filter(Boolean) });
     converse.joinRoom(agent.account, jid, agent.nick);
-    const all = readState(FILE, {});
-    all[jid] = { owner: asker.account, members: [agent.account], at: now };
-    writeState(FILE, all);
+    writeState(recordFile(DIR, jid), { owner: asker.account, members: [agent.account], at: now });
     let inviteError = null;
     if (owner) {
         try {
@@ -47,10 +45,12 @@ export function openBreakout({ room, asker, agent, owner, about, now = Date.now(
     return { jid, inviteError };
 }
 
+const openRooms = () => readRecords(DIR).filter(([, b]) => b);
+
 /** The breakout rooms an account is in. */
-export function breakoutsOf(account, all = readState(FILE, {})) {
+export function breakoutsOf(account) {
     return new Set(
-        Object.entries(all)
+        openRooms()
             .filter(([, b]) => b.owner === account || b.members.includes(account))
             .map(([jid]) => jid),
     );
@@ -62,10 +62,11 @@ export function breakoutsOf(account, all = readState(FILE, {})) {
  * the room. A room that couldn't be destroyed is tried again next time.
  */
 export function closeBreakouts(live, { now = Date.now(), log = () => {} } = {}) {
-    const all = readState(FILE, {});
-    let changed = false;
-    for (const [jid, b] of Object.entries(all)) {
+    for (const [jid, b] of openRooms()) {
         if (now - b.at < GRACE_MS || [b.owner, ...b.members].every((a) => live.has(a))) continue;
+        // Closing the rooms before this one takes a while, and a handoff may
+        // have opened this one again for the next agent in that tab.
+        if (readState(recordFile(DIR, jid), null)?.at !== b.at) continue;
         for (const member of b.members) {
             try {
                 converse.leaveRoom(member, jid);
@@ -83,8 +84,6 @@ export function closeBreakouts(live, { now = Date.now(), log = () => {} } = {}) 
             }
         }
         log(`${b.owner}: closed the breakout room ${jid}`);
-        delete all[jid];
-        changed = true;
+        removeRecordIfSame(DIR, jid, b);
     }
-    if (changed) writeState(FILE, all);
 }

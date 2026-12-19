@@ -71,7 +71,9 @@ function fakeWorld(name, { unseen, delegates }) {
     mkdirSync(state, { recursive: true });
     writeFileSync(join(dir, 'config', 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
     writeFileSync(join(dir, 'account.json'), JSON.stringify({ owner: 'me@example.org', policy: { rooms: [ROOM] } }));
-    writeFileSync(join(state, 'handoffs.json'), JSON.stringify({ 'test-tab-1': delegates }));
+    const handoffs = join(state, 'handoffs', 'test-tab-1');
+    mkdirSync(handoffs, { recursive: true });
+    for (const nick of delegates) writeFileSync(join(handoffs, `${nick}.json`), '{}');
     const script = (cmd, body) => {
         writeFileSync(join(dir, cmd), `#!/usr/bin/env node\n${body}`);
         chmodSync(join(dir, cmd), 0o755);
@@ -190,7 +192,7 @@ test("Herdr's events start and end a run", () => {
     world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
     const first = since();
     assert.ok(first > Date.now() - 10_000);
-    assert.equal(JSON.parse(readFileSync(join(world.env.KRONIK_STATE_DIR, 'handoffs.json'), 'utf8'))['test-tab-1'], undefined);
+    assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'handoffs', 'test-tab-1')));
     world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
     assert.equal(since(), first, 'detecting it again changes nothing');
     world.hook('pane.agent_detected', { pane_id: 'p1', released: true });
