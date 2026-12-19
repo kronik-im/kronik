@@ -18,7 +18,8 @@ chmodSync(bin, 0o755);
 process.env.KRONIK_CONVERSE_BIN = bin;
 
 const { breakoutRoom, openBreakout, breakoutsOf, closeBreakouts, GRACE_MS } = await import('../src/breakout.js');
-const { readState, writeState } = await import('../src/config.js');
+const { readState, writeState, recordFile, readRecords, removeRecord } = await import('../src/config.js');
+const record = (jid) => readState(recordFile('breakouts', jid), null);
 const takeCalls = () => {
     const out = readFileSync(calls, 'utf8').trim().split('\n');
     writeFileSync(calls, '');
@@ -71,7 +72,7 @@ test('an invite that fails leaves the room open, and says why', () => {
             bin,
             `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in *"destroy stuck"*) echo down >&2; exit 7;; *"destroy gone"*) exit 3;; esac\n`,
         );
-        writeState('breakouts.json', { 'ws-tab-1-tab-3@conference.example.org': readState('breakouts.json', {})['ws-tab-1-tab-3@conference.example.org'] });
+        removeRecord('breakouts', 'ws-tab-2-tab-4@conference.example.org');
         writeFileSync(calls, '');
     }
 });
@@ -79,25 +80,49 @@ test('an invite that fails leaves the room open, and says why', () => {
 test('a room is closed once an agent has gone, but not while the new one may be starting', () => {
     const room = 'ws-tab-1-tab-3@conference.example.org';
     closeBreakouts(new Set(['ws-tab-1']), { now: 1000 + GRACE_MS - 1 });
-    assert.ok(readState('breakouts.json', {})[room]);
+    assert.ok(record(room));
     closeBreakouts(new Set(['ws-tab-1', 'ws-tab-3']), { now: 1000 + GRACE_MS });
-    assert.ok(readState('breakouts.json', {})[room]);
+    assert.ok(record(room));
     writeFileSync(calls, '');
     closeBreakouts(new Set(['ws-tab-1']), { now: 1000 + GRACE_MS });
     assert.deepEqual(takeCalls(), [
         `rooms leave ${room} --account ws-tab-3`,
         `rooms destroy ${room} --reason Its agents are done --account ws-tab-1`,
     ]);
-    assert.equal(readState('breakouts.json', {})[room], undefined);
+    assert.equal(record(room), null);
 });
 
 test('a room that could not be destroyed is tried again, and one already gone is forgotten', () => {
-    writeState('breakouts.json', {
-        'stuck-a-b@c.org': { owner: 'a', members: ['b'], at: 0 },
-        'gone-a-b@c.org': { owner: 'a', members: ['b'], at: 0 },
-    });
+    for (const jid of ['stuck-a-b@c.org', 'gone-a-b@c.org']) {
+        writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: 0 });
+    }
     const logged = [];
     closeBreakouts(new Set(), { now: GRACE_MS, log: (m) => logged.push(m) });
-    assert.deepEqual(Object.keys(readState('breakouts.json', {})), ['stuck-a-b@c.org']);
+    assert.deepEqual(readRecords('breakouts').map(([jid]) => jid), ['stuck-a-b@c.org']);
     assert.match(logged.join('\n'), /couldn't close the breakout room stuck-a-b@c\.org/);
+});
+
+test('a room opened or opened again while others are closing is kept', () => {
+    const other = join(dir, 'opened-meanwhile.mjs');
+    // What a `kronik handoff --breakout` in another process does, while the
+    // relay waits for the server to close the first room.
+    writeFileSync(
+        other,
+        `import { writeState, recordFile } from ${JSON.stringify(new URL('../src/config.js', import.meta.url).href)};
+        for (const jid of ['2-again@c.org', '3-new@c.org']) writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: ${GRACE_MS} });`,
+    );
+    const stub = readFileSync(bin, 'utf8');
+    writeFileSync(bin, `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in *"destroy 1-old"*) "${process.execPath}" ${other};; esac\n`);
+    for (const { 0: jid } of readRecords('breakouts')) removeRecord('breakouts', jid);
+    for (const jid of ['1-old@c.org', '2-again@c.org']) {
+        writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: 0 });
+    }
+    writeFileSync(calls, '');
+    try {
+        closeBreakouts(new Set(), { now: GRACE_MS });
+    } finally {
+        writeFileSync(bin, stub);
+    }
+    assert.deepEqual(readRecords('breakouts').map(([jid]) => jid).sort(), ['2-again@c.org', '3-new@c.org']);
+    assert.doesNotMatch(takeCalls().join('\n'), /2-again/);
 });

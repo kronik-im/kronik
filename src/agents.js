@@ -3,9 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { loadConfig, workspaceConfig, readState, writeState, stateDir } from './config.js';
+import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, removeRecordIfSame } from './config.js';
 import { tabNumber, nickFor, accountFor } from './naming.js';
 
 /**
@@ -84,11 +82,12 @@ export function tabForAccount(account, { config = loadConfig() } = {}) {
 // Which account and tab an agent's pane belonged to, for when Herdr reports
 // the pane or its tab closed and can no longer say. Closing a tab sends only
 // tab.closed, not pane.closed for its panes.
+const PANES = 'panes';
+
 function rememberPane(paneId, account, tabId) {
-    const panes = readState('panes.json', {});
-    if (panes[paneId]?.account === account && panes[paneId]?.tab === tabId) return;
-    panes[paneId] = { account, tab: tabId };
-    writeState('panes.json', panes);
+    const file = recordFile(PANES, paneId);
+    const known = readState(file, null);
+    if (known?.account !== account || known.tab !== tabId) writeState(file, { account, tab: tabId });
 }
 
 // The tab `kronik handoff` last started each account's agent in: { tab }, and
@@ -98,7 +97,7 @@ function rememberPane(paneId, account, tabId) {
 // tabs Kronik started an agent in are marked, never one where the user ran
 // an agent themselves. One file per account, so that no write races another.
 const VACATED = 'vacated';
-const vacatedFile = (account) => `${VACATED}/${account}.json`;
+const vacatedFile = (account) => recordFile(VACATED, account);
 const markFor = (account) => readState(vacatedFile(account), null);
 
 /** `kronik handoff` started this account's agent in this tab. */
@@ -122,28 +121,16 @@ export const vacatedTab = (account) => {
 
 /** Drop the marks of tabs that don't pass `keep`, such as a tab that closed. */
 export function dropVacated(keep) {
-    let names = [];
-    try {
-        names = readdirSync(join(stateDir(), VACATED));
-    } catch {
-        return; // None yet.
-    }
-    // Not writeState's temp files, which a handoff is about to rename.
-    for (const name of names.filter((n) => n.endsWith('.json'))) {
-        const mark = readState(join(VACATED, name), null);
-        if (keep(mark?.tab)) continue;
-        // A handoff may have written the file since: read it again first.
-        if (readState(join(VACATED, name), null)?.tab === mark?.tab) rmSync(join(stateDir(), VACATED, name), { force: true });
+    for (const [account, mark] of readRecords(VACATED)) {
+        // A handoff may have marked the account's next tab since.
+        if (!keep(mark?.tab)) removeRecordIfSame(VACATED, account, mark);
     }
 }
 
 /** Forget the panes that match, and return what they were: [{ account, tab }]. */
 function forget(match) {
-    const panes = readState('panes.json', {});
-    const gone = Object.entries(panes).filter(([id, p]) => match(id, p));
-    if (!gone.length) return [];
-    for (const [id] of gone) delete panes[id];
-    writeState('panes.json', panes);
+    const gone = readRecords(PANES).filter(([id, p]) => p && match(id, p));
+    for (const [id] of gone) removeRecord(PANES, id);
     return gone.map(([, p]) => p);
 }
 

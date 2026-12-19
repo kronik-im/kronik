@@ -5,15 +5,18 @@
 // One file per account, runs/<account>.json: { since, pane, tab }, with since
 // in ms. In files, so that a restarted relay still knows a running agent's
 // start.
+//
+// The agents it handed work to are a file each, handoffs/<account>/<nick>.json,
+// since an agent may run several handoffs at once.
 
-import { readdirSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { readState, writeState, stateDir } from './config.js';
+import { readState, writeState, stateDir, recordFile, readRecords, removeRecordIfSame } from './config.js';
 import { dropRoomPostsBefore } from './queue.js';
 
-const DIR = 'runs';
-const DELEGATES = 'handoffs.json';
-const runFile = (account) => join(DIR, `${account}.json`);
+const RUNS = 'runs';
+const runFile = (account) => recordFile(RUNS, account);
+const delegatesDir = (account) => join('handoffs', account);
 
 /**
  * A new agent starts in this account's tab: forget what was an earlier
@@ -21,11 +24,7 @@ const runFile = (account) => join(DIR, `${account}.json`);
  * the handoff began, so that what is sent to the agent while it starts counts.
  */
 export function beginRun(account, { pane, tab, since = Date.now() }) {
-    const all = readState(DELEGATES, {});
-    if (all[account]) {
-        delete all[account];
-        writeState(DELEGATES, all);
-    }
+    rmSync(join(stateDir(), delegatesDir(account)), { recursive: true, force: true });
     dropRoomPostsBefore(account, since);
     // Last, so that a failure above is tried again.
     writeState(runFile(account), { since, pane, tab });
@@ -51,28 +50,16 @@ export const runSince = (account) => readState(runFile(account), null)?.since ??
 
 /** End the runs that don't pass `keep`, such as that of an agent that exited. */
 export function endRuns(keep) {
-    let names = [];
-    try {
-        names = readdirSync(join(stateDir(), DIR));
-    } catch {
-        return; // None yet.
-    }
-    for (const name of names.filter((n) => n.endsWith('.json'))) {
-        const run = readState(join(DIR, name), null);
-        if (run && keep(run)) continue;
-        // A handoff may have begun the next run since: read it again first.
-        const now = readState(join(DIR, name), null);
-        if (now?.since === run?.since && now?.pane === run?.pane) rmSync(join(stateDir(), DIR, name), { force: true });
+    for (const [account, run] of readRecords(RUNS)) {
+        // A handoff may have begun the next run since.
+        if (!run || !keep(run)) removeRecordIfSame(RUNS, account, run);
     }
 }
 
 /** The agent running as `account` handed work to the agent `nick`. */
 export function recordDelegate(account, nick) {
-    if (!account) return;
-    const all = readState(DELEGATES, {});
-    all[account] = [...new Set([...(all[account] ?? []), nick])];
-    writeState(DELEGATES, all);
+    if (account) writeState(recordFile(delegatesDir(account), nick), true);
 }
 
 /** The nicks of the agents that the account's agent handed work to. */
-export const delegatesOf = (account) => new Set(readState(DELEGATES, {})[account] ?? []);
+export const delegatesOf = (account) => new Set(readRecords(delegatesDir(account)).map(([nick]) => nick));
