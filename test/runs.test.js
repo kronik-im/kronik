@@ -108,7 +108,7 @@ function fakeWorld(name, { unseen, delegates }) {
         `const print = (l) => l.forEach((x) => console.log(JSON.stringify(x)));\nconst a = process.argv.slice(2);\n` +
             `if (a[0] === 'accounts') print([{ name: 'test-tab-1', config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'test-tab-1@example.org' }]);\n` +
             `if (a[0] === 'rooms') print(${JSON.stringify(occupants)});\n` +
-            `if (a[0] === 'watch') { print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
+            `if (a[0] === 'watch') { require('fs').appendFileSync(${JSON.stringify(join(dir, 'watches'))}, process.pid + '\\n'); print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
     );
     const env = {
         ...process.env,
@@ -122,6 +122,8 @@ function fakeWorld(name, { unseen, delegates }) {
     return {
         env,
         runFile,
+        // The pids of the watches the relay has started.
+        watches: () => (existsSync(join(dir, 'watches')) ? readFileSync(join(dir, 'watches'), 'utf8').trim().split('\n').map(Number) : []),
         setRun: (since) => {
             mkdirSync(join(state, 'runs'), { recursive: true });
             writeFileSync(runFile, JSON.stringify({ since, pane: 'p1', tab: 't1' }));
@@ -214,4 +216,29 @@ test("an idle event before the agent is detected types none of an earlier agent'
     world.hook('pane.agent_status_changed', { pane_id: 'p1', agent_status: 'idle' });
     assert.deepEqual(world.typed(), ['2-dm']);
     assert.ok(existsSync(world.runFile));
+});
+
+test('a watch that ends is started again, unless the agent has gone', async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const watchesAfterExit = async (name, gone) => {
+        const world = fakeWorld(name, { delegates: [], unseen: [] });
+        const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: 'ignore' });
+        try {
+            for (const end = Date.now() + 10_000; !world.watches().length; await sleep(50)) {
+                assert.ok(Date.now() < end, 'the relay never watched');
+            }
+            // As the hook does when an agent exits: end its run, then stop its
+            // daemon, which ends the watch.
+            if (gone) rmSync(world.runFile);
+            process.kill(world.watches()[0]);
+            // Past the 5 s before a restart, and before the next reconcile.
+            await sleep(7_000);
+            return world.watches().length;
+        } finally {
+            const exited = new Promise((r) => child.once('exit', r));
+            child.kill();
+            await exited;
+        }
+    };
+    assert.deepEqual(await Promise.all([watchesAfterExit('gone', true), watchesAfterExit('running-on', false)]), [1, 2]);
 });
