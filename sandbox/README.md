@@ -1,21 +1,43 @@
-# agent-sandbox
+# Kronik's sandbox
 
-`agent-sandbox.sh` runs Claude Code, Codex, OpenCode or Crush in a
-[bubblewrap](https://github.com/containers/bubblewrap) sandbox: only the
-workspace, the agent's own state and a private `/tmp` are writable, the rest
+`kronik sandbox` runs Claude Code, Codex, OpenCode or Crush so that only the
+workspace, the agent's own state and a private `$TMPDIR` are writable, the rest
 of your home is hidden, and the agent's permission prompts are off because the
-sandbox is the boundary. `kronik sandbox` runs it, with what coordination needs
-added. It works on its own too:
+sandbox is the boundary. There are two backends, which take the same settings
+(listed at the top of `agent-sandbox.sh`):
 
-```sh
-sandbox/agent-sandbox.sh claude ~/src/myproj
-```
+- **`srt`**, the default: [`src/srt`](../src/srt) sets up Anthropic's
+  [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime), which runs
+  bubblewrap. It's a beta, so Kronik pins the exact version.
+- **`bwrap`**: `agent-sandbox.sh` runs bubblewrap itself. It works without
+  Kronik too: `sandbox/agent-sandbox.sh claude ~/src/myproj`. It needs a
+  usr-merged distro (`/bin`, `/lib` linked into `/usr`).
 
-The top of the script lists its settings (`PROJECT_ROOT`, `REF_DIRS`,
-`RW_DIRS`, `ALLOW_SSH`, `ALLOW_GUI` and the rest).
+NixOS and Guix aren't supported.
 
-It needs bash, bwrap and a usr-merged distro (`/bin`, `/lib` linked into
-`/usr`). NixOS and Guix aren't supported.
+Choose with `"backend"` in the config's `sandbox` block, or for one launch with
+`SANDBOX_BACKEND=bwrap kronik sandbox claude`.
+
+## Where the backends differ
+
+| | `srt` | `bwrap` |
+|---|---|---|
+| X11, GPU, a browser profile of yours, the session D-Bus (`GUI_X11`, `GUI_GPU`, `GUI_PROFILE`, `GUI_DBUS`) | refused | yes |
+| `CLAUDE_CONFIG_DIR` | refused | yes |
+| Git hooks of the workspace's repo, and of the repos `RW_DIRS` names | read-only | writable |
+| User namespaces inside | only with `gui` or `NESTED_USERNS=1` | always |
+| `/tmp` | in memory, gone at the end; `$TMPDIR` is kept on the host | kept on the host |
+| Values named in `PASS_ENV`, and `GH_TOKEN` | not in the process list | in the process list |
+| System V shared memory and message queues | the host's | its own |
+
+Without user namespaces, Chromium runs only with `--no-sandbox` (Playwright's
+default), and rootless containers and a nested `kronik sandbox` don't run.
+
+Under `srt`, suspending Claude takes Ctrl+Z twice; `fg` resumes it.
+
+SRT's network filter isn't used: the agent has the host's network, as below.
+Nor are its built-in read-only names (`.bashrc`, `.mcp.json`, `.vscode`): it
+holds the missing ones with placeholders, which `git add -A` fails on.
 
 ## What it does NOT protect against
 
@@ -36,7 +58,8 @@ It needs bash, bwrap and a usr-merged distro (`/bin`, `/lib` linked into
 - **Kernel exploits.** A namespace sandbox is weaker than a VM. Good for "don't
   let it wreck my home dir"; not a containment guarantee for hostile code.
 - **What you run later from files the agent can write.** In the workspace:
-  build scripts, git hooks and config, `.claude/settings.json`. In the agent's
+  build scripts, git config (which can name other hooks), the git hooks of
+  submodules and of repos below a writable directory, `.envrc`, `.claude/settings.json`. In the agent's
   own state: the configs of Codex, OpenCode and Crush, and Claude's memory.
 
   Claude's settings, hooks, skills, plugins, agents, commands, workflows, rules,
@@ -69,7 +92,7 @@ sudo cp agent-bwrap.apt-hook /etc/apt/apt.conf.d/80agent-bwrap
 ```
 
 The profile, `agent-sandbox`, grants user namespaces to
-`/usr/local/bin/agent-bwrap` only. `agent-sandbox.sh` runs `agent-bwrap` when
+`/usr/local/bin/agent-bwrap` only. Both backends run `agent-bwrap` when
 it's on PATH and falls back to `bwrap` otherwise (`BWRAP_BIN=path` overrides
 both). The apt hook copies `/usr/bin/bwrap` again after every dpkg run, so the
 copy gets bubblewrap's security updates. Deleting `agent-bwrap` turns the hook
@@ -119,7 +142,7 @@ echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/6
 sudo chmod u+s /usr/bin/bwrap
 ```
 
-With C, don't install `agent-bwrap`: the script would prefer the copy, which
+With C, don't install `agent-bwrap`: both backends would prefer the copy, which
 isn't setuid.
 
 Verify any of them worked (the lib symlinks matter: without them the dynamic
