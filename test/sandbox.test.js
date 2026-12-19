@@ -195,6 +195,7 @@ test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
             KRONIK_STATE_DIR: state,
             KRONIK_RUNTIME_DIR: join(root, 'run'),
             BWRAP_BIN: fakeBwrap,
+            SANDBOX_BACKEND: 'bwrap',
             TMPDIR: root,
             NO_NODE: '1',
             NO_NPM_GLOBAL: '1',
@@ -209,6 +210,75 @@ test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
     assert.ok(has('--setenv', 'CONVERSE_SOCKET', join(restricted, 'sock')));
     assert.ok(has('--setenv', 'KRONIK_SOCKET', join(root, 'run', 'test-tab-2', 'sock')));
     assert.ok(!out.includes('HERDR_SOCKET_PATH'));
+});
+
+test("the srt backend, the default, gives a real sandbox Kronik's grants and nothing of Herdr's", (t) => {
+    if (spawnSync('agent-bwrap', ['--ro-bind', '/', '/', 'true']).status !== 0 && spawnSync('bwrap', ['--unshare-user', '--ro-bind', '/', '/', 'true']).status !== 0) {
+        return t.skip('bwrap is missing or may not make user namespaces');
+    }
+    const workspace = mkdtempSync(join(root, 'ws-'));
+    const apps = mkdtempSync(join(root, 'apps-'));
+    script(join(apps, 'claude'), `#!/bin/sh
+env
+for p in "$SANDBOX_SHARED_OWN" "$SANDBOX_SHARED" "$KRONIK_CONFIG_DIR" ${JSON.stringify(restricted)} ${JSON.stringify(pkg)} .; do
+    if (: > "$p/probe") 2>/dev/null; then echo "W $p"; else echo "- $p"; fi
+done
+[ -e "$HERDR" ] && echo herdr is there
+command -v converse
+`);
+    const socket = join(root, 'herdr.sock');
+    writeFileSync(socket, '');
+    const { status, stderr, stdout } = spawnSync(process.execPath, [kronik, 'sandbox', 'claude', workspace], {
+        encoding: 'utf8',
+        env: {
+            PATH: `${apps}:${bin}:${process.env.PATH}`,
+            HOME: home,
+            XDG_STATE_HOME: xdgState,
+            HERDR_ENV: '1',
+            HERDR_BIN_PATH: join(bin, 'herdr'),
+            HERDR_TAB_ID: 'w1:t2',
+            HERDR_SOCKET_PATH: socket,
+            HERDR: socket,
+            PASS_ENV: 'HERDR',
+            KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+            KRONIK_CONFIG_DIR: config,
+            KRONIK_STATE_DIR: state,
+            KRONIK_RUNTIME_DIR: join(root, 'run'),
+            TMPDIR: root,
+            NO_PLAYWRIGHT: '1',
+        },
+    });
+    assert.equal(status, 0, stderr);
+    const lines = stdout.split('\n');
+    const own = join(shared, 'tab-2');
+    for (const line of [`W ${own}`, `- ${shared}`, `- ${config}`, `- ${restricted}`, `- ${pkg}`, 'W .', join(bin, 'converse'), `CONVERSE_SOCKET=${join(restricted, 'sock')}`]) {
+        assert.ok(lines.includes(line), `"${line}" is missing from:\n${stdout}`);
+    }
+    assert.doesNotMatch(stdout, /^HERDR_(?!AGENT)|herdr is there/m);
+    rmSync(join(own, 'probe'));
+});
+
+test('the backend is the block\'s, the workspace\'s before the top one\'s, and the caller\'s before both', () => {
+    const backend = (cfg, env = {}) => {
+        // Through a stand-in Node and script, which show what would be started.
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e', `
+            import { sandboxCommand } from ${JSON.stringify(new URL('../src/sandbox.js', import.meta.url).href)};
+            try { const c = await sandboxCommand(['codex']); console.log(c.argv.slice(0, -1).at(-1).split('/').at(-1), c.env.HERDR_AGENT); } catch (e) { console.log(e.message); }`], {
+            encoding: 'utf8',
+            env: {
+                PATH: `${bin}:/usr/bin:/bin`, HOME: home, XDG_STATE_HOME: xdgState, HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_TAB_ID: 'w1:t2',
+                KRONIK_CONVERSE_BIN: join(bin, 'converse'), KRONIK_CONFIG_DIR: newConfig(cfg), KRONIK_STATE_DIR: state, KRONIK_RUNTIME_DIR: join(root, 'run'), ...env,
+            },
+        });
+        return r.stdout.trim();
+    };
+    assert.equal(backend({ workspaces: { Test: {} } }), 'launch.js codex');
+    const top = { sandbox: { backend: 'bwrap' }, workspaces: { Test: {} } };
+    assert.equal(backend(top), 'agent-sandbox.sh codex');
+    assert.equal(backend({ ...top, workspaces: { Test: { sandbox: { backend: 'srt' } } } }), 'launch.js codex');
+    assert.equal(backend(top, { SANDBOX_BACKEND: 'srt' }), 'launch.js codex');
+    assert.match(backend({ workspaces: { Test: { sandbox: { backend: 'vm' } } } }), /"sandbox.backend" of workspace "Test" must be srt or bwrap/);
+    assert.match(backend(top, { SANDBOX_BACKEND: 'vm' }), /SANDBOX_BACKEND must be srt or bwrap/);
 });
 
 test('outside a Kronik workspace it says why and exits non-zero', () => {

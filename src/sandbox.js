@@ -1,6 +1,6 @@
-// `kronik sandbox <harness> [-- args]`: start an agent in this tab inside the
-// bundled agent-sandbox.sh, a generic bwrap sandbox, with what coordination
-// needs added through its general settings (RO_BINDS, REF_DIRS, RW_DIRS,
+// `kronik sandbox <harness> [-- args]`: start an agent in this tab inside a
+// generic sandbox, srt/launch.js or the bundled agent-sandbox.sh (see
+// BACKENDS), with what coordination needs added through its general settings (RO_BINDS, REF_DIRS, RW_DIRS,
 // EXTRA_PATH, PASS_ENV, SANDBOX_NOTE_EXTRA): the restricted socket of its
 // converse daemon, the `kronik` command, Kronik's config, the relay's socket
 // for its account and the workspace's shared handoff dir. Never Herdr's
@@ -16,18 +16,23 @@
 // It runs on the host, before the sandbox exists, so it works out the tab's
 // account and workspace from Herdr, whether a handoff or the user started it.
 
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab } from './agents.js';
+import { gitDirs, isDir, under } from './paths.js';
 import { shq } from './handoff.js';
-import { loadConfig, workspaceConfig, sandboxSettings, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW } from './config.js';
+import { loadConfig, workspaceConfig, sandboxSettings, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 import { tabNumber, accountFor } from './naming.js';
 
-const SCRIPT = fileURLToPath(new URL('../sandbox/agent-sandbox.sh', import.meta.url));
+// How each backend is started. Both take the same arguments and settings.
+const BACKENDS = {
+    srt: [process.execPath, fileURLToPath(new URL('./srt/launch.js', import.meta.url))],
+    bwrap: [fileURLToPath(new URL('../sandbox/agent-sandbox.sh', import.meta.url))],
+};
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 // What agent-sandbox.sh always puts on the sandbox PATH.
 const SANDBOX_PATH = () => [join(homedir(), '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
@@ -220,13 +225,6 @@ const join2 = (sep, ...parts) => parts.filter(Boolean).join(sep);
 // any, which is how a dir with a space in its name gets through.
 const splitDirs = (list = '') => list.split(list.includes('\n') ? '\n' : /\s+/).filter(Boolean);
 const joinDirs = (dirs) => (dirs.some((d) => /\s/.test(d)) ? dirs.map((d) => `${d}\n`).join('') : dirs.join(' '));
-const isDir = (p) => {
-    try {
-        return statSync(p).isDirectory();
-    } catch {
-        return false;
-    }
-};
 
 /** The dir agent-sandbox.sh will take as the workspace, by the same rule. */
 function workspaceDir(args, cwd) {
@@ -234,54 +232,6 @@ function workspaceDir(args, cwd) {
     if (a && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)))) return resolve(cwd, a);
     return cwd;
 }
-
-/**
- * The git dirs of the checkout `dir` is in, read from the files rather than
- * by running git, which a checkout an agent can write could turn into code
- * run on the host: { top, common, linked }, or null outside a repo. `top` is
- * the top of the checkout.
- *
- * A linked worktree's `.git` file is the agent's to write, so where it
- * points is trusted only when that is a repo whose own record of the worktree
- * (`<common>/worktrees/<name>/gitdir`), outside the worktree, points back at
- * it. Any other `.git` file, a submodule's included, gives nothing. Nor does a
- * `.git` that is a symlink, which an agent could aim at any directory.
- */
-export function gitDirs(dir) {
-    for (let d = dir; ; d = dirname(d)) {
-        const dot = join(d, '.git');
-        let st = null;
-        try {
-            st = lstatSync(dot);
-        } catch {
-            // Not here.
-        }
-        if (st?.isDirectory()) return { top: d, common: dot, linked: false };
-        if (st) return st.isFile() ? linkedGitDirs(dot) : null;
-        if (d === '/') return null;
-    }
-}
-
-function linkedGitDirs(dot) {
-    try {
-        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'));
-        if (!m) return null;
-        const gitdir = realpathSync(resolve(dirname(dot), m[1]));
-        const common = realpathSync(resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim()));
-        const back = realpathSync(resolve(gitdir, readFileSync(join(gitdir, 'gitdir'), 'utf8').trim()));
-        if (dirname(gitdir) !== join(common, 'worktrees') || back !== realpathSync(dot)) return null;
-        // A worktree in <repo>/.claude/worktrees/<name> has that shape itself,
-        // so an agent could pass it off as its own record.
-        const top = realpathSync(dirname(dot));
-        if (under(gitdir, [top]) || !isGitDir(common)) return null;
-        return { top, common, linked: true };
-    } catch {
-        return null;
-    }
-}
-
-/** Whether git would take `dir` for a repo's git dir. */
-const isGitDir = (dir) => existsSync(join(dir, 'HEAD')) && isDir(join(dir, 'objects')) && isDir(join(dir, 'refs'));
 
 /** Whether mounting `p` would take in the whole home directory, or all of /. */
 function tooBroad(p) {
@@ -315,8 +265,6 @@ const real = (p) => {
         return p;
     }
 };
-
-const under = (p, dirs) => dirs.some((d) => p === d || p.startsWith(`${d}/`));
 
 /**
  * The workspace's sandbox block as agent-sandbox.sh's settings, with what it
@@ -355,14 +303,17 @@ function settingsFrom(sb, env, dir) {
 
 /**
  * What `kronik sandbox` execs: { file, argv, env, warnings }. `args` are
- * passed to agent-sandbox.sh as they are (`claude -- --resume`), and `env`
+ * passed to the backend as they are (`claude -- --resume`), and `env`
  * is the caller's, with Kronik's grants added to the settings it already has.
  */
 export async function sandboxCommand(args, env = process.env) {
-    const file = env.KRONIK_SANDBOX_SCRIPT || SCRIPT;
     const agent = tabAgent(env);
     // First, so a mistake in the config shows before the daemon's start.
-    const mine = settingsFrom(sandboxSettings(loadConfig(), agent.ws.label), env, workspaceDir(args, process.cwd()));
+    const block = sandboxSettings(loadConfig(), agent.ws.label);
+    const backend = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
+    if (!SANDBOX_BACKENDS.includes(backend)) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
+    const command = env.KRONIK_SANDBOX_SCRIPT ? [env.KRONIK_SANDBOX_SCRIPT] : BACKENDS[backend];
+    const mine = settingsFrom(block, env, workspaceDir(args, process.cwd()));
     const g = new Grants();
     for (const dir of mine.ro) g.readOnly(dir);
     await grantConverse(g, agent);
@@ -390,5 +341,8 @@ export async function sandboxCommand(args, env = process.env) {
     for (const name of ['RO_BINDS', 'REF_DIRS', 'RW_DIRS', 'EXTRA_PATH', 'PASS_ENV', 'SANDBOX_NOTE_EXTRA']) {
         if (!out[name]) delete out[name];
     }
-    return { file, argv: [file, ...args], env: out, warnings: g.warnings };
+    // On the process Herdr finds in the pane: the srt backend's is Node.
+    if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];
+    else delete out.HERDR_AGENT;
+    return { file: command[0], argv: [...command, ...args], env: out, warnings: g.warnings };
 }

@@ -50,6 +50,8 @@
 #                         so the sandbox gets its own profile without touching
 #                         the one other software uses for /usr/bin/bwrap (README:
 #                         "One-time host setup").
+#   NESTED_USERNS=1       srt backend only (src/srt): let programs in the sandbox
+#                         make user namespaces. Here they always can.
 #   NO_SKIP=1             keep the selected agent's permission prompts enabled.
 #   PASS_ENV="A B"        explicitly pass named environment variables through
 #                         --clearenv (values are visible in the host process list).

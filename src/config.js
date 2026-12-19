@@ -18,6 +18,8 @@
 // renaming the workspace in Herdr afterwards keeps the entry. account_prefix defaults to the label in lowercase, so
 // tab 3 of "Converse" is the XMPP account converse-tab-3.
 //
+// sandbox.backend is what enforces it: "srt" (the default) or "bwrap".
+//
 // sandbox, at the top for every workspace and in a workspace for its own,
 // says how `kronik sandbox` sets up that workspace's agents (see
 // sandboxSettings). A workspace's lists add to the top one's; its
@@ -71,7 +73,9 @@ export function loadConfig() {
 
 // The opt-ins `allow` takes, and agent-sandbox.sh's setting for each.
 export const SANDBOX_ALLOW = { gui: 'ALLOW_GUI', ssh: 'ALLOW_SSH', ssh_dir: 'ALLOW_SSH_DIR', docker: 'ALLOW_DOCKER' };
-const SANDBOX_KEYS = ['allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'env'];
+// What enforces the sandbox: Anthropic's Sandbox Runtime, or agent-sandbox.sh.
+export const SANDBOX_BACKENDS = ['srt', 'bwrap'];
+const SANDBOX_KEYS = ['backend', 'allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'env'];
 
 function checkSandbox(where, sb) {
     if (sb === undefined || sb === null) return {};
@@ -85,6 +89,7 @@ function checkSandbox(where, sb) {
     }
     const bad = (sb.allow ?? []).filter((a) => !Object.hasOwn(SANDBOX_ALLOW, a));
     if (bad.length) throw new Error(`"sandbox.allow" ${where} has ${bad.join(', ')}; it takes ${Object.keys(SANDBOX_ALLOW).join(', ')}`);
+    if (sb.backend !== undefined && !SANDBOX_BACKENDS.includes(sb.backend)) throw new Error(`"sandbox.backend" ${where} must be ${SANDBOX_BACKENDS.join(' or ')}`);
     if (sb.project_root !== undefined && typeof sb.project_root !== 'string') throw new Error(`"sandbox.project_root" ${where} must be a string`);
     if (sb.env !== undefined && (typeof sb.env !== 'object' || Array.isArray(sb.env) || !Object.values(sb.env).every((v) => typeof v === 'string'))) {
         throw new Error(`"sandbox.env" ${where} must map names to strings`);
@@ -94,8 +99,8 @@ function checkSandbox(where, sb) {
 
 /**
  * The sandbox settings of a config entry, the top block's with the entry's
- * added, paths expanded: { allow, project_root, ref_dirs, rw_dirs, skill_dirs,
- * env }, or null when the workspace has none or turns it off. Throws on a
+ * added, paths expanded: { backend, allow, project_root, ref_dirs, rw_dirs,
+ * skill_dirs, env }, or null when the workspace has none or turns it off. Throws on a
  * malformed block.
  */
 export function sandboxSettings(config, key) {
@@ -107,6 +112,7 @@ export function sandboxSettings(config, key) {
     const both = (k) => [...(top[k] ?? []), ...(mine[k] ?? [])];
     const root = mine.project_root ?? top.project_root;
     return {
+        backend: mine.backend ?? top.backend ?? SANDBOX_BACKENDS[0],
         allow: [...new Set(both('allow'))],
         project_root: root ? expandHome(root) : null,
         ref_dirs: both('ref_dirs').map(expandHome),
