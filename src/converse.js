@@ -162,7 +162,19 @@ export const createRoom = (account, room, { nick, members = [] }) =>
         ...members.flatMap((jid) => ['--member', jid]),
     );
 
-export const joinRoom = (account, room, nick) => call(account, 'rooms', 'join', room, '--nick', nick);
+/**
+ * Join a room. The account's daemon may have been started by this very call,
+ * and refuses until it has connected, so keep trying for `wait` ms.
+ */
+export async function joinRoom(account, room, nick, { wait = 20_000, every = 500 } = {}) {
+    for (const end = Date.now() + wait; ; await new Promise((r) => setTimeout(r, every))) {
+        try {
+            return call(account, 'rooms', 'join', room, '--nick', nick);
+        } catch (e) {
+            if (!/isn't connected to the server/.test(e.message) || Date.now() >= end) throw e;
+        }
+    }
+}
 
 /** Invite a JID to a room the account is in (XEP-0249), so their client offers to join it. */
 export const inviteToRoom = (account, room, jid, reason) =>
