@@ -6,8 +6,11 @@ and a seat in its workspace's groupchat. Kronik handles the mechanical parts
 of working together and the agents keep the judgment (what to post, when to
 hand off, whom to trust), through the `coordination` skill.
 
-- **Tab names.** `kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"`
-  renames the tab (keeping its `N. ` prefix), posts the message to the room and
+- **Agent names.** Each agent has a short name, such as `bender`, which is its
+  nickname in the room. An agent gets its name when it starts in a tab, and
+  the tab keeps it until it closes, whatever you title the tab.
+- **Tab titles.** `kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"`
+  titles the tab `bender: CSH-175/PR 415`, posts the message to the room and
   makes it the agent's presence text.
 - **Status bridge.** Herdr's agent status sets the agent's presence: working is
   `dnd`, blocked is `away`, idle is plain available. `kronik fresh` (from a
@@ -18,17 +21,17 @@ hand off, whom to trust), through the `coordination` skill.
   name it, replies to its messages, posts from agents it handed work to, and
   direct messages from the user, and everything in its breakout rooms. Only
   room members and the user are relayed. Each arrives with a marker:
-  `[room tab-3 <id>]: ...`, `[breakout <room> tab-3 <id>]: ...`,
+  `[room gizmo <id>]: ...`, `[breakout <room> gizmo <id>]: ...`,
   `[dm jc <id>]: ...`.
 - **Handoff.** `kronik handoff CSH-180` starts an agent in this workspace
-  and gives it the task, in its own worktree (`tab-N`). It uses a tab the user
-  left labelled with just its number (`5.`), or one whose agent exited, if
-  there is one, else opens a new tab. Options: `--note`, `--run <skill>`,
+  and gives it the task, in its own worktree, which has the agent's name. It
+  uses a tab whose agent a handoff started and which has exited, if its title
+  hasn't changed since, else opens a new tab. Options: `--note`, `--run <skill>`,
   `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
   `--no-worktree`, `--breakout`, `--dry-run`.
 - **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
   for the two agents and the user, who gets an invite
-  (`<room>-tab-1-tab-3@<service>`), so an
+  (`<room>-bender-gizmo@<service>`), so an
   implementor and its reviewer talk there, not in the workspace room. The
   relay closes it once either agent has gone.
 
@@ -52,14 +55,17 @@ Kronik does nothing until a workspace is listed in
   "workspaces": {
     "Converse": {},
     "Cashier": { "account_prefix": "cashier", "launcher": "~/bin/cashier.sh" }
-  },
-  "max_tabs": 10
+  }
 }
 ```
 
-Tab `N` of a workspace uses the converse account `<account_prefix>-tab-N`
-(the prefix defaults to the label in lowercase), so create those accounts with
-`converse` first. Each account's config names the room (the first in
+A workspace's agents use the converse accounts named `<account_prefix>-tab-N`,
+with `N` from 1 (the prefix defaults to the label in lowercase), so create
+those with `converse` first: as many as you'll run agents at once. Then give
+them names with `kronik names --assign`, which writes a `nick` to each
+account's converse config and restarts its daemon. To use names of your own,
+list them under `"names"` in Kronik's config (3 to 8 letters, a to z), or set
+an account's `nick` yourself. Each account's config names the room (the first in
 `policy.rooms` that isn't a pattern) and the owner, and needs `"policy": { "presence": true }` for the
 status bridge. For breakout rooms, `policy.rooms` also lists
 `<room>-*@<service>` (such as `kronik-*@conference.example.org`), which needs
@@ -141,8 +147,8 @@ way needs them from its launcher. The host shell in an agent's tab sits in its
 checkout, so a shell prompt that runs git honours that checkout's git config,
 which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
 
-State (presence, the relay's queue and log, who handed work to whom,
-when each agent started) is in
+State (which tab has which account, presence, the relay's queue and log, who
+handed work to whom, when each agent started) is in
 `~/.local/state/kronik`, and the relay's sockets in
 `/run/user/<uid>/kronik/<account>/sock` (or `run/` in the state dir when
 there is no `/run/user/<uid>`). `kronik relay status` shows the
@@ -184,7 +190,7 @@ passes, nor where the Kronik checkout isn't mounted (a sandbox, say):
 ```
 
 - **`session-start.mjs`** injects the skill, with the tab's XMPP account,
-  room and your JID, and the tab's label and rename command, and runs `kronik fresh`.
+  room and your JID, the agent's name, and the tab's label and rename command, and runs `kronik fresh`.
   The account is `CONVERSE_ACCOUNT` when set (Kronik sets it in the tabs it
   starts), else `kronik account`, and the room and JID come from its converse
   config. In Claude Code it exports `CONVERSE_ACCOUNT`, `CONVERSE_ROOM` and

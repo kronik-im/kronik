@@ -47,8 +47,8 @@ export function run(input) {
     if (label === null) return;
     const additionalContext =
       `You posted a status to the MUC without renaming your Herdr tab, which is labelled ${JSON.stringify(label)}. ` +
-      `If that message was a status update, rename the tab to match it now: kronik rename "<name>" (it keeps the "N. " prefix). ` +
-      `Keep the name to 15 characters or fewer after the prefix, and post status updates with kronik status next time, which does both.`;
+      `If that message was a status update, rename the tab to match it now: kronik rename "<name>" (it puts your name in front). ` +
+      `Keep it to 15 characters or fewer, and post status updates with kronik status next time, which does both.`;
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext } }));
   } catch {
     // Never block the session.

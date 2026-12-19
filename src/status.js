@@ -4,6 +4,7 @@
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
+import { touchTab, freeTabs } from './accounts.js';
 import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
@@ -39,7 +40,7 @@ function ownAgent() {
         return account ? { account, room: process.env.CONVERSE_ROOM, fromEnv: true } : null;
     }
     const tabId = process.env.HERDR_TAB_ID;
-    return herdr.inHerdr() && tabId ? agentForTab(tabId) : null;
+    return herdr.inHerdr() && tabId ? agentForTab(tabId, { assign: true }) : null;
 }
 
 function herdrTabId() {
@@ -58,8 +59,8 @@ export const describe = (tab, agent) => ({
 });
 
 /**
- * Rename this agent's tab to <label>, keeping its "N. " prefix, through the
- * relay when the agent has its socket. Returns the new label.
+ * Title this agent's tab "<name>: <label>", through the relay when the agent
+ * has its socket. Returns the new title.
  */
 export async function renameOwnTab(label) {
     composeLabel('', label); // Bad text is refused before anything is asked.
@@ -68,7 +69,14 @@ export async function renameOwnTab(label) {
         { label },
         () => {
             const tab = herdr.getTab(herdrTabId());
-            const newLabel = composeLabel(tab.label, label);
+            let nick = null;
+            try {
+                nick = agentForTab(tab.tab_id, { assign: true })?.nick ?? null;
+            } catch (e) {
+                // The title is still worth setting without the name.
+                warn(`this tab's agent has no name: ${e.message}`);
+            }
+            const newLabel = composeLabel(nick, label);
             herdr.renameTab(tab.tab_id, newLabel);
             return { label: newLabel };
         },
@@ -80,15 +88,16 @@ export async function renameOwnTab(label) {
 /**
  * This agent's tab: { tab, label, account, nick, workspace }, through the
  * relay when the agent has its socket. `account` is null when the tab has
- * none.
+ * none, and with `assign` it gets one: an agent may ask before Herdr has said
+ * that it's there.
  */
-export const ownTab = () =>
+export const ownTab = ({ assign = false } = {}) =>
     viaRelay(
         'tab',
         {},
         () => {
             const tabId = herdrTabId();
-            return describe(herdr.getTab(tabId), agentForTab(tabId));
+            return describe(herdr.getTab(tabId), agentForTab(tabId, { assign }));
         },
         { timeout: 10_000 },
     );
@@ -109,8 +118,8 @@ export const workspaceTabs = async () =>
     ).tabs;
 
 /**
- * `kronik status <message> <label>`: rename this tab to <label> (keeping its
- * "N. " prefix), post <message> to the room, and make it the presence text.
+ * `kronik status <message> <label>`: title this tab "<name>: <label>", post
+ * <message> to the room, and make it the presence text.
  * The rename comes first and doesn't depend on XMPP, so the tab bar stays
  * right when the room can't be reached.
  */
@@ -227,12 +236,15 @@ export function agentGone({ paneId, tabId, exited = false }) {
     endRuns((run) => (paneId ? run.pane !== paneId : run.tab !== tabId));
     const gone = paneId ? forgetPane(paneId) : forgetTab(tabId);
     for (const account of new Set(gone.map((p) => p.account))) logOut(account);
-    // Herdr may hand the id out again.
-    if (tabId) dropVacated((tab) => tab !== tabId);
+    if (tabId) {
+        dropVacated((tab) => tab !== tabId);
+        freeTabs((tab) => tab !== tabId);
+    }
+    for (const { tab } of paneId ? gone : []) touchTab(tab);
     if (!exited) return;
-    for (const { account, tab } of gone) {
+    for (const { tab } of gone) {
         try {
-            markVacated(account, tab, herdr.getTab(tab).label);
+            markVacated(tab, herdr.getTab(tab).label);
         } catch {
             // The tab went too.
         }

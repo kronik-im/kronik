@@ -1,25 +1,31 @@
-// From a Herdr tab to the agent in it: its number, nickname, XMPP account,
-// room and owner.
+// From a Herdr tab to the agent in it: its name, XMPP account, room and owner.
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, removeRecordIfSame } from './config.js';
-import { tabNumber, nickFor, accountFor } from './naming.js';
+import { accountNumber, nickFor } from './naming.js';
+import { accountOfTab, assignAccount, tabOfAccount } from './accounts.js';
+
+const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, account), cfg?.nick);
 
 /**
  * The agent for a tab, or null when Kronik doesn't apply: the workspace isn't
- * configured, the tab has no number, or there is no account for it.
+ * configured, or the tab has no account. With `assign`, for an agent that
+ * starts or runs in the tab, a tab that has none gets one.
  */
-export function agentForTab(tabId, { config = loadConfig(), accounts } = {}) {
+export function agentForTab(tabId, { config = loadConfig(), accounts, assign = false } = {}) {
     const tab = herdr.getTab(tabId);
     const workspace = herdr.getWorkspace(tab.workspace_id);
     const ws = workspaceConfig(config, workspace);
-    const n = tabNumber(tab.label);
-    if (!ws || n === null || n > config.max_tabs) return null;
-    const account = accountFor(ws.account_prefix, n);
-    const cfg = converse.accountConfig(account, accounts ?? converse.visibleAccounts());
+    if (!ws) return null;
+    let account = accountOfTab(tabId, ws.account_prefix);
+    if (!account && !assign) return null;
+    accounts ??= converse.visibleAccounts();
+    // An agent with only its daemon's socket sees no accounts: it keeps its own.
+    if (assign && !(account && (!accounts.length || accounts.some((a) => a.name === account)))) account = assignAccount(tabId, { ws, accounts });
+    const cfg = converse.accountConfig(account, accounts);
     if (!cfg) return null;
-    return { tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv) };
+    return { tab, workspace, ws, nick: nameOf(ws, account, cfg), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv) };
 }
 
 export function agentForPane(paneId, opts) {
@@ -31,8 +37,8 @@ export function agentForPane(paneId, opts) {
 }
 
 /**
- * Every agent tab in the configured workspaces: tabs with a number, an
- * account, and a pane Herdr sees an agent in.
+ * Every agent tab in the configured workspaces: tabs with an account, and a
+ * pane Herdr sees an agent in.
  */
 export function allAgents({ config = loadConfig(), accounts = converse.listAccounts() } = {}) {
     const names = new Set(accounts.map((a) => a.name));
@@ -43,14 +49,12 @@ export function allAgents({ config = loadConfig(), accounts = converse.listAccou
     const out = [];
     for (const [workspace, ws] of workspaces) {
         for (const tab of tabs.filter((t) => t.workspace_id === workspace.workspace_id)) {
-            const n = tabNumber(tab.label);
             const pane = herdr.agentPane(panes, tab.tab_id);
-            if (n === null || n > config.max_tabs || !pane) continue;
-            const account = accountFor(ws.account_prefix, n);
-            if (!names.has(account)) continue;
+            const account = pane && accountOfTab(tab.tab_id, ws.account_prefix);
+            if (!account || !names.has(account)) continue;
             const cfg = converse.accountConfig(account, accounts);
             rememberPane(pane.pane_id, account, tab.tab_id);
-            out.push({ tab, workspace, ws, n, nick: nickFor(n), account, room: cfg.room, owner: cfg.owner, pane });
+            out.push({ tab, workspace, ws, nick: nameOf(ws, account, cfg), account, room: cfg.room, owner: cfg.owner, pane });
         }
     }
     return out;
@@ -60,23 +64,18 @@ export function allAgents({ config = loadConfig(), accounts = converse.listAccou
 export const agentForAccount = (account, opts) => allAgents(opts).find((a) => a.account === account) ?? null;
 
 /**
- * The tab an account belongs to, by its configured workspace and tab number,
- * whether or not Herdr shows an agent in it yet: { tab, workspace, ws, n,
- * nick, account }, or null. Of two tabs with that number, one with an agent.
+ * The tab an account belongs to, whether or not Herdr shows an agent in it
+ * yet: { tab, workspace, ws, nick, account }, or null.
  */
-export function tabForAccount(account, { config = loadConfig() } = {}) {
+export function tabForAccount(account, { config = loadConfig(), accounts } = {}) {
+    const tabId = tabOfAccount(account);
+    const tab = tabId && herdr.listTabs().find((t) => t.tab_id === tabId);
+    if (!tab) return null;
     const live = herdr.listWorkspaces();
-    for (const workspace of live) {
-        const ws = workspaceConfig(config, workspace, { live });
-        const n = ws && account.startsWith(`${ws.account_prefix}-tab-`) ? tabNumber(account.slice(ws.account_prefix.length + 5)) : null;
-        if (n === null || n > config.max_tabs || accountFor(ws.account_prefix, n) !== account) continue;
-        const tabs = herdr.listTabs(workspace.workspace_id).filter((t) => tabNumber(t.label) === n);
-        if (!tabs.length) return null;
-        const panes = tabs.length > 1 ? herdr.listPanes(workspace.workspace_id) : [];
-        const tab = tabs.find((t) => herdr.agentPane(panes, t.tab_id)) ?? tabs[0];
-        return { tab, workspace, ws, n, nick: nickFor(n), account };
-    }
-    return null;
+    const workspace = live.find((w) => w.workspace_id === tab.workspace_id);
+    const ws = workspaceConfig(config, workspace, { live });
+    if (!ws || accountOfTab(tabId, ws.account_prefix) !== account) return null;
+    return { tab, workspace, ws, nick: nameOf(ws, account, converse.accountConfig(account, accounts)), account };
 }
 
 // Which account and tab an agent's pane belonged to, for when Herdr reports
@@ -90,40 +89,38 @@ function rememberPane(paneId, account, tabId) {
     if (known?.account !== account || known.tab !== tabId) writeState(file, { account, tab: tabId });
 }
 
-// The tab `kronik handoff` last started each account's agent in: { tab }, and
-// once that agent exits and leaves its shell, the tab's label then: { tab,
-// label }. While the label stays as the agent left it, a handoff may start an
-// agent there again; a label the user changed says the tab is theirs. Only
+// The tabs `kronik handoff` started an agent in: vacated/<tab id>.json, {}
+// and, once that agent exits and leaves its shell, the tab's title then:
+// { label }. While the title stays as the agent left it, a handoff may start an
+// agent there again; a title the user changed says the tab is theirs. Only
 // tabs Kronik started an agent in are marked, never one where the user ran
-// an agent themselves. One file per account, so that no write races another.
+// an agent themselves.
 const VACATED = 'vacated';
-const vacatedFile = (account) => recordFile(VACATED, account);
-const markFor = (account) => readState(vacatedFile(account), null);
+const vacatedFile = (tabId) => recordFile(VACATED, tabId);
 
-/** `kronik handoff` started this account's agent in this tab. */
-export const noteStarted = (account, tab) => writeState(vacatedFile(account), { tab });
+/** `kronik handoff` started an agent in this tab. */
+export const noteStarted = (tabId) => writeState(vacatedFile(tabId), {});
 
 /**
- * This account's agent exited from this tab: free it, if `kronik handoff`
- * started it there. Only once: an agent the user later runs in that tab
- * themselves doesn't free it again.
+ * An agent exited from this tab: free it, if `kronik handoff` started that
+ * agent. Only once: an agent the user later runs in that tab themselves
+ * doesn't free it again.
  */
-export function markVacated(account, tab, label) {
-    const mark = markFor(account);
-    if (mark?.tab === tab && mark.label === undefined) writeState(vacatedFile(account), { tab, label });
+export function markVacated(tabId, label) {
+    const mark = readState(vacatedFile(tabId), null);
+    if (mark && mark.label === undefined) writeState(vacatedFile(tabId), { label });
 }
 
-/** The tab this account's agent exited from, and its label then, or null. */
-export const vacatedTab = (account) => {
-    const mark = markFor(account);
-    return typeof mark?.label === 'string' ? mark : null;
-};
+/** Whether an agent that Kronik started exited from this tab, and its title is still as it was then. */
+export function isVacated(tab) {
+    const label = readState(vacatedFile(tab.tab_id), null)?.label;
+    return typeof label === 'string' && label === tab.label;
+}
 
 /** Drop the marks of tabs that don't pass `keep`, such as a tab that closed. */
 export function dropVacated(keep) {
-    for (const [account, mark] of readRecords(VACATED)) {
-        // A handoff may have marked the account's next tab since.
-        if (!keep(mark?.tab)) removeRecordIfSame(VACATED, account, mark);
+    for (const [tabId, mark] of readRecords(VACATED)) {
+        if (!keep(tabId)) removeRecordIfSame(VACATED, tabId, mark);
     }
 }
 

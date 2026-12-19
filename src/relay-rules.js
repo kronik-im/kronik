@@ -20,7 +20,7 @@ const resource = (jid) => {
 };
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Does the text name nick as a whole word ("tab-1" but not "tab-10")? */
+/** Does the text name nick as a whole word ("bender" but not "benders")? */
 export function namesNick(body, nick) {
     return new RegExp(`(^|[^\\w-])@?${escape(nick)}(?![\\w-])`, 'i').test(body ?? '');
 }
@@ -29,12 +29,12 @@ export function namesNick(body, nick) {
  * Why a message is relayed to the agent, or null if it isn't.
  *
  * ctx:
- *   nick        the agent's room nickname (tab-3)
+ *   nick        the agent's name, its room nickname (bender)
  *   room        the workspace room's JID
  *   owner       the user's bare JID
  *   occupants   Map of nick to { jid, affiliation } for the room
  *   ownIds      Set of the ids of the agent's own messages
- *   delegates   Set of nicks of agents this one handed work to
+ *   delegates   Set of the bare JIDs of agents this one handed work to
  *   since       when the agent started, in ms, or null when not known
  *   breakouts   Set of the JIDs of the breakout rooms the agent is in
  *
@@ -48,7 +48,7 @@ export function relayReason(msg, ctx) {
         // A direct message: only the user's.
         return owner && bare(msg.from) === owner ? 'dm' : null;
     }
-    // Meant for an earlier agent in this tab, whose nick and account it had.
+    // Meant for an earlier agent, whose name and account this one has now.
     if (ctx.since && Date.parse(msg.time) < ctx.since) return null;
     const nick = msg.nick ?? resource(msg.from);
     if (!nick || nick === ctx.nick) return null;
@@ -60,7 +60,7 @@ export function relayReason(msg, ctx) {
     if (breakout) return 'breakout';
     if (namesNick(msg.body, ctx.nick)) return 'named';
     if (msg.reply_to && ctx.ownIds?.has(msg.reply_to)) return 'reply';
-    if (ctx.delegates?.has(nick)) return 'delegate';
+    if (ctx.delegates?.has(bare(occupant.jid))) return 'delegate';
     return null;
 }
 

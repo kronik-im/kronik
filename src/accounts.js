@@ -1,0 +1,278 @@
+// Which XMPP account each Herdr tab has: one record per tab,
+// tabs/<tab id>.json: { account, at }, with `at` when an agent last started or
+// exited there, in ms. Herdr keeps a tab's id across its own restarts.
+//
+// A tab gets an account when an agent starts in it, and keeps it until it
+// closes, so that an agent started there again has the same name. When no
+// account is free, that of a tab whose agent has gone is taken. Nothing here
+// depends on a tab's title, which is the user's to change.
+//
+// Everything that writes these records holds one lock, so no two tabs ever
+// have the same account.
+
+import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import * as herdr from './herdr.js';
+import * as converse from './converse.js';
+import { loadConfig, workspaceConfig, stateDir, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
+import { accountNumber, accountsOf } from './naming.js';
+
+/** Every account of the workspace has a running agent, or there are none. */
+export class NoAccountError extends Error {}
+
+const TABS = 'tabs';
+const SEEDED = 'tabs-seeded.json';
+// An agent takes a while to start before Herdr shows it, so an account just
+// given isn't taken back, nor a reservation dropped, for this long.
+export const GRACE_MS = 2 * 60_000;
+
+const alive = (pid) => {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        return e.code === 'EPERM';
+    }
+};
+
+/** Create `path` holding this process's pid, whole or not at all. Whether it was free. */
+function claim(path) {
+    const mine = `${path}.${process.pid}`;
+    writeFileSync(mine, String(process.pid));
+    try {
+        linkSync(mine, path);
+        return true;
+    } catch (e) {
+        if (e.code === 'EEXIST') return false;
+        throw e;
+    } finally {
+        rmSync(mine, { force: true });
+    }
+}
+
+const holder = (path) => {
+    try {
+        return Number(readFileSync(path, 'utf8'));
+    } catch {
+        return null; // Just let go.
+    }
+};
+
+let held = false;
+
+/** Run `fn` while no other process is in here. It must not be async. */
+export function withLock(fn, { wait = 15_000 } = {}) {
+    if (held) return fn();
+    mkdirSync(stateDir(), { recursive: true });
+    const lock = join(stateDir(), 'tabs.lock');
+    const breaking = `${lock}.break`;
+    for (const end = Date.now() + wait; !claim(lock); ) {
+        const pid = holder(lock);
+        // One process at a time removes a dead one's lock, and looks again
+        // first: another may have done so, and have the lock itself by now.
+        if (pid && !alive(pid) && claim(breaking)) {
+            try {
+                if (holder(lock) === pid) rmSync(lock, { force: true });
+            } finally {
+                rmSync(breaking, { force: true });
+            }
+            continue;
+        }
+        if (Date.now() >= end) throw new Error(`another kronik process (pid ${pid ?? 'unknown'}) keeps ${lock}; if none is running, remove it and ${breaking}`);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+    held = true;
+    try {
+        return fn();
+    } finally {
+        held = false;
+        rmSync(lock, { force: true });
+    }
+}
+
+const records = () => readRecords(TABS).filter(([, r]) => typeof r?.account === 'string');
+const write = (tabId, account, at) => writeState(recordFile(TABS, tabId), { account, at });
+
+/** The account recorded for a tab, or null. `prefix` is that of the tab's workspace, which it must be one of. */
+export function accountOfTab(tabId, prefix) {
+    const account = readState(recordFile(TABS, tabId), null)?.account;
+    return accountNumber(prefix, account) === null ? null : account;
+}
+
+/** The id of the tab that has an account, or null. */
+export const tabOfAccount = (account) => records().find(([, r]) => r.account === account)?.[0] ?? null;
+
+/** The accounts Herdr's tabs and panes show an agent may be using. */
+function inUse(now) {
+    const panes = herdr.listPanes();
+    const live = new Set(herdr.listTabs().map((t) => t.tab_id));
+    return ([tabId, { account, at }]) => {
+        if (now - at < GRACE_MS) return true;
+        // No tabs at all: Herdr may not have restored them.
+        if (live.size && !live.has(tabId)) return false;
+        const own = panes.filter((p) => p.tab_id === tabId);
+        if (own.some((p) => p.agent)) return true;
+        // A launcher may hide its agent from Herdr, but then its run hasn't
+        // ended, and its pane isn't back at the shell's prompt.
+        const run = readState(recordFile('runs', account), null);
+        if (!own.some((p) => p.pane_id === run?.pane)) return false;
+        try {
+            return !herdr.shellIdle(run.pane);
+        } catch {
+            return false; // The pane went away.
+        }
+    };
+}
+
+/**
+ * The account to give a tab: its own, else the lowest free one, else that of
+ * the tab with no agent that has been unused the longest. Changes nothing:
+ * { account, from }, where `from` is the tab it's taken from, if any.
+ */
+export function pickAccount(tabId, { ws, accounts, now = Date.now() }) {
+    const prefix = ws.account_prefix;
+    const own = tabId && accountOfTab(tabId, prefix);
+    const all = accountsOf(prefix, accounts.map((a) => a.name));
+    if (own && all.includes(own)) return { account: own, from: null };
+    if (!all.length) throw new NoAccountError(`there is no converse account ${prefix}-tab-N for workspace "${ws.label}"`);
+    const taken = records().filter(([, r]) => all.includes(r.account));
+    const free = all.find((a) => !taken.some(([, r]) => r.account === a));
+    if (free) return { account: free, from: null };
+    const busy = inUse(now);
+    const [idle] = taken.sort(([, a], [, b]) => a.at - b.at).filter((r) => !busy(r));
+    if (!idle) {
+        throw new NoAccountError(`each of the ${all.length} XMPP accounts of "${ws.label}" has a running agent; close one, or add an account`);
+    }
+    return { account: idle[1].account, from: idle[0] };
+}
+
+/**
+ * Give a tab an account, for an agent that starts there. Asking again gives
+ * the same one. Throws NoAccountError when every account has a running agent.
+ */
+export function assignAccount(tabId, { ws, accounts, now = Date.now() }) {
+    return withLock(() => {
+        seed({ accounts });
+        const { account, from } = pickAccount(tabId, { ws, accounts, now });
+        if (from) {
+            removeRecord(TABS, from);
+            // Or that tab closing later would log the account out.
+            for (const [pane, p] of readRecords('panes')) if (p?.tab === from) removeRecord('panes', pane);
+        }
+        write(tabId, account, now);
+        return account;
+    });
+}
+
+let reservations = 0;
+
+/**
+ * An account for a tab that isn't open yet: { account, give, release }.
+ * `give(tabId)` makes it that tab's, and `release()` frees it if it wasn't.
+ */
+export function reserveAccount(opts) {
+    const key = `reserved-${process.pid}-${++reservations}`;
+    const account = assignAccount(key, opts);
+    const move = (tabId) =>
+        withLock(() => {
+            // Given to another since, if this took longer than the grace.
+            const mine = accountOfTab(key, opts.ws.account_prefix) === account;
+            if (mine) removeRecord(TABS, key);
+            if (!tabId) return;
+            if (!mine && tabOfAccount(account) !== null) throw new Error(`the account ${account} was given to another tab meanwhile; try again`);
+            write(tabId, account, Date.now());
+        });
+    return { account, give: move, release: () => move(null) };
+}
+
+/** An agent exited from a tab: its account has been unused since now. */
+export function touchTab(tabId) {
+    withLock(() => {
+        const r = readState(recordFile(TABS, tabId), null);
+        if (r) write(tabId, r.account, Date.now());
+    });
+}
+
+/** Free the accounts of the tabs that don't pass `keep`, such as one that closed. */
+export function freeTabs(keep, { now = Date.now() } = {}) {
+    if (!readRecords(TABS).some(([id]) => !keep(id))) return;
+    withLock(() => {
+        for (const [id, r] of readRecords(TABS)) {
+            const reserved = id.startsWith('reserved-') && now - (r?.at ?? 0) < GRACE_MS;
+            if (!keep(id) && !reserved) removeRecord(TABS, id);
+        }
+    });
+}
+
+/**
+ * Give an account to every tab of the configured workspaces that Herdr shows
+ * an agent in and that has none, however the agent was started. Returns the
+ * tabs that got none: [{ tab, error }].
+ */
+export function assignRunning({ config = loadConfig(), accounts = converse.listAccounts() } = {}) {
+    if (readState(SEEDED, null) === null) withLock(() => seed({ config, accounts }));
+    const live = herdr.listWorkspaces();
+    const panes = herdr.listPanes();
+    const tabs = herdr.listTabs().filter((t) => herdr.agentPane(panes, t.tab_id));
+    const refused = [];
+    for (const workspace of live) {
+        const ws = workspaceConfig(config, workspace, { live });
+        if (!ws) continue;
+        for (const tab of tabs.filter((t) => t.workspace_id === workspace.workspace_id)) {
+            const own = accountOfTab(tab.tab_id, ws.account_prefix);
+            if (own && accounts.some((a) => a.name === own)) continue;
+            try {
+                assignAccount(tab.tab_id, { ws, accounts });
+            } catch (error) {
+                if (!(error instanceof NoAccountError)) throw error;
+                refused.push({ tab, error });
+            }
+        }
+    }
+    return refused;
+}
+
+/**
+ * Once, when there are no records yet: Kronik used to read a tab's account
+ * from the number its title starts with ("4. CSH-175"), so the tabs open now
+ * keep the accounts their agents run as. What was kept by nickname or
+ * account then is converted too. Call it with the lock.
+ */
+function seed({ config = loadConfig(), accounts }) {
+    if (readState(SEEDED, null) !== null) return;
+    const live = herdr.listWorkspaces();
+    const tabs = herdr.listTabs();
+    if (!tabs.length) return; // Herdr may not have restored them.
+    const panes = herdr.listPanes();
+    const names = new Set(accounts.map((a) => a.name));
+    const hasAgent = (t) => Boolean(herdr.agentPane(panes, t.tab_id));
+    for (const workspace of live) {
+        const ws = workspaceConfig(config, workspace, { live });
+        if (!ws) continue;
+        const own = tabs.filter((t) => t.workspace_id === workspace.workspace_id);
+        // Of two tabs with one number, the one with an agent.
+        for (const tab of own.sort((a, b) => hasAgent(b) - hasAgent(a))) {
+            const n = /^(\d+)(\.|\s|$)/.exec(tab.label ?? '')?.[1];
+            const account = `${ws.account_prefix}-tab-${Number(n)}`;
+            if (!n || !names.has(account) || accountNumber(ws.account_prefix, account) === null) continue;
+            if (tabOfAccount(account) === null) write(tab.tab_id, account, Date.now());
+        }
+    }
+    // vacated/<account>.json: { tab, label } is now vacated/<tab>.json: { label }.
+    for (const [key, mark] of readRecords('vacated')) {
+        if (!mark?.tab) continue;
+        const { tab, ...rest } = mark;
+        writeState(recordFile('vacated', tab), rest);
+        removeRecord('vacated', key);
+    }
+    // handoffs/<account>/<nick>.json is now handoffs/<account>/<account>.json.
+    for (const asker of names) {
+        const dir = join('handoffs', asker);
+        for (const [nick] of readRecords(dir)) {
+            if (!/^tab-\d+$/.test(nick)) continue;
+            writeState(recordFile(dir, asker.replace(/tab-\d+$/, nick)), true);
+            removeRecord(dir, nick);
+        }
+    }
+    writeState(SEEDED, { at: Date.now() });
+}

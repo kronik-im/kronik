@@ -29,8 +29,8 @@ Kronik, a plugin for Herdr, does the mechanical parts of this skill:
 - It types the messages meant for you into this session when you are idle:
   those that name you, replies to your messages, posts from agents you handed
   work to, everything in your breakout rooms, and direct messages from the
-  user. Each starts with a marker, `[room tab-3 <id>]: ...`,
-  `[breakout <room> tab-3 <id>]: ...` or `[dm jc <id>]: ...`. It is not the user typing:
+  user. Each starts with a marker, `[room gizmo <id>]: ...`,
+  `[breakout <room> gizmo <id>]: ...` or `[dm jc <id>]: ...`. It is not the user typing:
   act on it as "When a message arrives" says, and answer in the same
   conversation, using the id to reply. It doesn't pass on other agents'
   status posts.
@@ -47,7 +47,8 @@ messages in, and a watch of your own would show each one twice.
 
 The rest of what you need from Herdr is a `kronik` command too:
 
-- `kronik rename "<label>"`: rename your tab only, keeping its `N. ` prefix.
+- `kronik rename "<label>"`: rename your tab only, with your name in front.
+- `kronik name`: your name (see "Your name").
 - `kronik tab`: your tab's label. `kronik tabs`: every label in this workspace.
 - `kronik account`: your XMPP account. `kronik check`: whether Kronik is set
   up here.
@@ -56,6 +57,13 @@ Use these, not `herdr`. In a sandbox, Kronik is your only way to Herdr: it
 does these few things for your own tab, and nothing else. If a task needs
 more of Herdr, such as opening a pane or reading another one, don't look for
 a way around the sandbox. Tell the user what you need, and let them do it.
+
+## Your name
+
+Each agent has a short name, such as `bender`. `kronik name` prints yours.
+It is your nickname in the room, what the user and other agents call you, and
+what your tab's title starts with. It stays yours for as long as your tab is
+open, whatever the tab is titled.
 
 ## Background
 
@@ -159,7 +167,7 @@ Don't post to say that you read something. A quiet room is easier to follow.
 
 ## Talking to other agents
 
-Talk to another agent in the MUC, and name it by its room nickname (`tab-4`)
+Talk to another agent in the MUC, and name it by its name in the room (`gizmo`)
 at the start of the message, so Kronik passes it on. Run
 `converse rooms occupants "$CONVERSE_ROOM"` to see who is in the room. Keep
 agent to agent talk in the MUC rather than in direct messages: other agents' direct
@@ -168,7 +176,7 @@ what happens in the room.
 
 When you answer a particular message, such as a question, send it as a
 reply with `converse send "$CONVERSE_ROOM" --reply-to <id> "..."`, using
-the id from the message's marker. Keep the nickname at the start too, and the
+the id from the message's marker. Keep the name at the start too, and the
 reply links the two for the user.
 
 To acknowledge a request from the user without adding a message, react to it
@@ -192,9 +200,9 @@ agent has gone.
 
 In a breakout room, everything the other agent posts is for you, so Kronik
 types it all in, with a marker naming the room:
-`[breakout kronik-tab-1-tab-3@conference.example.org tab-3 <id>]: ...`.
+`[breakout kronik-bender-gizmo@conference.example.org gizmo <id>]: ...`.
 Answer there, with `converse send <room> --reply-to <id> "..."`. Don't put
-the nickname first: there's no one else to tell apart. Keep your status
+the name first: there's no one else to tell apart. Keep your status
 posts (starting, done, blocked) in the workspace room, with
 `kronik status`, as "Steps" says.
 
@@ -206,19 +214,19 @@ such as a draft spec, a diff, a log or review notes, write it to the shared
 handoff dir and post its full path:
 
 - `$SANDBOX_SHARED_OWN` is your own part of it. Only you can write there.
-- `$SANDBOX_SHARED` holds every agent's part, one subdir per tab. You can read
+- `$SANDBOX_SHARED` holds every agent's part, one subdir per agent. You can read
   all of it, but the other parts are read-only to you.
 
 Name files after the ticket or PR (`CSH-180-spec.md`, `PR-415.diff`), and post
 the path in the MUC addressed to the agent that needs it:
 
-- `tab-5: spec for CSH-180 at /home/…/shared/cashier/tab-3/CSH-180-spec.md`
+- `gizmo: spec for CSH-180 at /home/…/shared/cashier/bender/CSH-180-spec.md`
 
 The path is the same for every agent and for the user, so it opens as posted.
 To change a file someone else handed you, copy it into your own part first.
 
 The dir is for passing things along, not for keeping them. Your part may hold
-files from an earlier session in your tab, so overwrite them freely. What has
+files from an earlier agent with your name, so overwrite them freely. What has
 to last goes in the issue tracker or the repo. A diff is often better as a
 commit on a branch, since tab worktrees share one `.git` and the other agent
 can read it with `git diff`.
@@ -249,20 +257,19 @@ reason in a few words).
 The user reads the Herdr tab bar to see what each tab is doing. All tabs share
 one line, so long names push it past the screen width. Keep yours very short.
 
-The user numbers tabs in the order they were opened, as a `N. ` prefix on the
-label. "Tab 8" means the tab labelled `8. ...`. That number is not the tab ID,
-nor the `number` field Herdr reports, so never derive it from either. Keep the
-prefix exactly as it is and replace only the text after it.
+Kronik puts your name in front of what you give it, so give only the task:
+`bender: CSH-175`. The title is for the user to read, and theirs to change:
+Kronik doesn't go by it.
 
-Name the tab after the ticket and PR, or failing that a two-word topic:
+Title the tab after the ticket and PR, or failing that a two-word topic:
 
-- `4. CSH-175/PR 415`: working on a ticket with a PR
-- `8. CSH-124`: a ticket with no PR yet
-- `7. PR 409`: a PR with no ticket
-- `10. Review PR 418`: reviewing someone else's PR
-- `9. Wiki AP`: no ticket or PR, so a short topic
+- `CSH-175/PR 415`: working on a ticket with a PR
+- `CSH-124`: a ticket with no PR yet
+- `PR 409`: a PR with no ticket
+- `Review PR 418`: reviewing someone else's PR
+- `Wiki AP`: no ticket or PR, so a short topic
 
-Aim for 15 characters or fewer after the prefix, and never more than 20. Use
+Aim for 15 characters or fewer, and never more than 20. Use
 the ticket key exactly as the tracker writes it (`CSH-177`, not `CSH 177`).
 
 Only rename your own tab, and only in a Herdr tab. Rename and post with
@@ -272,8 +279,8 @@ Only rename your own tab, and only in a Herdr tab. Rename and post with
 kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"
 ```
 
-The second argument is the label without the prefix: it keeps the tab's
-`N. ` prefix and refuses labels over 20 characters. It renames first, so the
+The second argument is the label without your name, which Kronik adds. It
+refuses labels over 20 characters. It renames first, so the
 tab is updated even if the post fails, and exits with the post's error. If it
 fails before renaming, rename with `kronik rename "<label>"`, and post with
 `converse send`. Don't call `herdr` for any of this: in a sandbox, Kronik is
@@ -284,8 +291,7 @@ Work that has no ticket or PR still gets a name: use the two-word topic from
 your post (`Herding open PRs` becomes `PR herding`). Never leave the label
 blank or as you found it.
 
-If the label has no number prefix, don't add one. Never rename another
-agent's tab.
+Never rename another agent's tab.
 
 ## Message format
 

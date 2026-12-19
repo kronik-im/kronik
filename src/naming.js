@@ -1,62 +1,49 @@
-// Tab labels, nicknames and account names. Pure functions, no I/O.
+// Tab titles, agents' names and account names. Pure functions, no I/O.
 //
-// The user numbers tabs in the order they opened them, as a "N. " prefix on
-// the label ("4. CSH-175/PR 415"). That number names the agent: its room
-// nickname is tab-N and its XMPP account <prefix>-tab-N.
+// An agent is known by its name ("bender"), which belongs to its XMPP account
+// (<prefix>-tab-N) for good. A tab's title shows it ("bender: CSH-175"), for
+// the user to read: Kronik never reads who an agent is from a title.
 
 export const MAX_LABEL_TEXT = 20;
 
-/** The number prefix of a label ("4. CSH-175" gives 4), or null. */
-export function tabNumber(label) {
-    const m = /^(\d+)(\.|\s|$)/.exec(label ?? '');
-    return m ? Number(m[1]) : null;
-}
+const NAME = /^[a-z]{3,8}$/;
 
-/** The label prefix ("4. "), or "" when the label has none. */
-export function labelPrefix(label) {
-    const m = /^(\d+)\./.exec(label ?? '');
-    return m ? `${m[1]}. ` : '';
-}
+/** Whether `name` can name an agent: it goes into room addresses, paths and titles. */
+export const isAgentName = (name) => typeof name === 'string' && NAME.test(name);
 
 /**
- * The new label for a tab: its old prefix, then text. Text given with a
- * prefix ("4. CSH-175") doesn't double it. Throws when the text is too long,
- * since all tabs share one line of the tab bar.
+ * The new title for a tab: the agent's name, then text. Text given with the
+ * name ("bender: CSH-175"), or with the number titles once had ("4. CSH-175"),
+ * doesn't double it. Throws when the text is too long, since all tabs share
+ * one line of the tab bar.
  */
-export function composeLabel(current, text) {
-    const bare = String(text).replace(/^\d+\.\s*/, '').trim();
+export function composeLabel(nick, text) {
+    let bare = String(text).replace(/^\d+\.\s*/, '').trim();
+    if (nick && bare.toLowerCase().startsWith(`${nick.toLowerCase()}:`)) bare = bare.slice(nick.length + 1).trim();
     if (!bare) throw new Error('the label text is empty');
     // The host's Herdr draws it, and other agents read it.
     if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(bare)) throw new Error('the label must be one line, with no control characters');
     if (bare.length > MAX_LABEL_TEXT) {
         throw new Error(`label "${bare}" is ${bare.length} characters; keep it to ${MAX_LABEL_TEXT} or fewer`);
     }
-    return labelPrefix(current) + bare;
+    return nick ? `${nick}: ${bare}` : bare;
 }
 
-/** A tab with only its number ("7." or "7"), as the user leaves an empty one. */
-export function isBareLabel(label) {
-    return /^\d+\.?\s*$/.test(label ?? '');
+/** The number in an account's name, for a workspace's prefix ("kronik-tab-3" gives 3), or null. */
+export function accountNumber(prefix, account) {
+    if (!account?.startsWith(`${prefix}-tab-`)) return null;
+    const n = account.slice(prefix.length + '-tab-'.length);
+    return /^[1-9]\d*$/.test(n) ? Number(n) : null;
 }
 
-export const nickFor = (n) => `tab-${n}`;
-
-export const accountFor = (prefix, n) => `${prefix}-tab-${n}`;
-
-/** The tab number of an account name ("converse-tab-3" gives 3), or null. */
-export function accountNumber(account) {
-    const m = /-tab-(\d+)$/.exec(account ?? '');
-    return m ? Number(m[1]) : null;
-}
+/** Those of `accounts` (names) that are a workspace's, by number. */
+export const accountsOf = (prefix, accounts) =>
+    accounts
+        .filter((a) => accountNumber(prefix, a) !== null)
+        .sort((a, b) => accountNumber(prefix, a) - accountNumber(prefix, b));
 
 /**
- * The lowest tab number from 1 to max that no tab in the workspace uses and
- * that has an account. Null when there is none.
+ * An agent's name: the nick in its account's converse config, or "tab-N" for
+ * an account that has none yet (see names.js), or one that can't name an agent.
  */
-export function freeTabNumber(labels, max, hasAccount = () => true) {
-    const used = new Set(labels.map(tabNumber).filter((n) => n !== null));
-    for (let n = 1; n <= max; n++) {
-        if (!used.has(n) && hasAccount(n)) return n;
-    }
-    return null;
-}
+export const nickFor = (n, nick) => (isAgentName(nick) ? nick : `tab-${n}`);

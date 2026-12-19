@@ -7,6 +7,7 @@ import { loadConfig } from './config.js';
 import { ensureRelay, deliverIfIdle } from './relay.js';
 import { bridgeStatus, agentGone } from './status.js';
 import { allAgents, dropVacated } from './agents.js';
+import { assignRunning, freeTabs } from './accounts.js';
 import { ensureRuns, endRuns } from './runs.js';
 
 const onPath = (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
@@ -24,7 +25,10 @@ function startup() {
     try {
         const live = new Set(herdr.listTabs().map((t) => t.tab_id));
         // No tabs yet: Herdr may not have restored them.
-        if (live.size) dropVacated((tab) => live.has(tab));
+        if (live.size) {
+            dropVacated((tab) => live.has(tab));
+            freeTabs((tab) => live.has(tab));
+        }
     } catch {
         // Herdr can't say: keep them.
     }
@@ -58,6 +62,10 @@ export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.e
         case 'pane.agent_detected':
             if (data.released) return agentGone({ paneId: pane, exited: true });
             ensureRelay();
+            for (const { tab, error } of assignRunning()) {
+                // Once per start of an agent there, unlike the relay.
+                if (tab.tab_id === herdr.getPane(pane).tab_id) herdr.notify('Kronik: no XMPP account for this agent', error.message);
+            }
             ensureRuns(allAgents());
             return;
         case 'pane.closed':

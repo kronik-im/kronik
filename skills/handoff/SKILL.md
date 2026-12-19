@@ -61,7 +61,7 @@ For each task, check that no other agent has it:
 - a recent status post in the MUC (`converse read "$CONVERSE_ROOM"`)
   names it and no later post drops it.
 
-If one does, don't hand it off. Tell the user which tab has it.
+If one does, don't hand it off. Tell the user which agent has it.
 
 ## Step 4: pick the options
 
@@ -76,7 +76,7 @@ If one does, don't hand it off. Tell the user which tab has it.
   in the ticket.
 - `--no-worktree`: when the task changes no code in this repo, such as a wiki
   edit or a ticket triage. Without it, the new agent gets its own git worktree
-  (`tab-N`).
+  (named after it).
 - `--breakout`: when you and the new agent will talk back and forth, as in a
   review you'll fix and it will check. The two of you, and the user, get a
   room of your own, which the output names, so that talk stays out of the
@@ -118,10 +118,10 @@ kronik handoff --repo ~/src/cashier "PR 717"
 kronik handoff --no-worktree --note "Tidy the wiki index"
 ```
 
-It uses a tab the user left labelled with just its number (`5.`) or one whose
-agent exited, or else opens a new tab. Act on the exit code:
+It uses a tab whose agent a handoff started and which has exited, or else
+opens a new tab. Act on the exit code:
 
-- **0:** an agent started. Note the tab from the line it prints.
+- **0:** an agent started. Note its name from the line it prints.
 - **2:** bad usage, such as a malformed reference, an unknown harness, a
   skill that isn't installed, a malformed model name, or a `--repo` that
   Kronik won't start in: not a git checkout (with `--no-worktree`, not a
@@ -130,8 +130,8 @@ agent exited, or else opens a new tab. Act on the exit code:
   sandboxed agent also gets it when a worktree can't be made from where it
   is, and the error says to add `--no-worktree`. Fix the call and run it again. If you can't,
   tell the user.
-- **3:** every tab number with an XMPP account is in use. Don't ask the room:
-  tell the user, since only they can add accounts or free a tab. With several
+- **3:** every XMPP account of the workspace has a running agent. Don't ask the room:
+  tell the user, since only they can add accounts or close an agent. With several
   tasks, stop and list the rest for the user.
 - **1:** anything else, such as an agent that exited as soon as it started.
   Show the user the error. If it says the handoff may still start, check the
@@ -144,12 +144,12 @@ this session.
 
 Tell the user, in one short list, where each task went:
 
-- `CSH-180 → tab 7`
-- `PR 445 → tab 9 (/pr-followup)`
-- `CSH-181 → tab 8 (sonnet)`
-- `CSH-182 → tab 6 (codex, gpt-5.6)`
-- `CSH-181: already in tab 4`
-- `PR 416: no tab free`
+- `CSH-180 → gizmo`
+- `PR 445 → marvin (/pr-followup)`
+- `CSH-181 → velma (sonnet)`
+- `CSH-182 → yoda (codex, gpt-5.6)`
+- `CSH-183: bender already has it`
+- `PR 416: no account free`
 
 Don't post a status for the handoff. Each new agent announces its own task in
 the MUC. Don't rename your own tab either, unless your own task changed. Then

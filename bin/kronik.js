@@ -12,6 +12,7 @@ import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
 import * as herdr from '../src/herdr.js';
 import { sandboxCommand } from '../src/sandbox.js';
 import { setupSandbox } from '../src/setup.js';
+import { agentNames } from '../src/names.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
 
@@ -19,9 +20,11 @@ Agent coordination over XMPP, in Herdr.
 
 Commands:
   status <message> <label>
-                    Rename this tab to <label> (keeping its "N. " prefix), post
-                    <message> to the workspace room and make it the presence text
-  rename <label>    Rename this tab to <label>, keeping its "N. " prefix
+                    Title this tab "<name>: <label>", with this agent's name,
+                    post <message> to the workspace room and make it the
+                    presence text
+  rename <label>    Title this tab "<name>: <label>"
+  name              Print this agent's name
   tab               Print this tab's label
   tabs              Print the labels of this workspace's tabs, one a line
   fresh             Show this agent as looking for work (for a SessionStart hook)
@@ -46,6 +49,9 @@ Commands:
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
                     in Kronik's config, so its agents start sandboxed
+  names [--assign]  List the agents' names, in every workspace. With --assign,
+                    write one to the converse config of each account without,
+                    and restart its daemon
   check             Exit 0 if Kronik is set up for this Herdr workspace
   account           Print this tab's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
@@ -56,7 +62,8 @@ Commands:
 With KRONIK_SOCKET set, as in a sandbox, every command an agent runs asks the
 relay, so the agent needs no way to Herdr.
 
-Exit codes: 0 ok, 1 error, 2 bad usage, 3 no tab number left for a handoff.
+Exit codes: 0 ok, 1 error, 2 bad usage, 3 no XMPP account for another
+agent: each has a running one, or there are none.
 `;
 
 function fail(msg, code = 1) {
@@ -182,17 +189,30 @@ try {
             }
             break;
         }
+        case 'names': {
+            if (args.length > 1 || (args[0] && args[0] !== '--assign')) fail('usage: kronik names [--assign]', 2);
+            const assign = args[0] === '--assign';
+            const { plan, problems } = agentNames({ assign });
+            for (const p of plan) {
+                const was = p.was ? `, was ${JSON.stringify(p.was)}` : '';
+                console.log(`${p.account}  ${'was' in p ? (assign ? `${p.name} (new${was})` : `none yet (would be ${p.name}${was})`) : p.name}`);
+            }
+            for (const p of problems) console.error(`kronik: ${p}`);
+            if (!assign && plan.some((p) => 'was' in p)) console.log('Give out the new names with: kronik names --assign');
+            break;
+        }
+        case 'name':
         case 'account': {
-            let account = null;
+            let tab = {};
             try {
-                ({ account } = await ownTab());
+                tab = await ownTab({ assign: true });
             } catch (e) {
                 // Through the relay, its answer says why.
                 if (process.env.KRONIK_SOCKET) throw e;
                 // Not in a Herdr tab.
             }
-            if (!account) fail('no XMPP account for this tab', 1);
-            console.log(account);
+            if (!tab.account) fail('no XMPP account for this tab', 1);
+            console.log(cmd === 'name' ? tab.nick : tab.account);
             break;
         }
         case 'relay': {

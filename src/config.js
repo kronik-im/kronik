@@ -9,14 +9,16 @@
 //       "Converse": { "account_prefix": "converse", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
 //       "Cashier": { "account_prefix": "cashier", "launcher": "~/bin/cashier.sh" }
 //     },
-//     "max_tabs": 10
+//     "names": ["bender", "gizmo"]
 //   }
 //
 // A workspace is listed by its Herdr label. Kronik does nothing in workspaces
 // that aren't listed. Kronik pins each workspace's Herdr id to its entry the
 // first time it sees it (in $XDG_STATE_HOME/kronik/workspaces/), so
-// renaming the workspace in Herdr afterwards keeps the entry. account_prefix defaults to the label in lowercase, so
-// tab 3 of "Converse" is the XMPP account converse-tab-3.
+// renaming the workspace in Herdr afterwards keeps the entry. Its agents' XMPP
+// accounts are all those named <account_prefix>-tab-N; account_prefix defaults
+// to the label in lowercase (converse-tab-3). See accounts.js for which tab has
+// which, and names.js for "names", which replaces Kronik's list of them.
 //
 // sandbox.backend is what enforces it: "srt" (the default) or "bwrap".
 //
@@ -69,7 +71,7 @@ export function loadConfig() {
     } catch (e) {
         if (e.code !== 'ENOENT') throw new Error(`can't read ${configFile()}: ${e.message}`);
     }
-    return { workspaces: raw.workspaces ?? {}, max_tabs: raw.max_tabs ?? 10, sandbox: raw.sandbox ?? null };
+    return { workspaces: raw.workspaces ?? {}, names: raw.names ?? null, sandbox: raw.sandbox ?? null };
 }
 
 // The opt-ins `allow` takes, and agent-sandbox.sh's setting for each.
@@ -145,10 +147,15 @@ export function addWorkspaceSandbox(key, skillDirs = []) {
     if (block.skill_dirs || raw.sandbox?.skill_dirs) skillDirs = [];
     if (!added && !skillDirs.length) return { added, skillDirs, launcher };
     entries[key] = { ...entry, sandbox: { ...block, ...(skillDirs.length && { skill_dirs: skillDirs }) } };
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: statSync(file).mode & 0o777 });
-    renameSync(tmp, file);
+    writeJson(file, raw);
     return { added, skillDirs, launcher };
+}
+
+/** Replace a JSON config file whole, keeping its mode. */
+export function writeJson(file, value) {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: statSync(file).mode & 0o777 });
+    renameSync(tmp, file);
 }
 
 /**

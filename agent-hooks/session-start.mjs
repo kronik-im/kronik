@@ -105,9 +105,16 @@ export function tabLabel(env = process.env) {
 function tabContext(env = process.env) {
   const label = tabLabel(env);
   if (label === null) return "";
+  let name = "";
+  try {
+    name = execFileSync("kronik", ["name"], { env, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    // No account, so no name.
+  }
   return (
+    (name ? `Your name is ${name}: other agents and the user call you that. ` : "") +
     `Herdr tab labelled ${JSON.stringify(label)}, which may be left from an earlier session. ` +
-    `Rename it as soon as you know your task, before any XMPP step and whether or not XMPP works: kronik rename "<name>" (it keeps the "N. " prefix).`
+    `Rename it as soon as you know your task, before any XMPP step and whether or not XMPP works: kronik rename "<name>" (it puts your name in front).`
   );
 }
 
