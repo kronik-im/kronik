@@ -10,6 +10,7 @@
 
 import * as converse from './converse.js';
 import { readState, writeState, recordFile, readRecords, removeRecordIfSame } from './config.js';
+import { runSince } from './runs.js';
 
 const DIR = 'breakouts';
 // An agent that was just handed work isn't running yet: leave its room alone
@@ -29,11 +30,34 @@ export function breakoutRoom(room, askerNick, nick) {
  * this returns. Returns { jid, inviteError }: an invite that failed leaves
  * the room working, so it doesn't fail the rest.
  */
-export function openBreakout({ room, asker, agent, owner, about, now = Date.now() }) {
+export async function openBreakout({ room, asker, agent, owner, about, now = Date.now() }) {
     const jid = breakoutRoom(room, asker.nick, agent.nick);
-    converse.createRoom(asker.account, jid, { nick: asker.nick, members: [agent.jid, owner].filter(Boolean) });
-    converse.joinRoom(agent.account, jid, agent.nick);
-    writeState(recordFile(DIR, jid), { owner: asker.account, members: [agent.account], at: now });
+    // Noted first, so that the relay doesn't close a room of an earlier handoff
+    // while this one takes it over, and closes this one if the join fails.
+    const file = recordFile(DIR, jid);
+    const earlier = readState(file, null);
+    const record = { owner: asker.account, members: [agent.account], at: now };
+    writeState(file, record);
+    try {
+        converse.createRoom(asker.account, jid, { nick: asker.nick, members: [agent.jid, owner].filter(Boolean) });
+    } catch (e) {
+        if (earlier) {
+            writeState(file, earlier); // The relay closes that room.
+        } else if (e.status !== undefined) {
+            // Converse may have made the room and failed on its members, and
+            // a room without them would refuse every later handoff's agent.
+            try {
+                converse.destroyRoom(asker.account, jid, 'It could not be set up');
+            } catch {
+                // There was no room, or converse refuses this too.
+            }
+            removeRecordIfSame(DIR, jid, record);
+        }
+        // Without a status converse was cut off and may yet make the room: the
+        // record stays, for the relay to close it.
+        throw e;
+    }
+    await converse.joinRoom(agent.account, jid, agent.nick);
     let inviteError = null;
     if (owner) {
         try {
@@ -59,14 +83,17 @@ export function breakoutsOf(account) {
 /**
  * Close the breakout rooms that have lost an agent: `live` is the set of the
  * accounts whose agents are running. The members leave and the owner destroys
- * the room. A room that couldn't be destroyed is tried again next time.
+ * the room. A room that couldn't be destroyed is tried again next time. The
+ * accounts whose agents have gone are then logged out again, since those calls
+ * start their daemons.
  */
 export function closeBreakouts(live, { now = Date.now(), log = () => {} } = {}) {
     for (const [jid, b] of openRooms()) {
         if (now - b.at < GRACE_MS || [b.owner, ...b.members].every((a) => live.has(a))) continue;
-        // Closing the rooms before this one takes a while, and a handoff may
-        // have opened this one again for the next agent in that tab.
-        if (readState(recordFile(DIR, jid), null)?.at !== b.at) continue;
+        // Each converse call takes a while, and a handoff may have opened this
+        // room again meanwhile, for the next agent in that tab.
+        const reopened = () => readState(recordFile(DIR, jid), null)?.at !== b.at;
+        if (reopened()) continue;
         for (const member of b.members) {
             try {
                 converse.leaveRoom(member, jid);
@@ -74,6 +101,7 @@ export function closeBreakouts(live, { now = Date.now(), log = () => {} } = {}) 
                 // Not in it, or its daemon is down: the room goes anyway.
             }
         }
+        if (reopened()) continue;
         try {
             converse.destroyRoom(b.owner, jid, 'Its agents are done');
         } catch (e) {
@@ -85,5 +113,14 @@ export function closeBreakouts(live, { now = Date.now(), log = () => {} } = {}) 
         }
         log(`${b.owner}: closed the breakout room ${jid}`);
         removeRecordIfSame(DIR, jid, b);
+        for (const account of [b.owner, ...b.members]) {
+            // A handoff may be starting the account's next agent.
+            if (live.has(account) || runSince(account) !== null || breakoutsOf(account).size) continue;
+            try {
+                converse.stopDaemon(account);
+            } catch (e) {
+                log(`${account}: couldn't log out: ${e.message}`);
+            }
+        }
     }
 }
