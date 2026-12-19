@@ -360,8 +360,13 @@ export async function runRelay() {
         child.on('exit', (code) => {
             if (watchers.get(account) === child) watchers.delete(account);
             if (stopping || !agents.has(account)) return;
-            log(`${account}: watch exited (${code}), restarting`);
-            setTimeout(() => agents.has(account) && !watchers.has(account) && startWatch(account), WATCH_RESTART_MS);
+            log(`${account}: watch exited (${code})`);
+            // Not for an agent that has gone, whose run the hook ended before
+            // it stopped the daemon: a watch would log it in again. Should
+            // there be an agent after all, reconcile starts its run and watch.
+            setTimeout(() => {
+                if (agents.has(account) && !watchers.has(account) && runSince(account) !== null) startWatch(account);
+            }, WATCH_RESTART_MS);
         });
         log(`${account}: watching`);
     };
