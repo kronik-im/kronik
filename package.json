@@ -19,5 +19,8 @@
   },
   "scripts": {
     "test": "node --test && bash test/agent-sandbox-test.sh"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.84"
   }
 }

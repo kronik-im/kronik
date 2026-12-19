@@ -38,7 +38,7 @@ Commands:
                       --no-worktree      start in the checkout, not a worktree
                       --dry-run          print what would be started
   sandbox <harness> [-- args]
-                    Start an agent in this tab inside Kronik's bwrap sandbox,
+                    Start an agent in this tab inside Kronik's sandbox,
                     with its XMPP account and Kronik's relay, set up by the
                     workspace's sandbox block in Kronik's config
   setup [<workspace>]
