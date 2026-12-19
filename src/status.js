@@ -4,6 +4,7 @@
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
+import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
 import { showFor, isWaitingOnUser } from './presence.js';
@@ -222,6 +223,8 @@ export function bridgeStatus(paneId, agentStatus) {
  * when a tab closed, drop such notes for it.
  */
 export function agentGone({ paneId, tabId, exited = false }) {
+    // First: once its tab is marked vacated, a handoff may start the next run.
+    endRuns((run) => (paneId ? run.pane !== paneId : run.tab !== tabId));
     const gone = paneId ? forgetPane(paneId) : forgetTab(tabId);
     for (const account of new Set(gone.map((p) => p.account))) logOut(account);
     // Herdr may hand the id out again.

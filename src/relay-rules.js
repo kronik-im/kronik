@@ -8,7 +8,7 @@
 //   4. direct messages from the user's JID
 //
 // and only from room members and the user's JID. Everything else stays in the
-// room.
+// room, and so does what was posted there before the agent started.
 
 const MEMBER_AFFILIATIONS = new Set(['member', 'admin', 'owner']);
 
@@ -34,6 +34,7 @@ export function namesNick(body, nick) {
  *   occupants   Map of nick to { jid, affiliation } for the room
  *   ownIds      Set of the ids of the agent's own messages
  *   delegates   Set of nicks of agents this one handed work to
+ *   since       when the agent started, in ms, or null when not known
  */
 export function relayReason(msg, ctx) {
     if (!msg || msg.direction !== 'incoming' || msg.retracted) return null;
@@ -42,6 +43,8 @@ export function relayReason(msg, ctx) {
         // A direct message: only the user's.
         return owner && bare(msg.from) === owner ? 'dm' : null;
     }
+    // Meant for an earlier agent in this tab, whose nick and account it had.
+    if (ctx.since && Date.parse(msg.time) < ctx.since) return null;
     const nick = msg.nick ?? resource(msg.from);
     if (!nick || nick === ctx.nick) return null;
     const occupant = ctx.occupants?.get(nick);

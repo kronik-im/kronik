@@ -301,7 +301,17 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    // What an earlier agent in tab 2 left: its delegates, and a post it never got.
+    const { recordDelegate, delegatesOf, runSince } = await import('../src/runs.js');
+    const { enqueue, pending } = await import('../src/queue.js');
+    recordDelegate('test-tab-2', 'tab-9');
+    enqueue('test-tab-2', 'old', 'old', { postedAt: '2026-12-14T00:00:00.000Z' });
+    const asked = Date.now();
     await handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1'));
+    assert.ok(runSince('test-tab-2') >= asked && runSince('test-tab-2') < asked + 2000, 'its run starts with the handoff, not once it is up');
+    assert.equal(delegatesOf('test-tab-2').size, 0);
+    assert.deepEqual(pending('test-tab-2'), []);
+    assert.deepEqual([...delegatesOf('test-tab-1')], ['tab-2']);
     const argvs = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const create = argvs.find((a) => a[0] === 'tab' && a[1] === 'create');
     const typed = argvs.find((a) => a[0] === 'pane' && a[1] === 'run');
