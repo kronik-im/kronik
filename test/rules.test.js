@@ -1,22 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeLabel, tabNumber, freeTabNumber } from '../src/naming.js';
+import { composeLabel, accountNumber, accountsOf, nickFor } from '../src/naming.js';
 import { showFor } from '../src/presence.js';
 import { relayReason, namesNick, formatForPane } from '../src/relay-rules.js';
 
-test('labels keep the tab number and refuse long text', () => {
-    assert.equal(composeLabel('4. old', 'CSH-175/PR 415'), '4. CSH-175/PR 415');
-    assert.equal(composeLabel('5.', '5. PR 9'), '5. PR 9');
-    assert.equal(composeLabel('no number', 'Wiki'), 'Wiki');
-    assert.throws(() => composeLabel('1.', 'a label far too long to fit'));
-    assert.equal(tabNumber('10. x'), 10);
-    assert.equal(tabNumber('x'), null);
+test("titles show the agent's name, once, and refuse long text", () => {
+    assert.equal(composeLabel('bender', 'CSH-175/PR 415'), 'bender: CSH-175/PR 415');
+    assert.equal(composeLabel('bender', 'bender: PR 9'), 'bender: PR 9');
+    assert.equal(composeLabel('bender', '5. PR 9'), 'bender: PR 9');
+    assert.equal(composeLabel(null, 'Wiki'), 'Wiki');
+    assert.equal(composeLabel('garfield', 'x'.repeat(20)), `garfield: ${'x'.repeat(20)}`, 'the name comes on top of the 20');
+    assert.throws(() => composeLabel('bender', 'a label far too long to fit'));
+    assert.throws(() => composeLabel('bender', 'bender:'), /empty/);
 });
 
-test('a handoff takes the lowest number no tab uses and that has an account', () => {
-    assert.equal(freeTabNumber(['1. a', '2.', '4. b'], 10), 3);
-    assert.equal(freeTabNumber(['1. a'], 10, (n) => n !== 2), 3);
-    assert.equal(freeTabNumber(['1.', '2.'], 2), null);
+test("a workspace's accounts are those with its prefix and a number", () => {
+    assert.equal(accountNumber('kronik', 'kronik-tab-12'), 12);
+    for (const other of ['kronik-test-tab-1', 'kronik-tab-0', 'kronik-tab-03', 'kronik-tab-', 'jc', null]) {
+        assert.equal(accountNumber('kronik', other), null, other);
+    }
+    assert.deepEqual(accountsOf('k', ['k-tab-10', 'k-tab-2', 'x-tab-1', 'jc']), ['k-tab-2', 'k-tab-10']);
+    assert.equal(nickFor(4, 'bender'), 'bender');
+    for (const bad of [null, 'tab-9', '../x', 'a b', 'Bender', 'al']) assert.equal(nickFor(4, bad), 'tab-4');
 });
 
 test('Herdr status maps to show, and a fresh session keeps chat while idle', () => {
@@ -39,7 +44,7 @@ const ctx = {
         ['guest', { jid: 'guest@elsewhere.org', affiliation: 'none' }],
     ]),
     ownIds: new Set(['mine-1']),
-    delegates: new Set(['tab-5']),
+    delegates: new Set(['w-tab-5@example.org']),
 };
 const roomMsg = (nick, body, extra = {}) => ({
     id: 'm1',
@@ -88,6 +93,8 @@ test('nick matching takes whole words and @mentions', () => {
     assert.ok(namesNick('@tab-1 please', 'tab-1'));
     assert.ok(!namesNick('tab-12 please', 'tab-1'));
     assert.ok(!namesNick('my-tab-1', 'tab-1'));
+    assert.ok(namesNick('Bender, can you look?', 'bender'));
+    assert.ok(!namesNick('a few benders', 'bender'));
 });
 
 test('pane text carries a marker with the sender and id', () => {

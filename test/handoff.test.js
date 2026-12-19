@@ -61,52 +61,43 @@ test('the queue delivers everything pending in one prompt, oldest first', async 
     assert.equal(pending('a-tab-1').length, 1);
 });
 
-test('findEmptyTab: a bare label, or a tab its agent exited from', () => {
+test('findEmptyTab: only a tab its agent exited from, with an idle shell', () => {
     const tabs = [
-        { tab_id: 't1', label: '1. Busy' },
-        { tab_id: 't2', label: '2. Review PR 3' },
+        { tab_id: 't1', label: 'bender: Busy' },
+        { tab_id: 't2', label: 'gizmo: PR 3' },
         { tab_id: 't3', label: '3.' },
-        { tab_id: 't4', label: '4. Logs' },
     ];
-    const panes = ['t1', 't2', 't3', 't4'].map((t) => ({ tab_id: t, pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
+    const panes = tabs.map(({ tab_id: t }) => ({ tab_id: t, pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
     const idle = () => true;
-    const none = () => false;
-    assert.equal(findEmptyTab(tabs, panes, 10, () => true, none, idle).tab.tab_id, 't3');
-    // Tab 2's agent exited from it; tab 4's account last left another tab.
-    const vacated = (n, tab) => (n === 2 && tab.tab_id === 't2') || (n === 4 && tab.tab_id === 'elsewhere');
-    assert.equal(findEmptyTab(tabs, panes, 10, () => true, vacated, idle).tab.tab_id, 't2');
-    // Not while another tab with that number has an agent.
-    const mine = [...tabs, { tab_id: 't5', label: '2. Mine' }];
-    const minePanes = [...panes, { tab_id: 't5', pane_id: 'pt5', agent: 'claude' }];
-    assert.equal(findEmptyTab(mine, minePanes, 10, () => true, vacated, idle).tab.tab_id, 't3');
-    // Not while an agent runs there, nor without an idle shell.
-    assert.equal(findEmptyTab(tabs.slice(0, 1), panes, 10, () => true, () => true, idle), null);
-    assert.equal(findEmptyTab(tabs.slice(1, 2), panes, 10, () => true, vacated, () => false), null);
+    const vacated = (tab) => tab.tab_id !== 't3';
+    assert.equal(findEmptyTab(tabs, panes, vacated, idle).tab.tab_id, 't2');
+    assert.equal(findEmptyTab(tabs, panes, () => false, idle), null, "a bare number is the user's title like any other");
+    assert.equal(findEmptyTab(tabs, panes, vacated, () => false), null);
+    assert.equal(findEmptyTab(tabs, panes.map((p) => ({ ...p, focused: true })), vacated, idle), null);
 });
 
-test('a tab is vacated only when the agent Kronik started there exits', async () => {
+test('a tab is vacated only when the agent Kronik started there exits, until its title changes', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
-    const { noteStarted, markVacated, vacatedTab, dropVacated } = await import('../src/agents.js');
+    const { noteStarted, markVacated, isVacated, dropVacated } = await import('../src/agents.js');
+    const tab = (tab_id, label) => ({ tab_id, label });
     // An agent the user ran in tab 4 themselves.
-    markVacated('x-tab-4', 'wJ:t4', '4. My debugging');
-    assert.equal(vacatedTab('x-tab-4'), null);
-    noteStarted('x-tab-2', 'wJ:t2');
-    noteStarted('x-tab-3', 'wJ:t3');
-    assert.equal(vacatedTab('x-tab-2'), null, 'still running');
-    markVacated('x-tab-2', 'wJ:t2', '2. Done');
-    markVacated('x-tab-3', 'wJ:t3', '3. Done');
-    assert.deepEqual(vacatedTab('x-tab-2'), { tab: 'wJ:t2', label: '2. Done' });
-    dropVacated((tab) => tab !== 'wJ:t2');
-    assert.equal(vacatedTab('x-tab-2'), null);
-    assert.deepEqual(vacatedTab('x-tab-3'), { tab: 'wJ:t3', label: '3. Done' });
+    markVacated('wJ:t4', 'My debugging');
+    assert.equal(isVacated(tab('wJ:t4', 'My debugging')), false);
+    noteStarted('wJ:t2');
+    noteStarted('wJ:t3');
+    assert.equal(isVacated(tab('wJ:t2', 'gizmo: PR 2')), false, 'still running');
+    markVacated('wJ:t2', 'gizmo: PR 2');
+    markVacated('wJ:t3', 'bender: PR 3');
+    assert.equal(isVacated(tab('wJ:t2', 'gizmo: PR 2')), true);
+    assert.equal(isVacated(tab('wJ:t2', 'mine now')), false);
     // The user's own agent in tab 2 doesn't free it a second time.
-    noteStarted('x-tab-2', 'wJ:t2');
-    markVacated('x-tab-2', 'wJ:t2', '2. Done');
-    markVacated('x-tab-2', 'wJ:t2', '2. My debugging');
-    assert.deepEqual(vacatedTab('x-tab-2'), { tab: 'wJ:t2', label: '2. Done' });
+    markVacated('wJ:t2', 'mine now');
+    assert.equal(isVacated(tab('wJ:t2', 'mine now')), false);
+    dropVacated((id) => id !== 'wJ:t2');
+    assert.equal(isVacated(tab('wJ:t2', 'gizmo: PR 2')), false);
     // A new handoff to tab 3 takes it again.
-    noteStarted('x-tab-3', 'wJ:t3');
-    assert.equal(vacatedTab('x-tab-3'), null);
+    noteStarted('wJ:t3');
+    assert.equal(isVacated(tab('wJ:t3', 'bender: PR 3')), false);
 });
 
 test('stoppedJobs: a stopped child, none, or unknown', async () => {

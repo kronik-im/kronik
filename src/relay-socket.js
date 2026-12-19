@@ -5,7 +5,7 @@
 // One JSON object per line each way, and one request per connection:
 //
 //   {"method": "handoff", "params": {"ref": "PR 2", "model": "opus"}}
-//   {"ok": true, "result": {"tab": "2.", "pane": "wJ:p2", "nick": "tab-2", "output": "..."}}
+//   {"ok": true, "result": {"tab": "gizmo: PR 2", "pane": "wJ:p2", "nick": "gizmo", "output": "..."}}
 //   {"ok": false, "error": {"exit": 3, "message": "..."}}
 //
 // `exit` is the code the command would have exited with.
@@ -17,6 +17,7 @@
 import { createConnection, createServer } from 'node:net';
 import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { accountNumber } from './naming.js';
 
 export const MAX_LINE = 64 * 1024;
 // A client gets this long to send its request line, and a socket this many
@@ -183,16 +184,10 @@ export function socketDirs(root) {
     }
 }
 
-/**
- * The accounts that get a socket: those named <prefix>-tab-<n>, for each
- * configured workspace's prefix and n from 1 to max_tabs.
- */
+/** The accounts that get a socket: every agent account of the configured workspaces. */
 export function socketAccounts(config, accountNames) {
-    const prefixes = new Set(Object.entries(config.workspaces).map(([k, ws]) => ws?.account_prefix ?? k.toLowerCase()));
-    return accountNames.filter((name) => {
-        const m = name.match(/^(.+)-tab-(\d+)$/);
-        return m && prefixes.has(m[1]) && Number(m[2]) >= 1 && Number(m[2]) <= config.max_tabs;
-    });
+    const prefixes = Object.entries(config.workspaces).map(([k, ws]) => ws?.account_prefix ?? k.toLowerCase());
+    return accountNames.filter((name) => prefixes.some((p) => accountNumber(p, name) !== null));
 }
 
 /** The answer for a request that failed, with the command's exit code. */

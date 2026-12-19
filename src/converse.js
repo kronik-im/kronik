@@ -59,7 +59,7 @@ export function visibleAccounts() {
     }
 }
 
-/** An account's config file: owner, the send policy's rooms, the restricted socket's dir if it names one. */
+/** An account's config file: its nick, owner, the send policy's rooms, the restricted socket's dir if it names one. */
 export function accountConfig(account, accounts = visibleAccounts()) {
     const a = accounts.find((x) => x.name === account);
     // Configs that can be read and lack the account mean it's gone.
@@ -75,6 +75,7 @@ export function accountConfig(account, accounts = visibleAccounts()) {
     return {
         name: a.name,
         jid: a.jid,
+        nick: typeof cfg.nick === 'string' ? cfg.nick.trim() : null,
         owner: cfg.owner ?? null,
         // Not a pattern, such as the one that lets it into breakout rooms.
         room: cfg.policy?.rooms?.find((r) => !r.includes('*')) ?? null,

@@ -15,13 +15,15 @@ const script = (path, body) => {
     chmodSync(path, 0o755);
 };
 
-// Herdr with one workspace, "Test", whose tab 2 is this one, and tab 3 has no number.
+// Herdr with one workspace, "Test", whose tab t2 is this one.
 const herdr = {
-    'tab get w1:t2': { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: '2. Something' } },
+    'tab get w1:t2': { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: 'Something' } },
     'tab get w1:t3': { tab: { tab_id: 'w1:t3', workspace_id: 'w1', label: 'Notes' } },
     'tab get w2:t1': { tab: { tab_id: 'w2:t1', workspace_id: 'w2', label: '1.' } },
     'workspace get w1': { workspace: { workspace_id: 'w1', label: 'Test' } },
     'workspace get w2': { workspace: { workspace_id: 'w2', label: 'Other' } },
+    'tab list': { tabs: [{ tab_id: 'w1:t2', workspace_id: 'w1', label: 'Something' }] },
+    'pane list': { panes: [] },
     'workspace list': { workspaces: [{ workspace_id: 'w1', label: 'Test' }, { workspace_id: 'w2', label: 'Other' }] },
 };
 script(
@@ -284,7 +286,6 @@ test('the backend is the block\'s, the workspace\'s before the top one\'s, and t
 test('outside a Kronik workspace it says why and exits non-zero', () => {
     const cases = [
         [{ HERDR_TAB_ID: 'w2:t1' }, /isn't set up for workspace "Other"/],
-        [{ HERDR_TAB_ID: 'w1:t3' }, /tab "Notes" has no number/],
         [{ HERDR_ENV: '' }, /not in a Herdr tab/],
     ];
     for (const [env, why] of cases) {
@@ -294,8 +295,8 @@ test('outside a Kronik workspace it says why and exits non-zero', () => {
     }
     // No converse account for the tab.
     const { status, stderr } = run(['claude'], { KRONIK_CONFIG_DIR: newConfig({ workspaces: { Test: { account_prefix: 'nope' } } }) });
-    assert.equal(status, 1);
-    assert.match(stderr, /no converse account nope-tab-2/);
+    assert.equal(status, 3);
+    assert.match(stderr, /no converse account nope-tab-N for workspace "Test"/);
     assert.equal(run([]).status, 2);
 });
 

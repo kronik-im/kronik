@@ -25,8 +25,8 @@ import * as converse from './converse.js';
 import { agentForTab } from './agents.js';
 import { gitDirs, isDir, under } from './paths.js';
 import { shq } from './handoff.js';
-import { loadConfig, workspaceConfig, sandboxSettings, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
-import { tabNumber, accountFor } from './naming.js';
+import { loadConfig, sandboxSettings, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
+import { accountNumber } from './naming.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS = {
@@ -51,22 +51,13 @@ function onPath(name, path = '') {
     return null;
 }
 
-/** The agent for this tab, from Herdr and Kronik's config. Throws why there is none. */
+/** The agent for this tab, which gets an account if it has none. Throws why there is none. */
 function tabAgent(env) {
     if (env.HERDR_ENV !== '1' || !env.HERDR_TAB_ID) throw new Error('not in a Herdr tab, so there is no account to sandbox an agent with');
     const config = loadConfig();
-    const agent = agentForTab(env.HERDR_TAB_ID, { config });
+    const agent = agentForTab(env.HERDR_TAB_ID, { config, assign: true });
     if (agent) return agent;
-    // Why not.
-    const tab = herdr.getTab(env.HERDR_TAB_ID);
-    const workspace = herdr.getWorkspace(tab.workspace_id);
-    const ws = workspaceConfig(config, workspace);
-    if (!ws) throw new Error(notSetUp(config, workspace));
-    const n = tabNumber(tab.label);
-    if (n === null || n > config.max_tabs) {
-        throw new Error(`tab "${tab.label}" has no number up to ${config.max_tabs}, so it has no XMPP account`);
-    }
-    throw new Error(`there is no converse account ${accountFor(ws.account_prefix, n)} for tab "${tab.label}"`);
+    throw new Error(notSetUp(config, herdr.getWorkspace(herdr.getTab(env.HERDR_TAB_ID).workspace_id)));
 }
 
 /**
@@ -166,7 +157,6 @@ async function grantConverse(g, agent) {
     // see why a send or join failed, its own or a teammate's. Only the logs:
     // the rest of each account's state stays out.
     const accounts = join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'converse/accounts');
-    const mine = new RegExp(`^${ws.account_prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-tab-\\d+$`);
     let names = [];
     try {
         names = readdirSync(accounts);
@@ -175,7 +165,7 @@ async function grantConverse(g, agent) {
     }
     for (const name of names) {
         const log = join(accounts, name, 'daemon.log');
-        if (!mine.test(name) || !existsSync(log) || !lstatSync(log).isFile()) continue;
+        if (accountNumber(ws.account_prefix, name) === null || !existsSync(log) || !lstatSync(log).isFile()) continue;
         g.readOnly(log);
         if (name === account) g.env.CONVERSE_LOG = log;
     }
@@ -206,11 +196,11 @@ function grantKronik(g, agent) {
 }
 
 // Every agent of a workspace sees one dir to hand files to the others,
-// read-only, with only its own part (tab-N) writable on top. It sits at its
+// read-only, with only its own part (its name) writable on top. It sits at its
 // host path inside the sandbox too, so a posted path opens as it is.
 function grantShared(g, agent) {
     const group = join(stateDir(), 'shared', agent.ws.account_prefix);
-    const own = join(group, `tab-${agent.n}`);
+    const own = join(group, agent.nick);
     mkdirSync(own, { recursive: true, mode: 0o700 });
     g.ref.push(group);
     g.rw.push(own);

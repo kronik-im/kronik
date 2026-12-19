@@ -6,8 +6,8 @@
 // in ms. In files, so that a restarted relay still knows a running agent's
 // start.
 //
-// The agents it handed work to are a file each, handoffs/<account>/<nick>.json,
-// since an agent may run several handoffs at once.
+// The agents it handed work to are a file each, handoffs/<account>/<theirs>.json,
+// by their accounts, since an agent may run several handoffs at once.
 
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,13 +32,11 @@ export function beginRun(account, { pane, tab, since = Date.now() }) {
 
 /**
  * Start a run for each of `agents`, all those Herdr shows now (see allAgents),
- * whose account is in none. Two tabs with one number share an account: its
- * run stays while its pane is one of theirs.
+ * whose account is in none.
  */
 export function ensureRuns(agents) {
-    for (const [account, own] of Map.groupBy(agents, (a) => a.account)) {
-        if (own.some((a) => inRun(account, a.pane.pane_id))) continue;
-        beginRun(account, { pane: own[0].pane.pane_id, tab: own[0].tab.tab_id });
+    for (const { account, pane, tab } of agents) {
+        if (!inRun(account, pane.pane_id)) beginRun(account, { pane: pane.pane_id, tab: tab.tab_id });
     }
 }
 
@@ -56,10 +54,10 @@ export function endRuns(keep) {
     }
 }
 
-/** The agent running as `account` handed work to the agent `nick`. */
-export function recordDelegate(account, nick) {
-    if (account) writeState(recordFile(delegatesDir(account), nick), true);
+/** The agent running as `account` handed work to the one running as `to`. */
+export function recordDelegate(account, to) {
+    if (account) writeState(recordFile(delegatesDir(account), to), true);
 }
 
-/** The nicks of the agents that the account's agent handed work to. */
-export const delegatesOf = (account) => new Set(readRecords(delegatesDir(account)).map(([nick]) => nick));
+/** The accounts of the agents that the account's agent handed work to. */
+export const delegatesOf = (account) => new Set(readRecords(delegatesDir(account)).map(([to]) => to));

@@ -15,15 +15,15 @@ const { enqueue, flush } = await import('../src/queue.js');
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
 test('a new run forgets the earlier delegates and undelivered room posts, not direct messages', () => {
-    recordDelegate('a-tab-3', 'tab-5');
-    recordDelegate('a-tab-1', 'tab-3');
+    recordDelegate('a-tab-3', 'a-tab-5');
+    recordDelegate('a-tab-1', 'a-tab-3');
     const since = Date.parse('2026-12-19T19:37:00Z');
     enqueue('a-tab-3', '1', 'old post', { postedAt: '2026-12-14T10:00:00Z' });
     enqueue('a-tab-3', '2', 'dm');
     enqueue('a-tab-3', '3', 'new post', { postedAt: '2026-12-19T19:37:01Z' });
     beginRun('a-tab-3', { pane: 'p3', tab: 't3', since });
     assert.equal(delegatesOf('a-tab-3').size, 0);
-    assert.deepEqual([...delegatesOf('a-tab-1')], ['tab-3']);
+    assert.deepEqual([...delegatesOf('a-tab-1')], ['a-tab-3']);
     const got = [];
     flush('a-tab-3', (t) => got.push(...t.split('\n')));
     assert.deepEqual(got.sort(), ['dm', 'new post']);
@@ -34,7 +34,7 @@ const agent = (account, pane, tab) => ({ account, pane: { pane_id: pane }, tab: 
 test('a run lasts until its agent is gone or another pane has the agent', () => {
     const since = Date.parse('2026-12-19T19:37:00Z');
     beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
-    recordDelegate('b-tab-1', 'tab-2');
+    recordDelegate('b-tab-1', 'b-tab-2');
     ensureRuns([agent('b-tab-1', 'p1', 't1')]);
     assert.equal(runSince('b-tab-1'), since);
     assert.equal(delegatesOf('b-tab-1').size, 1);
@@ -48,15 +48,6 @@ test('a run lasts until its agent is gone or another pane has the agent', () => 
     beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
     ensureRuns([agent('b-tab-1', 'p7', 't7')]);
     assert.ok(runSince('b-tab-1') > since);
-});
-
-test('two tabs with one number keep the run of the account they share', () => {
-    const since = Date.parse('2026-12-19T19:37:00Z');
-    beginRun('c-tab-1', { pane: 'p2', tab: 't2', since });
-    recordDelegate('c-tab-1', 'tab-5');
-    ensureRuns([agent('c-tab-1', 'p1', 't1'), agent('c-tab-1', 'p2', 't2')]);
-    assert.equal(runSince('c-tab-1'), since);
-    assert.equal(delegatesOf('c-tab-1').size, 1);
 });
 
 const ROOM = 'test@muc.example.org';
@@ -73,14 +64,17 @@ function fakeWorld(name, { unseen, delegates }) {
     writeFileSync(join(dir, 'account.json'), JSON.stringify({ owner: 'me@example.org', policy: { rooms: [ROOM] } }));
     const handoffs = join(state, 'handoffs', 'test-tab-1');
     mkdirSync(handoffs, { recursive: true });
-    for (const nick of delegates) writeFileSync(join(handoffs, `${nick}.json`), '{}');
+    for (const account of delegates) writeFileSync(join(handoffs, `${account}.json`), '{}');
+    mkdirSync(join(state, 'tabs'));
+    writeFileSync(join(state, 'tabs', 't1.json'), JSON.stringify({ account: 'test-tab-1', at: 1 }));
+    writeFileSync(join(state, 'tabs-seeded.json'), '{"at":1}');
     const script = (cmd, body) => {
         writeFileSync(join(dir, cmd), `#!/usr/bin/env node\n${body}`);
         chmodSync(join(dir, cmd), 0o755);
         return join(dir, cmd);
     };
     const pane = { pane_id: 'p1', tab_id: 't1', workspace_id: 'w1', agent: 'codex', agent_status: 'idle' };
-    const tab = { tab_id: 't1', workspace_id: 'w1', label: '1. Task' };
+    const tab = { tab_id: 't1', workspace_id: 'w1', label: 'Task' };
     const workspace = { workspace_id: 'w1', label: 'Test' };
     const herdr = {
         'workspace list': { workspaces: [workspace] },
@@ -106,7 +100,7 @@ function fakeWorld(name, { unseen, delegates }) {
     const converseBin = script(
         'converse',
         `const print = (l) => l.forEach((x) => console.log(JSON.stringify(x)));\nconst a = process.argv.slice(2);\n` +
-            `if (a[0] === 'accounts') print([{ name: 'test-tab-1', config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'test-tab-1@example.org' }]);\n` +
+            `if (a[0] === 'accounts') print(['1', '5'].map((n) => ({ name: 'test-tab-' + n, config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'tab-' + n + '@example.org' })));\n` +
             `if (a[0] === 'rooms') print(${JSON.stringify(occupants)});\n` +
             `if (a[0] === 'watch') { require('fs').appendFileSync(${JSON.stringify(join(dir, 'watches'))}, process.pid + '\\n'); print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
     );
@@ -160,7 +154,7 @@ const DAY = 86_400_000;
 test('an agent the user starts after days offline gets no old room posts, only the direct message', async () => {
     const now = Date.now();
     const world = fakeWorld('fresh', {
-        delegates: ['tab-5'],
+        delegates: ['test-tab-5'],
         unseen: [
             { nick: 'tab-2', body: 'tab-1: please merge', time: iso(now - 5 * DAY) },
             { nick: 'tab-5', body: 'Opened PR 9', time: iso(now - DAY) },
@@ -175,7 +169,7 @@ test('an agent the user starts after days offline gets no old room posts, only t
 test('a running agent gets what was posted while the relay was down, and since its handoff began', async () => {
     const now = Date.now();
     const world = fakeWorld('running', {
-        delegates: ['tab-5'],
+        delegates: ['test-tab-5'],
         unseen: [
             { nick: 'tab-2', body: 'tab-1: before', time: iso(now - 3 * 3_600_000) },
             { nick: 'tab-2', body: 'tab-1: after', time: iso(now - 3_600_000) },
@@ -187,7 +181,7 @@ test('a running agent gets what was posted while the relay was down, and since i
 });
 
 test("Herdr's events start and end a run", () => {
-    const world = fakeWorld('events', { delegates: ['tab-5'], unseen: [] });
+    const world = fakeWorld('events', { delegates: ['test-tab-5'], unseen: [] });
     // A relay that is "running" already, so that the hook starts none.
     writeFileSync(join(world.env.KRONIK_STATE_DIR, 'relay.pid'), String(process.pid));
     const since = () => JSON.parse(readFileSync(world.runFile, 'utf8')).since;
@@ -202,6 +196,7 @@ test("Herdr's events start and end a run", () => {
     world.setRun(1);
     world.hook('tab.closed', { tab_id: 't1' });
     assert.ok(!existsSync(world.runFile));
+    assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'tabs', 't1.json')), 'and frees its account');
 });
 
 test("an idle event before the agent is detected types none of an earlier agent's posts", () => {

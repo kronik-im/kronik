@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { allAgents, tabForAccount } from './agents.js';
+import { assignRunning } from './accounts.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
 import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
@@ -153,11 +154,10 @@ export function claudeDraft(screen) {
 }
 
 // What the relay does for each tab request from `agent`, the asker's own tab.
-// The label keeps the tab's own number, whatever the label holds now, so an
-// agent can't take another tab's number and with it that tab's account.
+// The title always starts with the asker's own name.
 const TAB_REQUESTS = {
     rename: (agent, { label = '' }) => {
-        const newLabel = composeLabel(`${agent.n}.`, label);
+        const newLabel = composeLabel(agent.nick, label);
         herdr.renameTab(agent.tab.tab_id, newLabel);
         return { label: newLabel };
     },
@@ -169,7 +169,7 @@ const TAB_REQUESTS = {
 export function answerTabRequest(account, method, params, tabFor = tabForAccount) {
     if (!Object.hasOwn(TAB_REQUESTS, method)) throw new Error(`"${method}" is not a tab request`);
     const agent = tabFor(account);
-    if (!agent) throw new Error(`no tab is numbered for ${account} in its workspace`);
+    if (!agent) throw new Error(`no tab has the account ${account}`);
     return TAB_REQUESTS[method](agent, params);
 }
 
@@ -267,6 +267,8 @@ export async function runRelay() {
     const occupants = new Map(); // "account room" -> { at, map }
     const ownIds = new Map(); // account -> Set
     const sockets = new Map(); // account -> server, or null while it starts
+    const jids = new Map(); // account -> its JID
+    const refused = new Set(); // ids of the tabs told they get no account
     let handoffs = Promise.resolve();
     let syncing = Promise.resolve();
     let stopping = false;
@@ -325,7 +327,7 @@ export async function runRelay() {
             breakouts,
             occupants: occupantsFor(agent, breakouts.has(conversation) ? conversation : agent.room, msg.nick),
             ownIds: ownIdsFor(agent, msg.reply_to),
-            delegates: delegatesOf(account),
+            delegates: new Set([...delegatesOf(account)].map((a) => jids.get(a)).filter(Boolean)),
             since: runSince(account),
         };
         const why = relayReason(msg, ctx);
@@ -406,6 +408,11 @@ export async function runRelay() {
             syncing = syncing
                 .then(() => syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }))
                 .catch((e) => log(`sockets: ${e.message}`));
+            for (const a of accounts) if (a.jid) jids.set(a.name, a.jid.toLowerCase());
+            for (const { tab, error } of assignRunning({ accounts })) {
+                if (!refused.has(tab.tab_id)) log(`tab "${tab.label}" (${tab.tab_id}) has an agent but no account: ${error.message}`);
+                refused.add(tab.tab_id);
+            }
             current = allAgents({ accounts });
             // Before any watch prints what an account missed.
             ensureRuns(current);
