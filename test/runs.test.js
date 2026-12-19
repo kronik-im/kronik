@@ -1,0 +1,215 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = mkdtempSync(join(tmpdir(), 'kronik-runs-'));
+process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+process.env.KRONIK_STATE_DIR = join(root, 'state');
+
+const { beginRun, ensureRuns, runSince, endRuns, recordDelegate, delegatesOf } = await import('../src/runs.js');
+const { enqueue, flush } = await import('../src/queue.js');
+const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
+
+test('a new run forgets the earlier delegates and undelivered room posts, not direct messages', () => {
+    recordDelegate('a-tab-3', 'tab-5');
+    recordDelegate('a-tab-1', 'tab-3');
+    const since = Date.parse('2026-12-19T19:37:00Z');
+    enqueue('a-tab-3', '1', 'old post', { postedAt: '2026-12-14T10:00:00Z' });
+    enqueue('a-tab-3', '2', 'dm');
+    enqueue('a-tab-3', '3', 'new post', { postedAt: '2026-12-19T19:37:01Z' });
+    beginRun('a-tab-3', { pane: 'p3', tab: 't3', since });
+    assert.equal(delegatesOf('a-tab-3').size, 0);
+    assert.deepEqual([...delegatesOf('a-tab-1')], ['tab-3']);
+    const got = [];
+    flush('a-tab-3', (t) => got.push(...t.split('\n')));
+    assert.deepEqual(got.sort(), ['dm', 'new post']);
+});
+
+const agent = (account, pane, tab) => ({ account, pane: { pane_id: pane }, tab: { tab_id: tab } });
+
+test('a run lasts until its agent is gone or another pane has the agent', () => {
+    const since = Date.parse('2026-12-19T19:37:00Z');
+    beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
+    recordDelegate('b-tab-1', 'tab-2');
+    ensureRuns([agent('b-tab-1', 'p1', 't1')]);
+    assert.equal(runSince('b-tab-1'), since);
+    assert.equal(delegatesOf('b-tab-1').size, 1);
+    endRuns((run) => run.pane !== 'other');
+    assert.equal(runSince('b-tab-1'), since);
+    endRuns((run) => run.pane !== 'p1');
+    assert.equal(runSince('b-tab-1'), null);
+    ensureRuns([agent('b-tab-1', 'p1', 't1')]);
+    assert.ok(runSince('b-tab-1') > since);
+    assert.equal(delegatesOf('b-tab-1').size, 0);
+    beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
+    ensureRuns([agent('b-tab-1', 'p7', 't7')]);
+    assert.ok(runSince('b-tab-1') > since);
+});
+
+test('two tabs with one number keep the run of the account they share', () => {
+    const since = Date.parse('2026-12-19T19:37:00Z');
+    beginRun('c-tab-1', { pane: 'p2', tab: 't2', since });
+    recordDelegate('c-tab-1', 'tab-5');
+    ensureRuns([agent('c-tab-1', 'p1', 't1'), agent('c-tab-1', 'p2', 't2')]);
+    assert.equal(runSince('c-tab-1'), since);
+    assert.equal(delegatesOf('c-tab-1').size, 1);
+});
+
+const ROOM = 'test@muc.example.org';
+const iso = (ms) => new Date(ms).toISOString();
+
+// A workspace with one agent, in tab 1, and what its account hasn't seen.
+// `converse watch` prints that and stays, as the real one does.
+function fakeWorld(name, { unseen, delegates }) {
+    const dir = join(root, name);
+    const state = join(dir, 'state');
+    mkdirSync(join(dir, 'config'), { recursive: true });
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(dir, 'config', 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    writeFileSync(join(dir, 'account.json'), JSON.stringify({ owner: 'me@example.org', policy: { rooms: [ROOM] } }));
+    writeFileSync(join(state, 'handoffs.json'), JSON.stringify({ 'test-tab-1': delegates }));
+    const script = (cmd, body) => {
+        writeFileSync(join(dir, cmd), `#!/usr/bin/env node\n${body}`);
+        chmodSync(join(dir, cmd), 0o755);
+        return join(dir, cmd);
+    };
+    const pane = { pane_id: 'p1', tab_id: 't1', workspace_id: 'w1', agent: 'codex', agent_status: 'idle' };
+    const tab = { tab_id: 't1', workspace_id: 'w1', label: '1. Task' };
+    const workspace = { workspace_id: 'w1', label: 'Test' };
+    const herdr = {
+        'workspace list': { workspaces: [workspace] },
+        'workspace get': { workspace },
+        'tab list': { tabs: [tab] },
+        'tab get': { tab },
+        'pane list': { panes: [pane] },
+        'pane get': { pane },
+        'agent prompt': {},
+    };
+    const prompts = join(dir, 'prompts');
+    writeFileSync(prompts, '');
+    const herdrBin = script(
+        'herdr',
+        `const a = process.argv.slice(2);\nif (a[1] === 'prompt') require('fs').appendFileSync(${JSON.stringify(prompts)}, a[3] + '\\n');\n` +
+            `console.log(JSON.stringify({ result: ${JSON.stringify(herdr)}[a.slice(0, 2).join(' ')] }));\n`,
+    );
+    const msgs = unseen.map((m, i) => ({
+        type: 'message',
+        message: { id: `m${i}`, conversation: ROOM, from: `${ROOM}/${m.nick}`, direction: 'incoming', ...m },
+    }));
+    const occupants = ['tab-1', 'tab-2', 'tab-5'].map((nick) => ({ nick, jid: `${nick}@example.org`, affiliation: 'member' }));
+    const converseBin = script(
+        'converse',
+        `const print = (l) => l.forEach((x) => console.log(JSON.stringify(x)));\nconst a = process.argv.slice(2);\n` +
+            `if (a[0] === 'accounts') print([{ name: 'test-tab-1', config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'test-tab-1@example.org' }]);\n` +
+            `if (a[0] === 'rooms') print(${JSON.stringify(occupants)});\n` +
+            `if (a[0] === 'watch') { print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
+    );
+    const env = {
+        ...process.env,
+        KRONIK_STATE_DIR: state,
+        KRONIK_CONFIG_DIR: join(dir, 'config'),
+        KRONIK_RUNTIME_DIR: join(dir, 'run'),
+        HERDR_BIN_PATH: herdrBin,
+        KRONIK_CONVERSE_BIN: converseBin,
+    };
+    const runFile = join(state, 'runs', 'test-tab-1.json');
+    return {
+        env,
+        runFile,
+        setRun: (since) => {
+            mkdirSync(join(state, 'runs'), { recursive: true });
+            writeFileSync(runFile, JSON.stringify({ since, pane: 'p1', tab: 't1' }));
+        },
+        hook: (event, data) =>
+            execFileSync(process.execPath, [kronik, 'hook'], {
+                env: { ...env, HERDR_PLUGIN_EVENT: event, HERDR_PLUGIN_EVENT_JSON: JSON.stringify({ data }) },
+                stdio: 'pipe',
+            }),
+        typed: () => readFileSync(prompts, 'utf8').trim().split('\n').filter(Boolean),
+        // Run the relay until it has typed `last`; what it typed.
+        relay: async (last) => {
+            const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+            let log = '';
+            child.stdout.on('data', (d) => (log += d));
+            try {
+                const end = Date.now() + 15_000;
+                while (!readFileSync(prompts, 'utf8').includes(last)) {
+                    if (Date.now() > end) assert.fail(`the relay never typed it:\n${log}`);
+                    await new Promise((r) => setTimeout(r, 50));
+                }
+            } finally {
+                const exited = new Promise((r) => child.once('exit', r));
+                child.kill();
+                await exited;
+            }
+            return readFileSync(prompts, 'utf8').trim().split('\n').filter(Boolean);
+        },
+    };
+}
+
+const DAY = 86_400_000;
+
+test('an agent the user starts after days offline gets no old room posts, only the direct message', async () => {
+    const now = Date.now();
+    const world = fakeWorld('fresh', {
+        delegates: ['tab-5'],
+        unseen: [
+            { nick: 'tab-2', body: 'tab-1: please merge', time: iso(now - 5 * DAY) },
+            { nick: 'tab-5', body: 'Opened PR 9', time: iso(now - DAY) },
+            { conversation: 'me@example.org', from: 'me@example.org/phone', body: 'a word', time: iso(now - DAY) },
+            { nick: 'tab-5', body: 'Opened PR 10', time: iso(now + 60_000) },
+            { nick: 'tab-2', body: 'tab-1: hello', time: iso(now + 60_000) },
+        ],
+    });
+    assert.deepEqual(await world.relay('[room tab-2 m4]: tab-1: hello'), ['[dm me m2]: a word', '[room tab-2 m4]: tab-1: hello']);
+});
+
+test('a running agent gets what was posted while the relay was down, and since its handoff began', async () => {
+    const now = Date.now();
+    const world = fakeWorld('running', {
+        delegates: ['tab-5'],
+        unseen: [
+            { nick: 'tab-2', body: 'tab-1: before', time: iso(now - 3 * 3_600_000) },
+            { nick: 'tab-2', body: 'tab-1: after', time: iso(now - 3_600_000) },
+            { nick: 'tab-5', body: 'Opened PR 9', time: iso(now - 3_600_000) },
+        ],
+    });
+    world.setRun(now - 2 * 3_600_000);
+    assert.deepEqual(await world.relay('[room tab-5 m2]: Opened PR 9'), ['[room tab-2 m1]: tab-1: after', '[room tab-5 m2]: Opened PR 9']);
+});
+
+test("Herdr's events start and end a run", () => {
+    const world = fakeWorld('events', { delegates: ['tab-5'], unseen: [] });
+    // A relay that is "running" already, so that the hook starts none.
+    writeFileSync(join(world.env.KRONIK_STATE_DIR, 'relay.pid'), String(process.pid));
+    const since = () => JSON.parse(readFileSync(world.runFile, 'utf8')).since;
+    world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
+    const first = since();
+    assert.ok(first > Date.now() - 10_000);
+    assert.equal(JSON.parse(readFileSync(join(world.env.KRONIK_STATE_DIR, 'handoffs.json'), 'utf8'))['test-tab-1'], undefined);
+    world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
+    assert.equal(since(), first, 'detecting it again changes nothing');
+    world.hook('pane.agent_detected', { pane_id: 'p1', released: true });
+    assert.ok(!existsSync(world.runFile));
+    world.setRun(1);
+    world.hook('tab.closed', { tab_id: 't1' });
+    assert.ok(!existsSync(world.runFile));
+});
+
+test("an idle event before the agent is detected types none of an earlier agent's posts", () => {
+    const world = fakeWorld('idle', { delegates: [], unseen: [] });
+    const state = world.env.KRONIK_STATE_DIR;
+    writeFileSync(join(state, 'relay.pid'), String(process.pid));
+    mkdirSync(join(state, 'queue', 'test-tab-1'), { recursive: true });
+    const queue = (id, postedAt) =>
+        writeFileSync(join(state, 'queue', 'test-tab-1', `${id}.json`), JSON.stringify({ id, text: id, postedAt }));
+    queue('1-post', iso(Date.now() - 5 * DAY));
+    queue('2-dm');
+    world.hook('pane.agent_status_changed', { pane_id: 'p1', agent_status: 'idle' });
+    assert.deepEqual(world.typed(), ['2-dm']);
+    assert.ok(existsSync(world.runFile));
+});

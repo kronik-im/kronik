@@ -8,11 +8,12 @@ import { stateDir } from './config.js';
 
 const dir = (account) => join(stateDir(), 'queue', account);
 
-export function enqueue(account, id, text) {
+/** Queue a message. `postedAt` is a room post's time, for {@link dropRoomPostsBefore}. */
+export function enqueue(account, id, text, { postedAt } = {}) {
     const d = dir(account);
     mkdirSync(d, { recursive: true });
     const name = `${Date.now().toString().padStart(15, '0')}-${id.replace(/[^\w-]/g, '_')}.json`;
-    writeFileSync(join(d, `.${name}`), JSON.stringify({ id, text }));
+    writeFileSync(join(d, `.${name}`), JSON.stringify({ id, text, postedAt }));
     renameSync(join(d, `.${name}`), join(d, name));
 }
 
@@ -23,6 +24,18 @@ export function pending(account) {
             .sort();
     } catch {
         return [];
+    }
+}
+
+/** Drop the queued room posts from before `since` (ms): they were for an earlier agent. */
+export function dropRoomPostsBefore(account, since) {
+    for (const f of pending(account)) {
+        const path = join(dir(account), f);
+        try {
+            if (Date.parse(JSON.parse(readFileSync(path, 'utf8')).postedAt) < since) rmSync(path, { force: true });
+        } catch {
+            // Delivered meanwhile, or junk, which flush removes.
+        }
     }
 }
 

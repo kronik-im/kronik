@@ -6,7 +6,8 @@ import * as herdr from './herdr.js';
 import { loadConfig } from './config.js';
 import { ensureRelay, deliverIfIdle } from './relay.js';
 import { bridgeStatus, agentGone } from './status.js';
-import { dropVacated } from './agents.js';
+import { allAgents, dropVacated } from './agents.js';
+import { ensureRuns, endRuns } from './runs.js';
 
 const onPath = (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
 
@@ -26,6 +27,14 @@ function startup() {
         if (live.size) dropVacated((tab) => live.has(tab));
     } catch {
         // Herdr can't say: keep them.
+    }
+    // Nor does it say that the agents in them are gone.
+    try {
+        const panes = herdr.listPanes();
+        const running = new Set(panes.filter((p) => p.agent).map((p) => p.pane_id));
+        if (panes.length) endRuns((run) => running.has(run.pane));
+    } catch {
+        // As above.
     }
 }
 
@@ -47,8 +56,9 @@ export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.e
             return;
         }
         case 'pane.agent_detected':
-            if (data.released) agentGone({ paneId: pane, exited: true });
-            else ensureRelay();
+            if (data.released) return agentGone({ paneId: pane, exited: true });
+            ensureRelay();
+            ensureRuns(allAgents());
             return;
         case 'pane.closed':
             agentGone({ paneId: pane });

@@ -131,7 +131,8 @@ way needs them from its launcher. The host shell in an agent's tab sits in its
 checkout, so a shell prompt that runs git honours that checkout's git config,
 which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
 
-State (presence, the relay's queue and log, who handed work to whom) is in
+State (presence, the relay's queue and log, who handed work to whom,
+when each agent started) is in
 `~/.local/state/kronik`, and the relay's sockets in
 `/run/user/<uid>/kronik/<account>/sock` (or `run/` in the state dir when
 there is no `/run/user/<uid>`). `kronik relay status` shows the

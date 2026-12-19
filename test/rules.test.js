@@ -68,6 +68,22 @@ test('the relay keeps out other talk, non-members, strangers and the agent itsel
     assert.equal(relayReason(dm, ctx), null);
 });
 
+test("room posts from before the agent started stay in the room, the user's direct messages don't", () => {
+    const since = Date.parse('2026-12-19T19:37:00.000Z');
+    const started = { ...ctx, since };
+    const before = { time: '2026-12-19T19:36:59.999Z' };
+    const after = { time: '2026-12-19T19:37:00.000Z' };
+    assert.equal(relayReason(roomMsg('tab-3', 'tab-1: please merge', before), started), null);
+    assert.equal(relayReason(roomMsg('tab-3', 'ok', { reply_to: 'mine-1', ...before }), started), null);
+    assert.equal(relayReason(roomMsg('tab-5', 'Opened PR 12', before), started), null);
+    assert.equal(relayReason(roomMsg('jc', 'tab-1: stop', before), started), null);
+    assert.equal(relayReason(roomMsg('tab-3', 'tab-1: please merge', after), started), 'named');
+    const dm = { id: 'd', conversation: 'jc@example.org', from: 'jc@example.org/x', direction: 'incoming', body: 'hi', ...before };
+    assert.equal(relayReason(dm, started), 'dm');
+    // Not known when it started: as if it always ran.
+    assert.equal(relayReason(roomMsg('tab-3', 'tab-1: please merge', before), { ...ctx, since: null }), 'named');
+});
+
 test('nick matching takes whole words and @mentions', () => {
     assert.ok(namesNick('@tab-1 please', 'tab-1'));
     assert.ok(!namesNick('tab-12 please', 'tab-1'));

@@ -12,8 +12,9 @@ import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, readState, writeState, socketPath } from './config.js';
+import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, socketPath } from './config.js';
 import { agentForTab, agentForAccount, vacatedTab, noteStarted } from './agents.js';
+import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { freeTabNumber, accountFor, nickFor, tabNumber, isBareLabel } from './naming.js';
 
 export class UsageError extends Error {}
@@ -216,13 +217,6 @@ function makeWorktree(repo, name) {
     return dir;
 }
 
-function recordDelegate(askerAccount, nick) {
-    if (!askerAccount) return;
-    const all = readState('handoffs.json', {});
-    all[askerAccount] = [...new Set([...(all[askerAccount] ?? []), nick])];
-    writeState('handoffs.json', all);
-}
-
 /**
  * The first free tab that has an account, no agent, and an unfocused pane at
  * a bare shell prompt: { tab, pane }, or null. A tab is free when the user
@@ -342,6 +336,7 @@ export async function handoff(opts, from = fromHere) {
 }
 
 async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
+    const since = Date.now();
     const { harness = 'claude', worktree = true, dryRun } = opts;
     const sender = asker?.nick ?? 'another agent';
     const names = new Set(accounts.map((a) => a.name));
@@ -411,6 +406,21 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     }
     if (worktreeDir) makeWorktree(repo, worktreeName);
     let tab, pane;
+    // Before the agent is launched, so that Herdr detecting it doesn't start
+    // a later run, which would leave out what is sent to it until then.
+    const launch = (command) => {
+        try {
+            beginRun(account, { pane: pane.pane_id, tab: tab.tab_id, since });
+        } catch (e) {
+            console.error(`kronik: couldn't note when the agent started: ${e.message}`);
+        }
+        try {
+            herdr.runInPane(pane.pane_id, command);
+        } catch (e) {
+            endRuns((run) => run.pane !== pane.pane_id); // Nothing was launched.
+            throw e;
+        }
+    };
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
@@ -425,17 +435,19 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         herdr.sendKeys(pane.pane_id, 'ctrl+c');
         await new Promise((r) => setTimeout(r, 300));
         // Its shell may be anywhere; Claude's --worktree needs the repo.
-        herdr.runInPane(pane.pane_id, `cd ${shq(repo)} && ${commandLine}`);
+        launch(`cd ${shq(repo)} && ${commandLine}`);
     } else {
         // The socket stays off the tab's own shell, which the user may type
         // in once the agent is gone: it's only on the agent's command line.
         const { KRONIK_SOCKET, ...tabEnv } = env;
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label, env: tabEnv }));
-        herdr.runInPane(pane.pane_id, commandLine);
+        launch(commandLine);
     }
     const bundledSandbox = ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
     const started = await agentStarted(pane.pane_id, { harness: bundledSandbox ? harness : undefined });
     if (!started) {
+        // Exited: an agent the user runs there later starts its own run.
+        if (started === false) endRuns((run) => run.pane !== pane.pane_id);
         const reason = started === null ? `Herdr did not detect ${harness} before the timeout` : `${harness} exited during startup`;
         throw new Error(`${reason} in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }

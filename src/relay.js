@@ -16,6 +16,7 @@ import * as converse from './converse.js';
 import { allAgents, tabForAccount } from './agents.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
+import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
 import { enqueue, flush, pending } from './queue.js';
 import { handoff, fromAgent, exitCodeFor } from './handoff.js';
 import { recordPresence, describe } from './status.js';
@@ -78,6 +79,12 @@ export function deliverIfIdle(account, paneId) {
     if (!pending(account).length) return 0;
     const pane = herdr.getPane(paneId);
     if (pane.agent_status !== 'idle' && pane.agent_status !== 'done') return 0;
+    // An agent may go idle before anything else noticed it: its run must start
+    // first, which drops the room posts left for an earlier agent.
+    if (!inRun(account, paneId)) {
+        ensureRuns(allAgents());
+        if (!pending(account).length) return 0;
+    }
     // The user may be halfway through typing a prompt, which the message
     // would be sent with: wait until they send it or clear it. The relay
     // tries again every few seconds. They can still start typing in the
@@ -313,11 +320,12 @@ export async function runRelay() {
             owner: agent.owner,
             occupants: occupantsFor(agent, msg.nick),
             ownIds: ownIdsFor(agent, msg.reply_to),
-            delegates: new Set(readState('handoffs.json', {})[account] ?? []),
+            delegates: delegatesOf(account),
+            since: runSince(account),
         };
         const why = relayReason(msg, ctx);
         if (!why) return;
-        enqueue(account, msg.id, formatForPane(msg, ctx));
+        enqueue(account, msg.id, formatForPane(msg, ctx), { postedAt: why === 'dm' ? undefined : msg.time });
         log(`${account}: queued ${msg.id} (${why})`);
         tryDeliver(agent);
     };
@@ -389,6 +397,8 @@ export async function runRelay() {
                 .then(() => syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }))
                 .catch((e) => log(`sockets: ${e.message}`));
             current = allAgents({ accounts });
+            // Before any watch prints what an account missed.
+            ensureRuns(current);
             herdrDown = 0;
         } catch (e) {
             log(`reconcile: ${e.message}`);
