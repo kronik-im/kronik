@@ -76,7 +76,8 @@ export function accountConfig(account, accounts = visibleAccounts()) {
         name: a.name,
         jid: a.jid,
         owner: cfg.owner ?? null,
-        room: cfg.policy?.rooms?.[0] ?? null,
+        // Not a pattern, such as the one that lets it into breakout rooms.
+        room: cfg.policy?.rooms?.find((r) => !r.includes('*')) ?? null,
         restrictedDir: cfg.restricted_dir ?? null,
     };
 }

@@ -118,3 +118,16 @@ test('presence without text leaves the message to the daemon, and empty text cle
             assert.equal(args(), '[presence][set][chat][][--account][ws-tab-3]');
         });
     }));
+
+test('the workspace room is the first one listed that is not a pattern', () => {
+    withDir((dir) => {
+        const config = join(dir, 'account.json');
+        const room = (rooms) => {
+            writeFileSync(config, JSON.stringify({ policy: { rooms } }));
+            return accountConfig('ws-tab-1', [{ name: 'ws-tab-1', config }]).room;
+        };
+        assert.equal(room(['ws-*@c.org', 'ws@c.org']), 'ws@c.org');
+        assert.equal(room(['ws@c.org', 'ws-*@c.org']), 'ws@c.org');
+        assert.equal(room(['ws-*@c.org']), null);
+    });
+});

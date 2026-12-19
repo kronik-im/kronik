@@ -59,8 +59,8 @@ Kronik does nothing until a workspace is listed in
 
 Tab `N` of a workspace uses the converse account `<account_prefix>-tab-N`
 (the prefix defaults to the label in lowercase), so create those accounts with
-`converse` first. Each account's config names the room (the send policy's
-first room) and the owner, and needs `"policy": { "presence": true }` for the
+`converse` first. Each account's config names the room (the first in
+`policy.rooms` that isn't a pattern) and the owner, and needs `"policy": { "presence": true }` for the
 status bridge. For breakout rooms, `policy.rooms` also lists
 `<room>-*@<service>` (such as `kronik-*@conference.example.org`), which needs
 a converse that takes such a pattern and has `rooms invite` and
