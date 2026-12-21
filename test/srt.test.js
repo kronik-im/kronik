@@ -624,6 +624,15 @@ test('arguments: the workspace when it is spelled like a path or names a dir, an
     assert.deepEqual(HARNESSES.claude.args({ ...given, skip: false, args: ['hi'] }), ['--append-system-prompt', 'n', '--add-dir=/d', 'hi']);
 });
 
+test('a pinned path that has become a link is refused, and any other link followed', () => {
+    const dir = mkdtempSync(join(root, 'p-'));
+    const link = join(dir, 'link');
+    mkdirSync(join(dir, 'real'));
+    symlinkSync(join(dir, 'real'), link);
+    assert.throws(() => new Policy([link]).readOnly(link), /has moved/);
+    assert.equal(new Policy([dir]).readOnly(link), join(dir, 'real'));
+});
+
 test('a writable file in a read-only directory is refused, as SRT would leave it read-only', () => {
     const policy = new Policy();
     const dir = mkdtempSync(join(root, 'p-'));

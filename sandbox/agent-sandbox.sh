@@ -296,6 +296,22 @@ fi
 [[ "${1:-}" == "--" ]] && shift
 WORKSPACE="$(realpath "$WORKSPACE")"
 [[ -d "$WORKSPACE" ]] || { echo "workspace not found: $WORKSPACE" >&2; exit 1; }
+# SANDBOX_PINNED, which `kronik sandbox` sets: the workspace, and directories
+# inferred from it, one a line. Each must be at that very path, with no link on
+# the way: another agent may be able to swap one for a link while this starts.
+check_pinned() {
+  local p
+  [[ -n "${SANDBOX_PINNED:-}" ]] || return 0
+  [[ "$WORKSPACE" == "${SANDBOX_PINNED%%$'\n'*}" ]] || { echo "the workspace has moved: it is $WORKSPACE now" >&2; exit 1; }
+  while IFS= read -r p; do
+    [[ "$(realpath "$p")" == "$p" ]] || { echo "$p has moved since this agent was to start there" >&2; exit 1; }
+  done <<< "$SANDBOX_PINNED"
+}
+# unmoved GIVEN REAL: fail if a pinned path led elsewhere when it was resolved.
+unmoved() {
+  [[ "$1" == "$2" || $'\n'"${SANDBOX_PINNED:-}"$'\n' != *$'\n'"$1"$'\n'* ]] || { echo "$1 has moved: it leads to $2 now" >&2; exit 1; }
+}
+check_pinned
 
 # No mount, read-only or writable, may be / or $HOME or a parent of it: that
 # would put the whole home back in.
@@ -409,7 +425,9 @@ note_link() {
 # are safe to share across parallel instances.
 if [[ -n "${PROJECT_ROOT:-}" ]]; then
   note_link "$PROJECT_ROOT"
+  given="$PROJECT_ROOT"
   PROJECT_ROOT="$(realpath "$PROJECT_ROOT")"
+  unmoved "$given" "$PROJECT_ROOT"
   [[ -d "$PROJECT_ROOT" ]] || { echo "PROJECT_ROOT not found: $PROJECT_ROOT" >&2; exit 1; }
   ! too_broad "$PROJECT_ROOT" || { echo "PROJECT_ROOT is too broad: $PROJECT_ROOT" >&2; exit 1; }
   binds+=( --ro-bind "$PROJECT_ROOT" "$PROJECT_ROOT" ); extra_dirs+=( "$PROJECT_ROOT" )
@@ -507,7 +525,9 @@ IFS=: read -r -a _ro_binds <<< "${RO_BINDS:-}"
 for p in "${_ro_binds[@]}"; do
   [[ -n "$p" ]] || continue
   note_link "$p"
+  given="$p"
   p="$(realpath "$p")"; [[ -e "$p" ]] || { echo "RO_BINDS entry not found: $p" >&2; exit 1; }
+  unmoved "$given" "$p"
   ! too_broad "$p" || { echo "RO_BINDS entry is too broad: $p" >&2; exit 1; }
   _mode[$p]=--ro-bind
   _protected_binds[$p]=1
@@ -517,7 +537,9 @@ _mode[$WORKSPACE]=--bind
 split_dirs "${RW_DIRS:-}"
 for d in "${_dirs[@]}"; do
   note_link "$d"
+  given="$d"
   d="$(realpath "$d")"; [[ -d "$d" ]] || { echo "RW_DIRS entry not found: $d" >&2; exit 1; }
+  unmoved "$given" "$d"
   ! too_broad "$d" || { echo "RW_DIRS entry is too broad: $d" >&2; exit 1; }
   [[ -z "${_protected_binds[$d]:-}" ]] || { echo "RW_DIRS conflicts with a protected RO_BINDS entry: $d" >&2; exit 1; }
   _mode[$d]=--bind; extra_dirs+=( "$d" )
@@ -1506,6 +1528,48 @@ if [[ "$(cat "${TIOCSTI_FILE:-/proc/sys/dev/tty/legacy_tiocsti}" 2>/dev/null || 
   echo "note: this kernel lets programs type into their terminal (TIOCSTI), so the agent runs in a session of its own and may not notice when the window is resized. On Linux 6.2 and later, \`sudo sysctl -w dev.tty.legacy_tiocsti=0\` avoids that." >&2
 fi
 
+# bwrap looks the pinned paths up by name again, so whether it mounted the right
+# ones can only be told in the sandbox, where a swap on the host can't change a
+# mount that is made: the agent starts only if each is a mount of what is there
+# now. The id alone won't do: through a link, the mount is made elsewhere, and
+# the name may show the right dir again, in the mount of the one around it.
+# id_at PATH: its device and inode, from one open file, so no swap of the path
+# can come between looking where it leads and what that is.
+id_at() {
+  local fd id
+  exec {fd}< "$1"
+  [[ "$(readlink "/proc/$BASHPID/fd/$fd")" == "$1" ]] || { echo "$1 has moved since this agent was to start there" >&2; exit 1; }
+  id="$(stat -Lc %d:%i "/proc/$BASHPID/fd/$fd")"
+  exec {fd}>&-
+  REPLY="$id"
+}
+mount_check=()
+if [[ -n "${SANDBOX_PINNED:-}" ]]; then
+  _pins=()
+  while IFS= read -r p; do
+    [[ -z "${_mode[$p]:-}" && "$p" != "${PROJECT_ROOT:-}" ]] || {
+      id_at "$p"
+      # As /proc/self/mountinfo writes it.
+      m="${p//\\/\\134}"; m="${m// /\\040}"; m="${m//$'\t'/\\011}"
+      _pins+=( "$p" "$REPLY" "$m" )
+    }
+  done <<< "$SANDBOX_PINNED"
+  # Not the agent's PATH, which has dirs agents can write.
+  # shellcheck disable=SC2016
+  mount_check=( /bin/sh -c '
+    mounted() {
+      [ "$(PATH=/usr/bin:/bin stat -c %d:%i "$1")" = "$2" ] || return 1
+      while read -r _ _ _ _ at _; do [ "$at" != "$3" ] || return 0; done < /proc/self/mountinfo
+      return 1
+    }
+    n=$1; shift
+    while [ "$n" -gt 0 ]; do
+      mounted "$1" "$2" "$3" || { echo "$1 has moved while the sandbox started" >&2; exit 1; }
+      shift 3; n=$((n - 1))
+    done
+    exec "$@"' sh "$(( ${#_pins[@]} / 3 ))" "${_pins[@]}" )
+fi
+
 exec "$BWRAP_COMMAND" \
   --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup \
   --hostname agent-sandbox \
@@ -1528,4 +1592,4 @@ exec "$BWRAP_COMMAND" \
   "${herdr_env[@]}" \
   --chdir "$WORKSPACE" \
   "${binds[@]}" \
-  "$AGENT_BIN" "${agent_args[@]}"
+  "${mount_check[@]}" "$AGENT_BIN" "${agent_args[@]}"

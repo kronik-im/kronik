@@ -82,13 +82,16 @@ If one does, don't hand it off. Tell the user which agent has it.
   room of your own, which the output names, so that talk stays out of the
   workspace room. Talk to it there. If the room can't be opened, the
   handoff fails: hand off again without `--breakout`.
-- `--repo <dir>`: when the task lives in another repo than the one you're
-  in, such as a PR of another repo. Give that repo's checkout, such as
-  `--repo ~/src/webshop`. The new agent starts there, in a worktree of that
-  repo. Without it, the new agent starts in your own checkout. A sandboxed
-  agent may only name a repo's main checkout that some pane in this workspace
-  is in, and Kronik refuses others with exit 2. If none is, tell the
-  user, who can open a pane there.
+- `--repo <dir>`: when the task lives in another repo than the one you're in,
+  such as a PR of another repo. Give that repo's checkout, such as
+  `--repo ~/src/webshop`. The new agent starts there, in a worktree of that repo.
+  Without it, the new agent starts in your own checkout. No tab needs to be in
+  that repo already. A sandboxed agent may only name a repo's main checkout
+  that is inside one of the workspace's sandbox `rw_dirs` (and not in a
+  directory that is read-only there), or that some pane in this workspace is
+  in, and Kronik refuses others with exit 2. Then tell the user, who can add
+  the repo's parent to `rw_dirs` in Kronik's config, or open a pane in the
+  repo.
 - `--harness codex` or `--harness opencode`: when the user names Codex or
   OpenCode. Without it, Kronik starts Claude Code.
 - `--model <name>`: when the user names a model. Pass the name as given,
@@ -125,9 +128,8 @@ opens a new tab. Act on the exit code:
 - **2:** bad usage, such as a malformed reference, an unknown harness, a
   skill that isn't installed, a malformed model name, or a `--repo` that
   Kronik won't start in: not a git checkout (with `--no-worktree`, not a
-  directory), or, for a sandboxed agent, not a repo's main checkout that a
-  pane is in. A
-  sandboxed agent also gets it when a worktree can't be made from where it
+  directory), or, for a sandboxed agent, not a main checkout it may name
+  (see `--repo` in Step 4). A sandboxed agent also gets it when a worktree can't be made from where it
   is, and the error says to add `--no-worktree`. Fix the call and run it again. If you can't,
   tell the user.
 - **3:** every XMPP account of the workspace has a running agent. Don't ask the room:

@@ -101,7 +101,8 @@ workspace, and one per workspace, whose lists add to the top one's.
   [`sandbox/README.md`](sandbox/README.md) for what only `bwrap` does.
 - `allow`: `gui`, `ssh`, `ssh_dir`, `docker` (see the top of
   `agent-sandbox.sh` for what each opens up).
-- `ref_dirs`, `rw_dirs`: directories to mount read-only or writable.
+- `ref_dirs`, `rw_dirs`: directories to mount read-only or writable. Agents can
+  hand off to any repo inside an `rw_dirs` directory with `--repo`.
 - `skill_dirs`: where links in your skills directories may lead. Other links
   are reported and not followed. `kronik setup` fills it in from your links.
 - `project_root`: a directory to mount read-only. It defaults to the parent of

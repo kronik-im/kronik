@@ -12,7 +12,8 @@ import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, socketPath } from './config.js';
+import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
+import { splitDirs, under } from './paths.js';
 import { agentForTab, agentForAccount, isVacated, noteStarted } from './agents.js';
 import { NoAccountError, assignAccount, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
@@ -164,15 +165,26 @@ function real(dir) {
 
 /**
  * The directory to start in, for `--repo`. An untrusted asker may name only
- * the main checkout of a repo that some pane's shell in the workspace is in,
- * as Herdr reports it, so it can't start an agent anywhere else on the host.
+ * the main checkout of a repo that is inside one of `writable`, the
+ * directories the workspace's sandbox lets every agent write, or that some
+ * pane's shell in the workspace is in, as Herdr reports it, so it can't start
+ * an agent anywhere else on the host. Not one of `writable` itself: the
+ * sandbox infers a read-only project root from the repo's parent, which is
+ * then outside what the asker was given. Nor one in `readOnly`, directories
+ * the user made read-only, if that is the nearer of the two: the sandbox
+ * would mount the new agent's checkout writable over it.
  */
-export function repoDir(repo, { worktree, untrusted, panes }) {
+export function repoDir(repo, { worktree, untrusted, panes, writable = [], readOnly = [] }) {
     const dir = real(normalize(repo)).replace(/(.)\/+$/, '$1');
     if (untrusted) {
-        if (!panes.some((p) => p.cwd && real(p.cwd) === dir)) {
+        // The nearest of `dirs` that holds dir, as the length of its path.
+        const nearest = (dirs) => Math.max(0, ...dirs.filter(isAbsolute).map(real).filter((d) => under(dir, [d])).map((d) => d.length));
+        const rw = nearest(writable);
+        const inside = rw > 0 && rw < dir.length && nearest(readOnly) <= rw;
+        // Not real(p.cwd): an agent could have put a link in that place.
+        if (!inside && !panes.some((p) => p.cwd === dir)) {
             throw new UsageError(
-                `through Kronik's relay, --repo must be the directory a pane in this workspace is in, and none is in ${dir}`,
+                `through Kronik's relay, --repo must be a repo inside one of the workspace's sandbox rw_dirs (and not in a directory it has read-only there), or one a pane in this workspace is in, and ${dir} is neither`,
             );
         }
         // A pane may be at a prompt in $HOME, or in /: neither is a project.
@@ -197,6 +209,13 @@ export function repoDir(repo, { worktree, untrusted, panes }) {
         throw new UsageError(`--repo ${dir} isn't in a git checkout (${e.message})`);
     }
 }
+
+/** Whether a workspace's agents start with `kronik sandbox`, not a launcher of the user's. */
+const usesBundledSandbox = (ws) => ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
+
+/** The directories a workspace's sandbox settings make read-only. */
+const readOnlyDirs = ({ ref_dirs, project_root, env }) =>
+    [project_root, env.PROJECT_ROOT, ...ref_dirs, ...splitDirs(env.REF_DIRS), ...(env.RO_BINDS ?? '').split(':')].filter(Boolean);
 
 /** Make Claude's worktree layout for a harness that doesn't: .claude/worktrees/<name>. */
 function makeWorktree(repo, name) {
@@ -291,6 +310,10 @@ export function fromAgent(account) {
     if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(cwd)) {
         throw new UsageError(`the pane's directory has control characters in its name, so Kronik won't start an agent there`);
     }
+    // Another agent that can write around it may have put the link there.
+    if (real(cwd) !== cwd) {
+        throw new UsageError(`the pane's directory, ${cwd}, is reached through a link to ${real(cwd)}, so Kronik won't start an agent there; cd to its real path in the pane first`);
+    }
     return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd, untrusted: true };
 }
 
@@ -323,13 +346,17 @@ export async function handoff(opts, from = fromHere) {
     return start(opts, typeof from === 'function' ? from() : from);
 }
 
-async function start(opts, { workspace, ws, accounts, asker, cwd, untrusted }) {
+async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
     const since = Date.now();
     const { worktree = true, dryRun } = opts;
     const tabs = herdr.listTabs(workspace.workspace_id);
     const panes = herdr.listPanes(workspace.workspace_id);
     // With --repo, the agent starts there instead of where the asker is.
-    if (opts.repo) cwd = repoDir(opts.repo, { worktree, untrusted, panes });
+    if (opts.repo) {
+        // A launcher of the user's may not give its agents the block's rw_dirs.
+        const sb = untrusted && usesBundledSandbox(ws) ? sandboxSettings(config, ws.label) : null;
+        cwd = repoDir(opts.repo, { worktree, untrusted, panes, writable: sb?.rw_dirs, readOnly: sb ? readOnlyDirs(sb) : [] });
+    }
     const reuse = findEmptyTab(tabs, panes);
     const claim = claimAccount(reuse?.tab.tab_id ?? null, { ws, accounts, dryRun });
     try {
@@ -380,6 +407,9 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         // Only a launcher can keep Kronik's state from the agent, so only
         // its agents ask the relay; the others hand off themselves.
         ...(ws.launcher && { KRONIK_SOCKET: socketPath(account) }),
+        // An agent may be able to put a link in the directory's place after
+        // it was checked: `kronik sandbox` refuses to start anywhere else.
+        ...(untrusted && usesBundledSandbox(ws) && { KRONIK_START_DIR: cwd }),
     };
 
     if (opts.run && !skillInstalled(harness, opts.run, cwd)) {
@@ -465,8 +495,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         give(tab.tab_id);
         launch(commandLine);
     }
-    const bundledSandbox = ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
-    const started = await agentStarted(pane.pane_id, { harness: bundledSandbox ? harness : undefined });
+    const started = await agentStarted(pane.pane_id, { harness: usesBundledSandbox(ws) ? harness : undefined });
     if (!started) {
         // Exited: an agent the user runs there later starts its own run.
         if (started === false) endRuns((run) => run.pane !== pane.pane_id);

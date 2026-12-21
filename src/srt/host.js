@@ -56,6 +56,11 @@ export function makeTmp(harness, { env, cache, warn }) {
  * of repos further down, submodules included, are not.
  */
 export function protectGit(policy, dirs) {
+    // Swapped for a link since it was looked at, it would have what that leads to mounted.
+    const protect = (p) => {
+        const path = policy.readOnly(p);
+        if (path !== p) throw new Error(`${p} has become a link to ${path}, which can't be protected`);
+    };
     for (const dir of dirs) {
         const git = gitDirs(dir);
         if (!git) continue;
@@ -65,10 +70,10 @@ export function protectGit(policy, dirs) {
             // or could put hooks of its own in its place.
             if (isLink(hooks)) throw new Error(`${hooks} is a symlink, which can't be protected. Put the hooks themselves there, or name their directory in git's core.hooksPath`);
             if (!existsSync(hooks)) mkdirSync(hooks, { recursive: true });
-            policy.readOnly(hooks);
+            protect(hooks);
         }
         const dot = join(git.top, '.git');
-        if (git.linked && policy.modeOf(dot) === 'rw') policy.readOnly(dot);
+        if (git.linked && policy.modeOf(dot) === 'rw') protect(dot);
     }
 }
 

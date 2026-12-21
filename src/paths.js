@@ -1,6 +1,6 @@
 // Questions about paths that decide what a sandbox mounts.
 
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -24,6 +24,27 @@ export const isLink = (p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolic
 
 /** Whether `p` is one of `dirs` or inside one. */
 export const under = (p, dirs) => dirs.some((d) => p === d || p.startsWith(d === '/' ? d : `${d}/`));
+
+/** The directories in a REF_DIRS or RW_DIRS setting: split at spaces, or at line breaks if there are any. */
+export const splitDirs = (list = '') => list.split(list.includes('\n') ? '\n' : /\s+/).filter(Boolean);
+
+/**
+ * What is at the real path `p`, as "<device>:<inode>", or null when `p` leads
+ * elsewhere. Both come from one open file, so no swap of `p` can come between.
+ */
+export function idAt(p) {
+    let fd;
+    try {
+        fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
+        if (readlinkSync(`/proc/self/fd/${fd}`) !== p) return null;
+        const { dev, ino } = fstatSync(fd, { bigint: true });
+        return `${dev}:${ino}`;
+    } catch {
+        return null;
+    } finally {
+        if (fd !== undefined) closeSync(fd);
+    }
+}
 
 /** Whether mounting `p`, a real path, would take in the whole home directory, or all of /. */
 export const holdsHome = (p) => under(realpathSync(homedir()), [p]);

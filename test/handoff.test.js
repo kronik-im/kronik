@@ -128,10 +128,39 @@ test('repoDir: through the relay, only a main checkout a pane is in', () => {
     assert.equal(repoDir(join(root, 'x/../b'), { worktree: false, untrusted: true, panes }), b);
     assert.equal(repoDir(join(root, 'link'), { worktree: true, untrusted: true, panes }), b);
     // An ancestor of a pane's directory isn't enough: it could be /.
-    assert.throws(() => repoDir(root, { worktree: false, untrusted: true, panes }), /none is in/);
+    assert.throws(() => repoDir(root, { worktree: false, untrusted: true, panes }), /is neither/);
     // A pane at a prompt outside any repo, such as in $HOME, isn't enough either.
     assert.throws(() => repoDir(join(root, 'plain'), { worktree: false, untrusted: true, panes }), /main checkout/);
     assert.throws(() => repoDir(join(root, 'c'), { worktree: true, untrusted: true, panes }));
+});
+
+test('repoDir: through the relay, also a main checkout inside a writable directory', () => {
+    const top = mkdtempSync(join(tmpdir(), 'kronik-rw-'));
+    const root = join(top, 'src');
+    const outside = join(top, 'src-other');
+    for (const d of [root, join(root, 'b'), outside]) mkdirSync(join(d, '.git'), { recursive: true });
+    mkdirSync(join(root, 'plain'));
+    symlinkSync(outside, join(root, 'link'));
+    symlinkSync(root, join(top, 'root-link'));
+    const opts = { worktree: true, untrusted: true, panes: [], writable: [root] };
+    assert.equal(repoDir(join(root, 'b'), opts), join(root, 'b'));
+    assert.equal(repoDir(join(root, 'b'), { ...opts, writable: [join(top, 'root-link')] }), join(root, 'b'));
+    assert.throws(() => repoDir(join(root, 'plain'), opts), /main checkout/);
+    // The directory itself, one beside it, and a link out of it.
+    assert.throws(() => repoDir(root, opts), /is neither/);
+    assert.throws(() => repoDir(outside, opts), /is neither/);
+    assert.throws(() => repoDir(join(root, 'link'), opts), /is neither/);
+    assert.throws(() => repoDir(join(root, 'b'), { ...opts, writable: [] }), /is neither/);
+    // One the user made read-only, or in such a directory: the nearest grant counts.
+    const b = join(root, 'b');
+    assert.throws(() => repoDir(b, { ...opts, readOnly: [b] }), /is neither/);
+    mkdirSync(join(root, 'ref/c/.git'), { recursive: true });
+    const c = join(root, 'ref/c');
+    assert.throws(() => repoDir(c, { ...opts, readOnly: [join(root, 'ref')] }), /is neither/);
+    assert.equal(repoDir(c, { ...opts, writable: [join(root, 'ref')], readOnly: [root] }), c);
+    // A pane's directory that has since become a link to another repo.
+    const panes = [{ cwd: join(root, 'link') }];
+    assert.throws(() => repoDir(join(root, 'link'), { ...opts, panes }), /is neither/);
 });
 
 test('repoDir: here, the main checkout of the repo given', () => {

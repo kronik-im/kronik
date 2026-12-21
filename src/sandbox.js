@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab } from './agents.js';
-import { gitDirs, isDir, under } from './paths.js';
+import { gitDirs, isDir, splitDirs, under } from './paths.js';
 import { shq } from './handoff.js';
 import { loadConfig, sandboxSettings, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 import { accountNumber } from './naming.js';
@@ -213,7 +213,6 @@ function grantShared(g, agent) {
 const join2 = (sep, ...parts) => parts.filter(Boolean).join(sep);
 // REF_DIRS and RW_DIRS are split at spaces, or at line breaks if they have
 // any, which is how a dir with a space in its name gets through.
-const splitDirs = (list = '') => list.split(list.includes('\n') ? '\n' : /\s+/).filter(Boolean);
 const joinDirs = (dirs) => (dirs.some((d) => /\s/.test(d)) ? dirs.map((d) => `${d}\n`).join('') : dirs.join(' '));
 
 /** The dir agent-sandbox.sh will take as the workspace, by the same rule. */
@@ -263,16 +262,24 @@ const real = (p) => {
  * workspace, where its commits go, is writable: a linked worktree's, or that
  * of the checkout the workspace is a subdirectory of. The rest of that checkout
  * is read-only: without it, git would take every file there for deleted.
+ *
+ * With `start`, where a handoff said to start (see KRONIK_START_DIR), that is
+ * the workspace, by name, and what is inferred from it comes back in `pinned`:
+ * real paths, which must still be that when they are mounted.
  */
-function settingsFrom(sb, env, dir) {
-    if (!sb) return { set: {}, ref: [], rw: [], ro: [] };
+function settingsFrom(sb, env, dir, start) {
+    if (!sb) return { set: {}, ref: [], rw: [], ro: [], pinned: [] };
     const set = {};
     for (const a of sb.allow) set[SANDBOX_ALLOW[a]] = '1';
     if (sb.skill_dirs.length) set.SKILL_DIRS = sb.skill_dirs.join(':');
     Object.assign(set, sb.env);
-    dir = real(dir);
+    dir = start ?? real(dir);
     const git = gitDirs(dir);
-    const root = sb.project_root ?? (git && inferredRoot(git.common));
+    const inferred = sb.project_root ? null : git && inferredRoot(git.common);
+    const root = sb.project_root ?? inferred;
+    // Read through a link that has just been put there?
+    if (start && git && (!under(start, [git.top]) || (inferred && inferred !== dirname(dirname(git.common))))) throw movedError(start);
+    const pinned = start && git ? [git.top, git.common, ...(inferred ? [inferred] : [])] : [];
     if (root) set.PROJECT_ROOT = root;
     const rw = [...sb.rw_dirs];
     // Named even when a writable dir holds it, since a read-only grant
@@ -288,8 +295,10 @@ function settingsFrom(sb, env, dir) {
     }
     // The caller's own settings win.
     for (const k of Object.keys(set)) if (env[k] !== undefined) delete set[k];
-    return { set, ref: sb.ref_dirs, rw, ro };
+    return { set, ref: sb.ref_dirs, rw, ro, pinned };
 }
+
+const movedError = (start) => new Error(`this agent was to start in ${start}, but something else is there now`);
 
 /**
  * What `kronik sandbox` execs: { file, argv, env, warnings }. `args` are
@@ -297,13 +306,19 @@ function settingsFrom(sb, env, dir) {
  * is the caller's, with Kronik's grants added to the settings it already has.
  */
 export async function sandboxCommand(args, env = process.env) {
+    // Where a handoff through the relay said to start: process.cwd() has no
+    // links in it, so a directory that was swapped for a link since shows here.
+    const start = env.KRONIK_START_DIR;
+    if (start && process.cwd() !== start) {
+        throw new Error(`this agent was to start in ${start}, but it is in ${process.cwd()}`);
+    }
     const agent = tabAgent(env);
     // First, so a mistake in the config shows before the daemon's start.
     const block = sandboxSettings(loadConfig(), agent.ws.label);
     const backend = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
     if (!SANDBOX_BACKENDS.includes(backend)) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
     const command = env.KRONIK_SANDBOX_SCRIPT ? [env.KRONIK_SANDBOX_SCRIPT] : BACKENDS[backend];
-    const mine = settingsFrom(block, env, workspaceDir(args, process.cwd()));
+    const mine = settingsFrom(block, env, workspaceDir(args, process.cwd()), start || undefined);
     const g = new Grants();
     for (const dir of mine.ro) g.readOnly(dir);
     await grantConverse(g, agent);
@@ -313,10 +328,12 @@ export async function sandboxCommand(args, env = process.env) {
     const out = { ...env, ...mine.set };
     // Never left over from the caller's shell: each comes from this tab's
     // account, or isn't set. And no way to Herdr, which the relay makes unneeded.
-    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'ALLOW_HERDR']) {
+    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED']) {
         delete out[name];
     }
     Object.assign(out, g.env);
+    // It could still be swapped while the backend starts, so that checks too.
+    if (start) out.SANDBOX_PINNED = [...new Set([start, ...mine.pinned])].join('\n');
     // What agents install with npm -g, one dir per Kronik workspace: that is
     // what opt-ins are set for, and an agent could leave a command there for
     // another with more of them. Not in npm-global, which all once shared.
