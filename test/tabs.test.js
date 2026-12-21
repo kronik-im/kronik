@@ -174,7 +174,7 @@ test('an agent that is starting, or that Herdr cannot see, has the state unknown
 
 test('account configs that cannot be read cost only the names', async () => {
     script('denied', `console.error('converse: EACCES: permission denied, scandir');\nprocess.exit(1);\n`);
-    const denied = { ...env, CONVERSE_SOCKET: '/nonexistent', CONVERSE_ACCOUNT: '', KRONIK_CONVERSE_BIN: join(bin, 'denied') };
+    const denied = { ...env, CONVERSE_SOCKET: '/nonexistent', CONVERSE_ACCOUNT: 'test-tab-1', KRONIK_CONVERSE_BIN: join(bin, 'denied') };
     let r = await run(['tabs', '--json'], denied);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(lines(r.stdout), expected.map((t) => ({ ...t, name: null })));
