@@ -124,7 +124,8 @@ export function repoOf(dir) {
     try {
         if (!dir || realpathSync(dir) !== dir) return null;
         const git = gitDirs(dir);
-        if (!git) return null;
+        // An empty .git, say, is not a repo.
+        if (!git || !isGitDir(git.common)) return null;
         return basename(git.common) === '.git' ? dirname(git.common) : git.common;
     } catch {
         return null; // Gone, or out of reach.
