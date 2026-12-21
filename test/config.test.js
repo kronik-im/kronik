@@ -10,7 +10,7 @@ after(() => rmSync(stateDir, { recursive: true, force: true }));
 
 const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, KRONIK_BIN } = await import('../src/config.js');
 
-const config = { workspaces: { 'Kronik test': { account_prefix: 'kronik-test' }, Cashier: {} } };
+const config = { workspaces: { 'Kronik test': { account_prefix: 'kronik-test' }, Webshop: {} } };
 const ws = (workspace_id, label) => ({ workspace_id, label });
 const live = (...ids) => new Set(ids);
 const pinDir = join(stateDir, 'workspaces');
@@ -47,14 +47,14 @@ test('while the pinned workspace exists, no other one takes its entry by label',
 
 test('pins to workspaces Herdr no longer lists are dropped, so a reused id inherits nothing', () => {
     // wJ was closed (Herdr lists only wA), then a new workspace gets the label.
-    const r = resolveWorkspace(config, ws('wK', 'Kronik test'), { wJ: 'Kronik test', wA: 'Cashier' }, live('wK', 'wA'));
-    assert.deepEqual(r, { key: 'Kronik test', pins: { wA: 'Cashier', wK: 'Kronik test' } });
+    const r = resolveWorkspace(config, ws('wK', 'Kronik test'), { wJ: 'Kronik test', wA: 'Webshop' }, live('wK', 'wA'));
+    assert.deepEqual(r, { key: 'Kronik test', pins: { wA: 'Webshop', wK: 'Kronik test' } });
     // A new, unlisted workspace that got a closed one's id gets nothing.
     assert.deepEqual(resolveWorkspace(config, ws('wJ', 'Scratch'), { wJ: 'Kronik test' }, live()), { key: null, pins: {} });
 });
 
 test('with no list from Herdr, every pin is kept', () => {
-    const pins = { wJ: 'Kronik test', wA: 'Cashier' };
+    const pins = { wJ: 'Kronik test', wA: 'Webshop' };
     assert.deepEqual(resolveWorkspace(config, ws('wJ', 'Kronik'), pins, null), { key: 'Kronik test', pins });
 });
 
@@ -72,11 +72,11 @@ test('a pin to an entry that was removed from the config falls back to the label
 
 test('workspaceConfig keeps one pin file per workspace, and the entry key gives the accounts', () => {
     rmSync(pinDir, { recursive: true, force: true });
-    pin('wA', 'Cashier');
-    const herdrList = [ws('wJ', 'Kronik test'), ws('wA', 'Cashier')];
+    pin('wA', 'Webshop');
+    const herdrList = [ws('wJ', 'Kronik test'), ws('wA', 'Webshop')];
     assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList }).account_prefix, 'kronik-test');
     assert.equal(JSON.parse(readFileSync(join(pinDir, 'wJ.json'), 'utf8')), 'Kronik test');
-    const after = workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik'), ws('wA', 'Cashier')] });
+    const after = workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik'), ws('wA', 'Webshop')] });
     assert.deepEqual(after, { label: 'Kronik test', account_prefix: 'kronik-test', launcher: null });
     // wA closed: its pin goes.
     workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik')] });

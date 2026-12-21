@@ -53,7 +53,7 @@ export function validate(opts) {
     const { ref, note = '', run: skill, auto, harness = 'claude', model, repo } = opts;
     if (!ref && !note) throw new UsageError('give a ticket key or PR, or --note');
     if (ref && !/^([A-Z][A-Z0-9]*-\d+|PR \d+)$/.test(ref)) {
-        throw new UsageError(`"${ref}" is not a ticket key (CSH-180) or a PR (PR 415)`);
+        throw new UsageError(`"${ref}" is not a ticket key (PROJ-180) or a PR (PR 415)`);
     }
     if (!HARNESSES.includes(harness)) throw new UsageError('--harness must be claude, codex or opencode');
     if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {

@@ -7,7 +7,7 @@
 //     "sandbox": { "allow": ["ssh"], "ref_dirs": ["~/bin"] },
 //     "workspaces": {
 //       "Converse": { "account_prefix": "converse", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
-//       "Cashier": { "account_prefix": "cashier", "launcher": "~/bin/cashier.sh" }
+//       "Webshop": { "account_prefix": "webshop", "launcher": "~/bin/webshop.sh" }
 //     },
 //     "names": ["bender", "gizmo"]
 //   }

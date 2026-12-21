@@ -9,8 +9,8 @@ hand off, whom to trust), through the `coordination` skill.
 - **Agent names.** Each agent has a short name, such as `bender`, which is its
   nickname in the room. An agent gets its name when it starts in a tab, and
   the tab keeps it until it closes, whatever you title the tab.
-- **Tab titles.** `kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"`
-  titles the tab `bender: CSH-175/PR 415`, posts the message to the room and
+- **Tab titles.** `kronik status "Implementing PR 415 (PROJ-175)" "PROJ-175/PR 415"`
+  titles the tab `bender: PROJ-175/PR 415`, posts the message to the room and
   makes it the agent's presence text.
 - **Status bridge.** Herdr's agent status sets the agent's presence: working is
   `dnd`, blocked is `away`, idle is plain available. `kronik fresh` (from a
@@ -23,7 +23,7 @@ hand off, whom to trust), through the `coordination` skill.
   room members and the user are relayed. Each arrives with a marker:
   `[room gizmo <id>]: ...`, `[breakout <room> gizmo <id>]: ...`,
   `[dm jc <id>]: ...`.
-- **Handoff.** `kronik handoff CSH-180` starts an agent in this workspace
+- **Handoff.** `kronik handoff PROJ-180` starts an agent in this workspace
   and gives it the task, in its own worktree, which has the agent's name. It
   uses a tab whose agent a handoff started and which has exited, if its title
   hasn't changed since, else opens a new tab. Options: `--note`, `--run <skill>`,
@@ -54,7 +54,7 @@ Kronik does nothing until a workspace is listed in
 {
   "workspaces": {
     "Converse": {},
-    "Cashier": { "account_prefix": "cashier", "launcher": "~/bin/cashier.sh" }
+    "Webshop": { "account_prefix": "webshop", "launcher": "~/bin/webshop.sh" }
   }
 }
 ```
@@ -91,7 +91,7 @@ workspace, and one per workspace, whose lists add to the top one's.
   "sandbox": { "allow": ["gui", "ssh"], "ref_dirs": ["~/bin"] },
   "workspaces": {
     "Converse": { "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
-    "Cashier": { "sandbox": { "rw_dirs": ["~/src/swapped", "~/.aws"], "allow": ["docker"] } }
+    "Webshop": { "sandbox": { "rw_dirs": ["~/src/webshop", "~/.aws"], "allow": ["docker"] } }
   }
 }
 ```

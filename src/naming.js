@@ -1,7 +1,7 @@
 // Tab titles, agents' names and account names. Pure functions, no I/O.
 //
 // An agent is known by its name ("bender"), which belongs to its XMPP account
-// (<prefix>-tab-N) for good. A tab's title shows it ("bender: CSH-175"), for
+// (<prefix>-tab-N) for good. A tab's title shows it ("bender: PROJ-175"), for
 // the user to read: Kronik never reads who an agent is from a title.
 
 export const MAX_LABEL_TEXT = 20;
@@ -13,7 +13,7 @@ export const isAgentName = (name) => typeof name === 'string' && NAME.test(name)
 
 /**
  * The new title for a tab: the agent's name, then text. Text given with the
- * name ("bender: CSH-175"), or with the number titles once had ("4. CSH-175"),
+ * name ("bender: PROJ-175"), or with the number titles once had ("4. PROJ-175"),
  * doesn't double it. Throws when the text is too long, since all tabs share
  * one line of the tab bar.
  */
