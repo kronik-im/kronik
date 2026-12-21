@@ -149,6 +149,110 @@ test('kronik sandbox starts the agent with its account, the relay and the shared
     }
 });
 
+test('an agent handed off to another repo starts only where Kronik said, not through a link put there since', () => {
+    const repo = join(root, 'start-repo');
+    const elsewhere = join(root, 'start-elsewhere');
+    mkdirSync(repo);
+    mkdirSync(elsewhere);
+    const ok = run(['claude'], { KRONIK_START_DIR: repo }, repo);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.got.env.KRONIK_START_DIR, undefined);
+    assert.equal(ok.got.env.SANDBOX_PINNED, repo);
+    rmSync(repo, { recursive: true });
+    symlinkSync(elsewhere, repo);
+    const swapped = run(['claude'], { KRONIK_START_DIR: repo }, repo);
+    assert.notEqual(swapped.status, 0);
+    assert.match(swapped.stderr, /was to start in .*start-repo, but it is in .*start-elsewhere/);
+});
+
+test('nor through a link put there while it starts', () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    const src = join(home, 'race');
+    const priv = join(home, 'race-private');
+    const repo = join(src, 'app');
+    for (const d of [repo, join(priv, 'x')]) mkdirSync(join(d, '.git/hooks'), { recursive: true });
+    const env = { KRONIK_CONFIG_DIR: cfg, KRONIK_START_DIR: repo };
+    const ok = run(['claude'], env, repo);
+    assert.equal(ok.got.env.SANDBOX_PINNED, [repo, join(repo, '.git'), src].join('\n'));
+    assert.equal(ok.got.env.PROJECT_ROOT, src);
+    // Swapped by the first call of herdr, after the first check.
+    const swapping = join(root, 'herdr-swapping');
+    script(swapping, `#!/bin/sh\n[ -L ${repo} ] || { mv ${repo} ${repo}-old && ln -s ${join(priv, 'x')} ${repo}; }\nexec ${join(bin, 'herdr')} "$@"\n`);
+    const r = run(['claude'], { ...env, HERDR_BIN_PATH: swapping }, repo);
+    // What the backend gets names nothing private, and it refuses the rest.
+    assert.ok(!(r.got && JSON.stringify([r.got.env.PROJECT_ROOT, r.got.env.RW_DIRS, r.got.env.RO_BINDS]).includes(priv)), r.stderr);
+    for (const backend of ['srt', 'bwrap']) {
+        rmSync(repo);
+        cpSync(`${repo}-old`, repo, { recursive: true });
+        rmSync(`${repo}-old`, { recursive: true });
+        const real = run(['claude'], { ...env, HERDR_BIN_PATH: swapping, KRONIK_SANDBOX_SCRIPT: '', SANDBOX_BACKEND: backend }, repo);
+        assert.notEqual(real.status, 0);
+        assert.match(real.stderr, /has moved/, backend);
+    }
+});
+
+test('nor when bwrap finds another directory there than the checks did', (t) => {
+    const real = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
+    if (!real) return t.skip('bwrap is missing or may not make user namespaces');
+    const cfg = newConfig({ workspaces: { Test: { sandbox: {} } } });
+    // A checkout and a linked worktree, with a space in the path as mountinfo escapes it.
+    const repo = join(home, 'mount race', 'app');
+    const other = join(home, 'mount-private');
+    const tree = join(home, 'mount race', 'tree');
+    const git = (...args) => {
+        const r = spawnSync('git', ['-C', repo, '-c', 'user.name=x', '-c', 'user.email=x@example.org', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+        assert.equal(r.status, 0, r.stderr);
+    };
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(join(other, '.git/hooks'), { recursive: true });
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'x');
+    git('worktree', 'add', '-q', tree);
+    const apps = mkdtempSync(join(root, 'apps-'));
+    script(join(apps, 'claude'), '#!/bin/sh\necho "started in $PWD"\n');
+    // bwrap, with the path in the file `from` mounted from `other`, as if swapped just before.
+    const fromFile = join(root, 'bwrap-from');
+    const wrapper = join(root, 'bwrap-swapped');
+    script(
+        wrapper,
+        `#!/usr/bin/env node\nconst a = process.argv.slice(2);\n` +
+            `const from = require('fs').readFileSync(${JSON.stringify(fromFile)}, 'utf8');\n` +
+            `a.forEach((x, i) => { if (/^--(ro-)?bind$/.test(x) && a[i + 1] === from) a[i + 1] = ${JSON.stringify(other)}; });\n` +
+            `process.exit(require('child_process').spawnSync(${JSON.stringify(real)}, a, { stdio: 'inherit' }).status ?? 1);\n`,
+    );
+    for (const backend of ['srt', 'bwrap']) {
+        const start = (dir, from = '') => {
+            writeFileSync(fromFile, from);
+            return spawnSync(process.execPath, [kronik, 'sandbox', 'claude'], {
+                encoding: 'utf8',
+                cwd: dir,
+                env: {
+                    PATH: `${apps}:${bin}:${process.env.PATH}`, HOME: home, TMPDIR: root, XDG_STATE_HOME: xdgState, NO_NODE: '1', NO_PLAYWRIGHT: '1',
+                    HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_TAB_ID: 'w1:t2', KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+                    KRONIK_CONFIG_DIR: cfg, KRONIK_STATE_DIR: state, KRONIK_RUNTIME_DIR: join(root, 'run'),
+                    SANDBOX_BACKEND: backend, KRONIK_START_DIR: dir, BWRAP_BIN: wrapper,
+                },
+            });
+        };
+        for (const dir of [repo, tree]) {
+            const ok = start(dir);
+            assert.equal(ok.status, 0, `${backend}: ${ok.stderr}`);
+            assert.match(ok.stdout, new RegExp(`started in ${dir}`));
+        }
+        const hooks = join(repo, '.git/hooks');
+        const cases = [[repo, repo], [tree, tree], [tree, join(repo, '.git')], [repo, join(home, 'mount race')]];
+        // Only srt mounts the hooks.
+        if (backend === 'srt') cases.push([repo, hooks], [tree, hooks]);
+        for (const [dir, from] of cases) {
+            const swapped = start(dir, from);
+            assert.notEqual(swapped.status, 0, `${backend} started with ${from} swapped`);
+            assert.doesNotMatch(swapped.stdout, /started in/);
+            // For the others, bwrap may fail by itself: what they hold differs.
+            if (from === repo || from === hooks) assert.match(swapped.stderr, /has moved while the sandbox started/, backend);
+        }
+    }
+});
+
 test("the user's own settings reach agent-sandbox.sh, with Kronik's added after them", () => {
     const { status, stderr, got } = run(['codex'], {
         RW_DIRS: '/a /b',

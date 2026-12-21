@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isDir } from '../paths.js';
+import { idAt, isDir, splitDirs } from '../paths.js';
 import { Policy, grantSystem } from './policy.js';
 import { HARNESSES, findHarness, grantSkills } from './harness.js';
 import { grantDocker, grantGpg, grantGui, grantSsh, grantToolchain, makeTmp, onPath, protectGit, warnOfOpenX } from './host.js';
@@ -41,8 +41,18 @@ export function parseArgs(args, cwd) {
     return { harness, workspace: realpathSync(workspace), args: rest };
 }
 
-// Split at spaces, or at line breaks if there are any.
-const splitDirs = (list = '') => list.split(list.includes('\n') ? '\n' : /\s+/).filter(Boolean);
+/**
+ * SANDBOX_PINNED: the workspace, and directories inferred from it, one a line.
+ * Each must be at that very path, with no link on the way: another agent may
+ * be able to swap one for a link while this starts.
+ */
+function checkPinned(pinned, workspace) {
+    if (!pinned.length) return;
+    if (workspace !== pinned[0]) throw new Error(`the workspace has moved: it was to be ${pinned[0]}, and is ${workspace}`);
+    for (const p of pinned) {
+        if (!existsSync(p) || realpathSync(p) !== p) throw new Error(`${p} has moved since this agent was to start there`);
+    }
+}
 
 function grantDirs({ policy, env, workspace }) {
     const dirs = [];
@@ -99,6 +109,29 @@ function agentEnv({ policy, env, harness, home, tmp }) {
 }
 
 /**
+ * Shell lines that end the sandbox unless each pinned path is a mount of what
+ * is there now. Only in the sandbox can this be known: bwrap looks paths up by
+ * name, and a swap on the host can't change a mount that is made. The id alone
+ * won't do: through a link, the mount is made elsewhere, and the name may show
+ * the right directory again, in the mount of the one around it.
+ */
+function mountChecks(policy) {
+    const paths = policy.pinnedGrants();
+    if (!paths.length) return [];
+    const inMountinfo = (p) => p.replace(/[ \t\n\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`);
+    return [
+        // Not the agent's PATH, which has directories agents can write.
+        'mounted() { [ "$(PATH=/usr/bin:/bin stat -c %d:%i "$1")" = "$2" ] || return 1',
+        'while read -r _ _ _ _ at _; do [ "$at" != "$3" ] || return 0; done < /proc/self/mountinfo; return 1; }',
+        ...paths.map((p) => {
+            const id = idAt(p);
+            if (!id) throw new Error(`${p} has moved since this agent was to start there`);
+            return `mounted ${quote(p)} ${id} ${quote(inMountinfo(p))} || { echo ${quote(`kronik sandbox: ${p} has moved while the sandbox started`)} >&2; exit 1; }`;
+        }),
+    ];
+}
+
+/**
  * The script the sandbox starts with: puts the policy's links and copies in the
  * empty home and /run, then becomes the agent. It's read from the launch's own
  * temporary directory, and removes itself and the copies.
@@ -106,7 +139,7 @@ function agentEnv({ policy, env, harness, home, tmp }) {
 function writeStart({ policy, workspace, tmp }, argv) {
     const dir = join(tmp, '.sandbox-start');
     mkdirSync(dir, { mode: 0o700 });
-    const lines = ['mask=$(umask); umask 077'];
+    const lines = [...mountChecks(policy), 'mask=$(umask); umask 077'];
     let n = 0;
     for (const [path, contents] of policy.copies) {
         // Into a dir the user has mounted there, it would write to the host.
@@ -214,7 +247,9 @@ export async function launch(argv, env) {
     const SRT = await loadSrt(env);
 
     const home = homedir();
-    const policy = new Policy();
+    const pinned = (env.SANDBOX_PINNED ?? '').split('\n').filter(Boolean);
+    checkPinned(pinned, workspace);
+    const policy = new Policy(pinned);
     const ctx = { policy, env, home, workspace, warn, cache: env.SANDBOX_CACHE_HOME || join(home, '.cache/agent-sandbox') };
     const program = findHarness(harness, (name) => onPath(name, env.PATH));
     grantSystem(policy);

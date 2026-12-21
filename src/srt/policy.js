@@ -12,7 +12,7 @@
 // are made inside, before the agent starts (see launch.js).
 
 import { existsSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { holdsHome, isDir, under } from '../paths.js';
 
 const real = (p) => {
@@ -32,10 +32,17 @@ export class Policy {
     env = {};
     path = [];
     nestedNamespaces = false;
+    #pinned;
+
+    /** `pinned` are real paths that must not have become links to others since (SANDBOX_PINNED). */
+    constructor(pinned = []) {
+        this.#pinned = new Set(pinned);
+    }
 
     #resolve(what, p) {
         const path = real(p);
         if (!path) throw new Error(`${what} not found: ${p}`);
+        if (this.#pinned.has(p) && path !== p) throw new Error(`${what} has moved: ${p} now leads to ${path}`);
         if (holdsHome(path)) throw new Error(`${what} is too broad: ${path}`);
         // One asked for through a link is there under that name too.
         const given = resolve(p);
@@ -82,6 +89,14 @@ export class Policy {
     modeOf(path) {
         const at = this.#nearest(path);
         return at && this.#modes.get(at);
+    }
+
+    /** The paths granted that are pinned, a pinned git dir's hooks, or inside the pinned workspace. */
+    pinnedGrants() {
+        const [workspace] = this.#pinned;
+        if (!workspace) return [];
+        const hooks = (p) => basename(p) === 'hooks' && this.#pinned.has(dirname(p));
+        return [...this.#modes.keys()].filter((p) => this.#pinned.has(p) || hooks(p) || under(p, [workspace]));
     }
 
     /** A grant below `path`, which makes it a directory in the sandbox, or undefined. */
