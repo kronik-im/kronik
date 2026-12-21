@@ -28,7 +28,7 @@ const herdr = {
 };
 script(
     join(bin, 'herdr'),
-    `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2).join(' ')];\n` +
+    `#!${process.execPath}\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2).join(' ')];\n` +
         `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
 );
 const accountCfg = join(root, 'test-tab-2.json');
@@ -78,7 +78,7 @@ const record = join(root, 'record.json');
 const standIn = join(root, 'agent-sandbox.sh');
 script(
     standIn,
-    `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`,
+    `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`,
 );
 // A config dir of its own, so no test changes another's.
 const newConfig = (cfg) => {
@@ -551,6 +551,7 @@ test('commands that run on Node get wrappers with the Node running Kronik, not t
     );
     symlinkSync('../lib/cli/converse.js', join(prefix, 'bin/converse'));
     symlinkSync(kronik, join(prefix, 'bin/kronik'));
+    symlinkSync(process.execPath, join(prefix, 'bin/node'));
     const { status, stderr, got } = run(['claude'], { KRONIK_CONVERSE_BIN: join(prefix, 'bin/converse'), PATH: `${prefix}/bin:${bin}:/usr/bin:/bin` });
     assert.equal(status, 0, stderr);
     const dir = join(state, 'bin/test-tab-2');
