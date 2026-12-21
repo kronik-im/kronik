@@ -13,7 +13,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { allAgents, tabForAccount } from './agents.js';
+import { allAgents, tabForAccount, tabsOf } from './agents.js';
 import { assignRunning } from './accounts.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
@@ -163,6 +163,7 @@ const TAB_REQUESTS = {
     },
     tab: (agent) => describe(agent.tab, agent),
     tabs: (agent) => ({ tabs: herdr.listTabs(agent.workspace.workspace_id).map((t) => t.label) }),
+    tab_details: (agent) => ({ tabs: tabsOf(agent.workspace, agent.tab.tab_id) }),
 };
 
 /** The relay's answer to a tab request from the agent running as `account`. */

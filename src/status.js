@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForTab, agentForPane, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
+import { agentForTab, agentForPane, tabsOf, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
 import { touchTab, freeTabs } from './accounts.js';
 import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
@@ -102,17 +102,27 @@ export const ownTab = ({ assign = false } = {}) =>
         { timeout: 10_000 },
     );
 
+function herdrWorkspaceId() {
+    const id = process.env.HERDR_WORKSPACE_ID;
+    if (!herdr.inHerdr() || !id) throw new Error('not in a Herdr workspace');
+    return id;
+}
+
 /** The labels of the tabs in this agent's workspace, through the relay when it has its socket. */
 export const workspaceTabs = async () =>
+    (await viaRelay('tabs', {}, () => ({ tabs: herdr.listTabs(herdrWorkspaceId()).map((t) => t.label) }), { timeout: 10_000 })).tabs;
+
+/**
+ * The tabs in this agent's workspace with the agent in each, as `tabsOf` in
+ * agents.js gives them, through the relay when it has its socket. A request of
+ * its own, so that a relay too old for it says so.
+ */
+export const workspaceTabDetails = async () =>
     (
         await viaRelay(
-            'tabs',
+            'tab_details',
             {},
-            () => {
-                const id = process.env.HERDR_WORKSPACE_ID;
-                if (!herdr.inHerdr() || !id) throw new Error('not in a Herdr workspace');
-                return { tabs: herdr.listTabs(id).map((t) => t.label) };
-            },
+            () => ({ tabs: tabsOf(herdr.getWorkspace(herdrWorkspaceId()), process.env.HERDR_TAB_ID) }),
             { timeout: 10_000 },
         )
     ).tabs;

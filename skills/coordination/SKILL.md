@@ -50,6 +50,10 @@ The rest of what you need from Herdr is a `kronik` command too:
 - `kronik rename "<label>"`: rename your tab only, with your name in front.
 - `kronik name`: your name (see "Your name").
 - `kronik tab`: your tab's label. `kronik tabs`: every label in this workspace.
+- `kronik tabs --json`: one object per tab in this workspace, to check who is
+  working on what: `label`, `own` (your tab), the agent's `name` and `account`,
+  its `state`, and the `repo` it is in. When `state` is null, no agent is
+  running there and the label is left over.
 - `kronik account`: your XMPP account. `kronik check`: whether Kronik is set
   up here.
 

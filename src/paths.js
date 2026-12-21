@@ -1,8 +1,8 @@
 // Questions about paths that decide what a sandbox mounts.
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export const isDir = (p) => {
     try {
@@ -46,6 +46,26 @@ export function idAt(p) {
     }
 }
 
+// Room for one path, which is all any of these files of git's holds.
+const MAX_GIT_FILE = 8 * 1024;
+
+/**
+ * The text of a small regular file. Throws on anything else: an agent could
+ * put a pipe or a device in a file's place, and reading that would never end.
+ */
+function readSmall(p) {
+    const fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+        if (!fstatSync(fd).isFile()) throw new Error(`${p} is not a file`);
+        const buf = Buffer.alloc(MAX_GIT_FILE + 1);
+        const n = readSync(fd, buf, 0, buf.length, 0);
+        if (n > MAX_GIT_FILE) throw new Error(`${p} is too large`);
+        return buf.toString('utf8', 0, n);
+    } finally {
+        closeSync(fd);
+    }
+}
+
 /** Whether mounting `p`, a real path, would take in the whole home directory, or all of /. */
 export const holdsHome = (p) => under(realpathSync(homedir()), [p]);
 
@@ -78,11 +98,11 @@ export function gitDirs(dir) {
 
 function linkedGitDirs(dot) {
     try {
-        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'));
+        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot));
         if (!m) return null;
         const gitdir = realpathSync(resolve(dirname(dot), m[1]));
-        const common = realpathSync(resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim()));
-        const back = realpathSync(resolve(gitdir, readFileSync(join(gitdir, 'gitdir'), 'utf8').trim()));
+        const common = realpathSync(resolve(gitdir, readSmall(join(gitdir, 'commondir')).trim()));
+        const back = realpathSync(resolve(gitdir, readSmall(join(gitdir, 'gitdir')).trim()));
         if (dirname(gitdir) !== join(common, 'worktrees') || back !== realpathSync(dot)) return null;
         // A worktree in <repo>/.claude/worktrees/<name> has that shape itself,
         // so an agent could pass it off as its own record.
@@ -91,6 +111,23 @@ function linkedGitDirs(dot) {
         return { top, common, linked: true };
     } catch {
         return null;
+    }
+}
+
+/**
+ * The repo `dir` is in, as the path of its main checkout (of a bare repo, its
+ * git dir), so that every worktree of a repo gives the same one. Null outside
+ * a repo, where {@link gitDirs} trusts nothing it finds, or when a link leads
+ * to `dir`, which an agent could have put there. Runs no git.
+ */
+export function repoOf(dir) {
+    try {
+        if (!dir || realpathSync(dir) !== dir) return null;
+        const git = gitDirs(dir);
+        if (!git) return null;
+        return basename(git.common) === '.git' ? dirname(git.common) : git.common;
+    } catch {
+        return null; // Gone, or out of reach.
     }
 }
 
