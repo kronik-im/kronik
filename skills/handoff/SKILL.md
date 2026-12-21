@@ -65,8 +65,10 @@ For each task, check that no other agent has it:
 
 - a tab in this workspace (`kronik tabs --json`) names the ticket or PR in its
   `label`, with an agent running (a null `state` means none is, and the label is
-  left over) and, for a PR or issue number, in the same `repo` (null means
-  unknown, so check), or
+  left over; `unknown` counts as running). For a PR or issue number, compare
+  `repo` with the task's: if it is another one or null, the number may belong to
+  that repo, but the agent may also work elsewhere than its pane's shell, so
+  look in the room or ask that agent. Or
 - a recent status post in the MUC (`converse read "$CONVERSE_ROOM"`)
   names it and no later post drops it.
 
