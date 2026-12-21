@@ -30,7 +30,9 @@ Commands:
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
                     Start an agent in a new tab and give it <ref>: a ticket key
-                    (PROJ-180) or a PR (PR 415). Options:
+                    (PROJ-180), a PR ("PR 415"), or a GitHub issue ("#17" in
+                    the repo it starts in, or "owner/repo#17"). Quote the last
+                    two: a shell takes a bare #17 as a comment. Options:
                       --note <text>      one line for the new agent (alone: no ref)
                       --run <skill>      a skill for it to run on the PR
                       --auto             run that skill with --auto
@@ -109,7 +111,7 @@ try {
                     'dry-run': { type: 'boolean' },
                 },
             });
-            if (positionals.length > 1) fail('give one ticket key or PR (quote "PR 415")', 2);
+            if (positionals.length > 1) fail('give one ticket key, PR or GitHub issue (quote "PR 415" and "#17")', 2);
             const opts = {
                 ref: positionals[0],
                 note: values.note,
