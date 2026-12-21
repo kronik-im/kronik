@@ -193,6 +193,11 @@ function grantKronik(g, agent) {
     mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
     g.readOnly(dirname(socket));
     g.env.KRONIK_SOCKET = socket;
+    // Without this, agents take the missing Herdr for a fault in the sandbox.
+    const commands = cli ? " Kronik's relay does what you may ask of Herdr: use `kronik rename`, `kronik tab`, `kronik tabs` and `kronik handoff`." : '';
+    g.notes.push(
+        `Herdr's socket is not mounted, on purpose: \`herdr\` reports its server as not running, and HERDR_ENV is unset.${commands} Don't try to reach Herdr another way; if a task needs more of it, tell the user.`,
+    );
 }
 
 // Every agent of a workspace sees one dir to hand files to the others,

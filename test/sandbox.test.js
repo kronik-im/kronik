@@ -149,6 +149,22 @@ test('kronik sandbox starts the agent with its account, the relay and the shared
     }
 });
 
+test('the note says Herdr is out of reach on purpose, and names the kronik commands if the agent has them', () => {
+    const without = run(['claude']);
+    assert.equal(without.status, 0, without.stderr);
+    assert.match(without.stderr, /kronik isn't on PATH/);
+    assert.match(without.got.env.SANDBOX_NOTE_EXTRA, /Herdr's socket is not mounted, on purpose/);
+    assert.doesNotMatch(without.got.env.SANDBOX_NOTE_EXTRA, /`kronik /);
+    const dir = mkdtempSync(join(root, 'kronik-bin-'));
+    symlinkSync(kronik, join(dir, 'kronik'));
+    const { status, stderr, got } = run(['claude'], { PATH: `${dir}:${bin}:/usr/bin:/bin` });
+    assert.equal(status, 0, stderr);
+    assert.match(got.env.SANDBOX_NOTE_EXTRA, /Herdr's socket is not mounted, on purpose/);
+    for (const command of ['rename', 'tab', 'tabs', 'handoff']) {
+        assert.ok(got.env.SANDBOX_NOTE_EXTRA.includes(`\`kronik ${command}\``), `the note doesn't name kronik ${command}`);
+    }
+});
+
 test('an agent handed off to another repo starts only where Kronik said, not through a link put there since', () => {
     const repo = join(root, 'start-repo');
     const elsewhere = join(root, 'start-elsewhere');
