@@ -70,6 +70,9 @@ export function accountConfig(account, accounts = visibleAccounts()) {
     } catch (e) {
         const own = hidden(e) && ownAccountFromEnv(account);
         if (own) return own;
+        // The parser's message quotes the file, which may hold a password, and
+        // a sandboxed agent may be shown this error.
+        if (e instanceof SyntaxError) throw new Error(`the converse config of ${account} is not valid JSON`);
         throw e;
     }
     return {
