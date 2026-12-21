@@ -5,7 +5,7 @@ import { showFor } from '../src/presence.js';
 import { relayReason, namesNick, formatForPane } from '../src/relay-rules.js';
 
 test("titles show the agent's name, once, and refuse long text", () => {
-    assert.equal(composeLabel('bender', 'CSH-175/PR 415'), 'bender: CSH-175/PR 415');
+    assert.equal(composeLabel('bender', 'PROJ-175/PR 415'), 'bender: PROJ-175/PR 415');
     assert.equal(composeLabel('bender', 'bender: PR 9'), 'bender: PR 9');
     assert.equal(composeLabel('bender', '5. PR 9'), 'bender: PR 9');
     assert.equal(composeLabel(null, 'Wiki'), 'Wiki');

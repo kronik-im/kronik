@@ -217,10 +217,10 @@ handoff dir and post its full path:
 - `$SANDBOX_SHARED` holds every agent's part, one subdir per agent. You can read
   all of it, but the other parts are read-only to you.
 
-Name files after the ticket or PR (`CSH-180-spec.md`, `PR-415.diff`), and post
+Name files after the ticket or PR (`PROJ-180-spec.md`, `PR-415.diff`), and post
 the path in the MUC addressed to the agent that needs it:
 
-- `gizmo: spec for CSH-180 at /home/…/shared/cashier/bender/CSH-180-spec.md`
+- `gizmo: spec for PROJ-180 at /home/…/shared/webshop/bender/PROJ-180-spec.md`
 
 The path is the same for every agent and for the user, so it opens as posted.
 To change a file someone else handed you, copy it into your own part first.
@@ -239,7 +239,7 @@ ticket, or ask the user.
 When a new task comes up that another agent could do in parallel, capture it
 first (see "Memory layer"). Then hand it to a new agent with `kronik handoff`,
 as the `handoff` skill says. The user can also ask for this with that skill
-(`/handoff CSH-180`). Don't hand it to an agent already in a session: its
+(`/handoff PROJ-180`). Don't hand it to an agent already in a session: its
 context would mix the two tasks.
 
 `kronik handoff` writes the new agent's first prompt itself: who started it,
@@ -249,7 +249,7 @@ The details belong in the ticket.
 
 If you were started this way, take the task as you would one from the user:
 read the ticket or PR, then announce, rename your tab and start, as in
-"Steps". If you can't finish, say so in the room (`Dropped CSH-180`, with the
+"Steps". If you can't finish, say so in the room (`Dropped PROJ-180`, with the
 reason in a few words).
 
 ## Tab name
@@ -258,25 +258,25 @@ The user reads the Herdr tab bar to see what each tab is doing. All tabs share
 one line, so long names push it past the screen width. Keep yours very short.
 
 Kronik puts your name in front of what you give it, so give only the task:
-`bender: CSH-175`. The title is for the user to read, and theirs to change:
+`bender: PROJ-175`. The title is for the user to read, and theirs to change:
 Kronik doesn't go by it.
 
 Title the tab after the ticket and PR, or failing that a two-word topic:
 
-- `CSH-175/PR 415`: working on a ticket with a PR
-- `CSH-124`: a ticket with no PR yet
+- `PROJ-175/PR 415`: working on a ticket with a PR
+- `PROJ-124`: a ticket with no PR yet
 - `PR 409`: a PR with no ticket
 - `Review PR 418`: reviewing someone else's PR
 - `Wiki AP`: no ticket or PR, so a short topic
 
 Aim for 15 characters or fewer, and never more than 20. Use
-the ticket key exactly as the tracker writes it (`CSH-177`, not `CSH 177`).
+the ticket key exactly as the tracker writes it (`PROJ-177`, not `PROJ 177`).
 
 Only rename your own tab, and only in a Herdr tab. Rename and post with
 `kronik status`:
 
 ```bash
-kronik status "Implementing PR 415 (CSH-175)" "CSH-175/PR 415"
+kronik status "Implementing PR 415 (PROJ-175)" "PROJ-175/PR 415"
 ```
 
 The second argument is the label without your name, which Kronik adds. It

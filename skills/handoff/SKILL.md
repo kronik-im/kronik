@@ -20,17 +20,17 @@ checks before it, and what to do with the result.
 
 ## Usage
 
-- `/handoff CSH-180`: hand off a ticket.
+- `/handoff PROJ-180`: hand off a ticket.
 - `/handoff PR 415`: hand off a PR.
 - `/handoff PR 445 /pr-followup`: have the new agent run a skill on a PR.
 - `/handoff PR 445 /pr-followup --auto`: the same, with the skill acting
   without asking.
-- `/handoff CSH-180 CSH-181 "PR 415"`: hand off several, one tab each.
-- `/handoff CSH-180 sonnet` or `/handoff CSH-180 --model sonnet`: start the
+- `/handoff PROJ-180 PROJ-181 "PR 415"`: hand off several, one tab each.
+- `/handoff PROJ-180 sonnet` or `/handoff PROJ-180 --model sonnet`: start the
   new agent with that model.
-- `/handoff CSH-180 codex` or `/handoff CSH-180 opencode`: start Codex or
+- `/handoff PROJ-180 codex` or `/handoff PROJ-180 opencode`: start Codex or
   OpenCode instead of Claude Code. A model can follow:
-  `/handoff CSH-180 codex gpt-5.6`.
+  `/handoff PROJ-180 codex gpt-5.6`.
 - `/handoff Tidy the wiki index`: a task with no ticket or PR (see Step 2).
 - `/handoff` with no argument: hand off the sidequest(s) that came up in this
   conversation. If there is more than one candidate, or none is clear, ask
@@ -46,7 +46,7 @@ else, say so and stop. Don't start agents in other tabs by hand.
 The new agent's first prompt carries only a reference and at most one short
 note, so the details must be somewhere it can read them.
 
-- **A ticket key or PR:** use it as given (`CSH-180`, `PR 415`).
+- **A ticket key or PR:** use it as given (`PROJ-180`, `PR 415`).
 - **A task with no ticket:** capture it first, as the coordination skill's
   "Memory layer" says. Offer to create a ticket with what you know from this
   conversation, and hand off the new key once it exists. Only for a small task
@@ -84,7 +84,7 @@ If one does, don't hand it off. Tell the user which agent has it.
   handoff fails: hand off again without `--breakout`.
 - `--repo <dir>`: when the task lives in another repo than the one you're
   in, such as a PR of another repo. Give that repo's checkout, such as
-  `--repo ~/src/cashier`. The new agent starts there, in a worktree of that
+  `--repo ~/src/webshop`. The new agent starts there, in a worktree of that
   repo. Without it, the new agent starts in your own checkout. A sandboxed
   agent may only name a repo's main checkout that some pane in this workspace
   is in, and Kronik refuses others with exit 2. If none is, tell the
@@ -110,11 +110,11 @@ If you're unsure what would happen, run with `--dry-run` first.
 Run `kronik handoff` once per task, in the order given:
 
 ```bash
-kronik handoff CSH-180
+kronik handoff PROJ-180
 kronik handoff --run /pr-followup "PR 445"
-kronik handoff --model sonnet CSH-181
-kronik handoff --harness codex --model gpt-5.6 CSH-182
-kronik handoff --repo ~/src/cashier "PR 717"
+kronik handoff --model sonnet PROJ-181
+kronik handoff --harness codex --model gpt-5.6 PROJ-182
+kronik handoff --repo ~/src/webshop "PR 717"
 kronik handoff --no-worktree --note "Tidy the wiki index"
 ```
 
@@ -144,11 +144,11 @@ this session.
 
 Tell the user, in one short list, where each task went:
 
-- `CSH-180 → gizmo`
+- `PROJ-180 → gizmo`
 - `PR 445 → marvin (/pr-followup)`
-- `CSH-181 → velma (sonnet)`
-- `CSH-182 → yoda (codex, gpt-5.6)`
-- `CSH-183: bender already has it`
+- `PROJ-181 → velma (sonnet)`
+- `PROJ-182 → yoda (codex, gpt-5.6)`
+- `PROJ-183: bender already has it`
 - `PR 416: no account free`
 
 Don't post a status for the handoff. Each new agent announces its own task in

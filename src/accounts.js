@@ -234,7 +234,7 @@ export function assignRunning({ config = loadConfig(), accounts = converse.listA
 
 /**
  * Once, when there are no records yet: Kronik used to read a tab's account
- * from the number its title starts with ("4. CSH-175"), so the tabs open now
+ * from the number its title starts with ("4. PROJ-175"), so the tabs open now
  * keep the accounts their agents run as. What was kept by nickname or
  * account then is converted too. Call it with the lock.
  */

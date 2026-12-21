@@ -46,11 +46,11 @@ test('requests are checked: method, params and their types', () => {
 });
 
 test('the sockets are for every agent account of each configured prefix', () => {
-    const config = { workspaces: { Kronik: {}, Cashier: { account_prefix: 'csh' } } };
-    assert.deepEqual(socketAccounts(config, ['kronik-tab-1', 'kronik-tab-4', 'csh-tab-3', 'cashier-tab-1', 'jc', 'kronik-tab-0']), [
+    const config = { workspaces: { Kronik: {}, Webshop: { account_prefix: 'shop' } } };
+    assert.deepEqual(socketAccounts(config, ['kronik-tab-1', 'kronik-tab-4', 'shop-tab-3', 'webshop-tab-1', 'jc', 'kronik-tab-0']), [
         'kronik-tab-1',
         'kronik-tab-4',
-        'csh-tab-3',
+        'shop-tab-3',
     ]);
 });
 
@@ -404,7 +404,7 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
         assert.match(r.stdout, /Started claude in tab "3\."/);
         assert.deepEqual(got[0], { method: 'handoff', params: { ref: 'PR 2', run: 'review', model: 'opus', worktree: true } });
 
-        r = await run(['handoff', 'CSH-1'], { KRONIK_SOCKET: path });
+        r = await run(['handoff', 'PROJ-1'], { KRONIK_SOCKET: path });
         assert.equal(r.status, 3);
         assert.match(r.stderr, /every tab number is in use/);
 
@@ -417,13 +417,13 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
         const hangUp = join(root, 'hangup', 'sock');
         const quiet = await listen(hangUp, () => new Promise(() => {}));
         quiet.on('connection', (c) => setTimeout(() => c.destroy(), 200));
-        r = await run(['handoff', 'CSH-1'], { KRONIK_SOCKET: hangUp });
+        r = await run(['handoff', 'PROJ-1'], { KRONIK_SOCKET: hangUp });
         unlisten(quiet, hangUp);
         assert.equal(r.status, 1);
         assert.match(r.stderr, /may still start/);
         assert.doesNotMatch(r.stderr, /handing off here/);
 
-        r = await run(['handoff', 'CSH-1'], { KRONIK_SOCKET: join(root, 'nowhere', 'sock') });
+        r = await run(['handoff', 'PROJ-1'], { KRONIK_SOCKET: join(root, 'nowhere', 'sock') });
         assert.equal(r.status, 1);
         assert.match(r.stderr, /Kronik's relay can't be reached.*and handing off here failed/);
     } finally {

@@ -30,7 +30,7 @@ Commands:
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
                     Start an agent in a new tab and give it <ref>: a ticket key
-                    (CSH-180) or a PR (PR 415). Options:
+                    (PROJ-180) or a PR (PR 415). Options:
                       --note <text>      one line for the new agent (alone: no ref)
                       --run <skill>      a skill for it to run on the PR
                       --auto             run that skill with --auto
