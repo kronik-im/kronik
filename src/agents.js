@@ -5,6 +5,7 @@ import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, removeRecordIfSame } from './config.js';
 import { accountNumber, nickFor } from './naming.js';
 import { accountOfTab, assignAccount, tabOfAccount } from './accounts.js';
+import { repoOf } from './paths.js';
 
 const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, account), cfg?.nick);
 
@@ -58,6 +59,34 @@ export function allAgents({ config = loadConfig(), accounts = converse.listAccou
         }
     }
     return out;
+}
+
+/**
+ * Every tab of a workspace, for `kronik tabs --json`: [{ tab, label, own,
+ * name, account, state, repo }]. `ownTabId` is the asker's tab. A tab keeps
+ * its name and account after its agent exits, but then has no `state` (Herdr's
+ * status of the agent) and no `repo`, so its label is left over. Sandboxed
+ * agents see all of this, so add nothing they shouldn't learn of another tab.
+ */
+export function tabsOf(workspace, ownTabId, { config = loadConfig(), accounts } = {}) {
+    const ws = workspaceConfig(config, workspace);
+    if (ws) accounts ??= converse.listAccounts();
+    const panes = herdr.listPanes(workspace.workspace_id);
+    return herdr.listTabs(workspace.workspace_id).map((tab) => {
+        const account = ws && accountOfTab(tab.tab_id, ws.account_prefix);
+        const cfg = account ? converse.accountConfig(account, accounts) : null;
+        const pane = herdr.agentPane(panes, tab.tab_id);
+        return {
+            tab: tab.tab_id,
+            label: tab.label,
+            own: tab.tab_id === ownTabId,
+            name: cfg ? nameOf(ws, account, cfg) : null,
+            account: cfg ? account : null,
+            state: pane ? (pane.agent_status ?? 'unknown') : null,
+            // The shell's directory, not the agent's own (`foreground_cwd`).
+            repo: pane ? repoOf(pane.cwd) : null,
+        };
+    });
 }
 
 /** The agent running as an account, or null: the asker on its relay socket. */

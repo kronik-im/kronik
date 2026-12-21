@@ -63,7 +63,10 @@ note, so the details must be somewhere it can read them.
 
 For each task, check that no other agent has it:
 
-- a tab label in this workspace (`kronik tabs`) names the ticket or PR, or
+- a tab in this workspace (`kronik tabs --json`) names the ticket or PR in its
+  `label`, with an agent running (a null `state` means none is, and the label is
+  left over) and, for a PR or issue number, in the same `repo` (null means
+  unknown, so check), or
 - a recent status post in the MUC (`converse read "$CONVERSE_ROOM"`)
   names it and no later post drops it.
 
@@ -73,7 +76,8 @@ where the code is, not in the issue's. So when a title or post matches only by
 such a number, ask that agent which repo's issue or PR it has before you skip
 the task.
 
-If one does, don't hand it off. Tell the user which agent has it.
+If one does, don't hand it off. Tell the user which agent has it: for a tab, its
+`name`, whatever the label starts with.
 
 ## Step 4: pick the options
 

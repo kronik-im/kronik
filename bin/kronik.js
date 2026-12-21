@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { postStatus, markFresh, renameOwnTab, ownTab, workspaceTabs } from '../src/status.js';
+import { postStatus, markFresh, renameOwnTab, ownTab, workspaceTabs, workspaceTabDetails } from '../src/status.js';
 import { handoff, validate, exitCodeFor } from '../src/handoff.js';
 import { request, NoAnswerError, unreachable } from '../src/relay-socket.js';
 import { runHook } from '../src/hook.js';
@@ -26,7 +26,12 @@ Commands:
   rename <label>    Title this tab "<name>: <label>"
   name              Print this agent's name
   tab               Print this tab's label
-  tabs              Print the labels of this workspace's tabs, one a line
+  tabs [--json]     Print the labels of this workspace's tabs, one a line.
+                    With --json, one object a line: tab (its id), label, own
+                    (whether it's this tab), name and account (its agent's, or
+                    null), state (Herdr's status of the agent, or null when
+                    none is running, so the label is left over) and repo (the
+                    main checkout of the repo the agent is in, or null)
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
                     Start an agent in a new tab and give it <ref>: a ticket key
@@ -90,7 +95,9 @@ try {
             console.log((await ownTab()).label);
             break;
         case 'tabs':
-            for (const label of await workspaceTabs()) console.log(label);
+            if (args.length > 1 || (args[0] && args[0] !== '--json')) fail('usage: kronik tabs [--json]', 2);
+            if (args[0]) for (const tab of await workspaceTabDetails()) console.log(JSON.stringify(tab));
+            else for (const label of await workspaceTabs()) console.log(label);
             break;
         case 'fresh':
             await markFresh();

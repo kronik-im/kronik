@@ -11,8 +11,9 @@
 // `exit` is the code the command would have exited with.
 //
 // The methods are all an agent may ask of Herdr: hand off, rename its own
-// tab, and read its own tab and the labels of its workspace's tabs. Then a
-// sandboxed agent needs no way to Herdr itself.
+// tab, and read its own tab, the labels of its workspace's tabs, and which
+// agent is in each, its state and its repo. Then a sandboxed agent needs no
+// way to Herdr itself.
 
 import { createConnection, createServer } from 'node:net';
 import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -64,6 +65,7 @@ const PARAMS = {
     rename: { label: 'string' },
     tab: {},
     tabs: {},
+    tab_details: {},
 };
 
 /** Parse and check one request line: { method, params }. Throws RequestError. */
