@@ -97,7 +97,8 @@ export function tabsOf(workspace, ownTabId, { config = loadConfig(), accounts } 
 function nameIfReadable(ws, account, accounts) {
     try {
         const cfg = converse.accountConfig(account, accounts);
-        return cfg && nameOf(ws, account, cfg);
+        // From the environment, an account comes without its name.
+        return cfg && !cfg.fromEnv ? nameOf(ws, account, cfg) : null;
     } catch {
         return null;
     }
