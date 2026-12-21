@@ -22,6 +22,7 @@ checks before it, and what to do with the result.
 
 - `/handoff PROJ-180`: hand off a ticket.
 - `/handoff PR 415`: hand off a PR.
+- `/handoff #17` or `/handoff owner/repo#17`: hand off a GitHub issue.
 - `/handoff PR 445 /pr-followup`: have the new agent run a skill on a PR.
 - `/handoff PR 445 /pr-followup --auto`: the same, with the skill acting
   without asking.
@@ -47,6 +48,11 @@ The new agent's first prompt carries only a reference and at most one short
 note, so the details must be somewhere it can read them.
 
 - **A ticket key or PR:** use it as given (`PROJ-180`, `PR 415`).
+- **A GitHub issue:** `#17` for one in the repo the new agent starts in (yours,
+  or the one `--repo` names), and `owner/repo#17` for one in any other repo.
+  Turn an issue's URL into one of these. Always quote it in the command
+  (`kronik handoff "#17"`): unquoted, the shell takes `#17` as a comment and
+  Kronik sees no reference at all.
 - **A task with no ticket:** capture it first, as the coordination skill's
   "Memory layer" says. Offer to create a ticket with what you know from this
   conversation, and hand off the new key once it exists. Only for a small task
@@ -60,6 +66,12 @@ For each task, check that no other agent has it:
 - a tab label in this workspace (`kronik tabs`) names the ticket or PR, or
 - a recent status post in the MUC (`converse read "$CONVERSE_ROOM"`)
   names it and no later post drops it.
+
+A bare number, such as `#17`, doesn't say which repo it is in. A tab handed
+`owner/repo#17` is titled `#17` too, and its agent often works in your repo,
+where the code is, not in the issue's. So when a title or post matches only by
+such a number, ask that agent which repo's issue or PR it has before you skip
+the task.
 
 If one does, don't hand it off. Tell the user which agent has it.
 
@@ -114,6 +126,8 @@ Run `kronik handoff` once per task, in the order given:
 
 ```bash
 kronik handoff PROJ-180
+kronik handoff "#17"
+kronik handoff "owner/repo#17"
 kronik handoff --run /pr-followup "PR 445"
 kronik handoff --model sonnet PROJ-181
 kronik handoff --harness codex --model gpt-5.6 PROJ-182
@@ -147,6 +161,7 @@ this session.
 Tell the user, in one short list, where each task went:
 
 - `PROJ-180 → gizmo`
+- `#17 → einstein`
 - `PR 445 → marvin (/pr-followup)`
 - `PROJ-181 → velma (sonnet)`
 - `PROJ-182 → yoda (codex, gpt-5.6)`

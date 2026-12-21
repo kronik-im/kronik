@@ -2,9 +2,9 @@
 // workspace and give it a task: a free tab (see findEmptyTab), or else a new
 // one, so there is no claim protocol in the room.
 //
-// The new agent's first prompt is written here, from a ticket or PR reference
-// and an optional one-line note. It reaches the agent as if the user had typed
-// it, so no other text from the asking agent crosses over.
+// The new agent's first prompt is written here, from a reference to a ticket,
+// PR or GitHub issue and an optional one-line note. It reaches the agent as if
+// the user had typed it, so no other text from the asking agent crosses over.
 
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -50,12 +50,32 @@ function skillInstalled(harness, name, cwd) {
     return roots.some((r) => existsSync(join(r, name, 'SKILL.md')));
 }
 
+/**
+ * What a task reference names: `what` is how the prompt says it, `where` the
+ * agent can read it, `title` how the tab says it, and `pr` a PR's number.
+ * Throws a UsageError if it is malformed. The patterns are strict: a sandboxed
+ * agent may have sent the reference, and it ends up in a command typed into a
+ * host shell.
+ */
+function parseRef(ref) {
+    const where = 'in the tracker or on GitHub';
+    if (/^[A-Z][A-Z0-9]*-\d+$/.test(ref)) return { what: ref, where, title: ref };
+    const pr = /^PR (\d+)$/.exec(ref)?.[1];
+    if (pr) return { what: ref, where, title: ref, pr };
+    // "#17", or "owner/repo#17" for an issue of another repo than the one the
+    // agent starts in. That is often too long for a title, so it gets "#17".
+    const issue = /^(?:([A-Za-z0-9][\w-]{0,38}\/(?!\.{1,2}#)[\w.-]{1,100}))?(#[1-9]\d{0,9})$/.exec(ref);
+    if (!issue) {
+        throw new UsageError(`"${ref}" is not a ticket key (PROJ-180), a PR (PR 415) or a GitHub issue (#17 or owner/repo#17)`);
+    }
+    const [, repo, number] = issue;
+    return { what: `GitHub issue ${number}${repo ? ` in ${repo}` : ''}`, where: 'on GitHub', title: number };
+}
+
 export function validate(opts) {
     const { ref, note = '', run: skill, auto, harness = 'claude', model, repo } = opts;
-    if (!ref && !note) throw new UsageError('give a ticket key or PR, or --note');
-    if (ref && !/^([A-Z][A-Z0-9]*-\d+|PR \d+)$/.test(ref)) {
-        throw new UsageError(`"${ref}" is not a ticket key (PROJ-180) or a PR (PR 415)`);
-    }
+    if (!ref && !note) throw new UsageError('give a ticket key, a PR or a GitHub issue (quote "#17"), or --note');
+    const task = ref ? parseRef(ref) : null;
     if (!HARNESSES.includes(harness)) throw new UsageError('--harness must be claude, codex or opencode');
     if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {
         throw new UsageError(`"${model}" is not a model name`);
@@ -74,7 +94,7 @@ export function validate(opts) {
         throw new UsageError('--repo must be an absolute path, with no control characters');
     }
     if (auto && !skill) throw new UsageError('--auto needs --run');
-    if (skill && !/^PR \d+$/.test(ref ?? '')) throw new UsageError('--run needs a "PR <n>" reference');
+    if (skill && !task?.pr) throw new UsageError('--run needs a "PR <n>" reference');
 }
 
 /** The new agent's first prompt. */
@@ -90,16 +110,16 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
     }
     let p;
     if (ref) {
-        p = `You were started in this tab by ${sender}, using kronik handoff, to take ${ref}.`;
+        const { what, where, pr } = parseRef(ref);
+        p = `You were started in this tab by ${sender}, using kronik handoff, to take ${what}.`;
         if (skill) {
-            const pr = ref.replace(/^PR /, '');
             p += ' Announce it and rename your tab as the coordination skill describes,';
             p +=
                 harness === 'opencode'
                     ? ` then load ${skillRef(harness, skill)} and follow it for PR ${pr}${auto ? ' with --auto' : ''}.`
                     : ` then run ${skillRef(harness, skill)} ${pr}${auto ? ' --auto' : ''}.`;
         } else {
-            p += ' Read it in the tracker or on GitHub, then announce it, rename your tab and start,';
+            p += ` Read it ${where}, then announce it, rename your tab and start,`;
             p += ' as the coordination skill describes.';
         }
         p += hints;
@@ -430,7 +450,8 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const worktreeName = worktree ? nick : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
     const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
-    const label = opts.ref && opts.ref.length <= MAX_LABEL_TEXT ? composeLabel(nick, opts.ref) : nick;
+    const title = opts.ref && parseRef(opts.ref).title;
+    const label = title && title.length <= MAX_LABEL_TEXT ? composeLabel(nick, title) : nick;
     // On the command, not in a new tab's env: the tab's shell outlives the
     // agent, and the account may be another tab's by then.
     const commandLine = ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
