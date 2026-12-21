@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForTab, agentForPane, tabsOf, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
+import { agentForTab, agentForPane, tabsOf, labelsOf, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
 import { touchTab, freeTabs } from './accounts.js';
 import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
@@ -110,7 +110,7 @@ function herdrWorkspaceId() {
 
 /** The labels of the tabs in this agent's workspace, through the relay when it has its socket. */
 export const workspaceTabs = async () =>
-    (await viaRelay('tabs', {}, () => ({ tabs: herdr.listTabs(herdrWorkspaceId()).map((t) => t.label) }), { timeout: 10_000 })).tabs;
+    (await viaRelay('tabs', {}, () => ({ tabs: labelsOf(herdrWorkspaceId()) }), { timeout: 10_000 })).tabs;
 
 /**
  * The tabs in this agent's workspace with the agent in each, as `tabsOf` in

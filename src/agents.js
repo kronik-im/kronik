@@ -4,7 +4,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, removeRecordIfSame } from './config.js';
 import { accountNumber, nickFor } from './naming.js';
-import { accountOfTab, assignAccount, tabOfAccount } from './accounts.js';
+import { accountOfTab, assignAccount, tabOfAccount, unseenAgentPane } from './accounts.js';
 import { repoOf } from './paths.js';
 
 const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, account), cfg?.nick);
@@ -65,29 +65,46 @@ export function allAgents({ config = loadConfig(), accounts = converse.listAccou
  * Every tab of a workspace, for `kronik tabs --json`: [{ tab, label, own,
  * name, account, state, repo }]. `ownTabId` is the asker's tab. A tab keeps
  * its name and account after its agent exits, but then has no `state` (Herdr's
- * status of the agent) and no `repo`, so its label is left over. Sandboxed
- * agents see all of this, so add nothing they shouldn't learn of another tab.
+ * status of the agent, or "unknown" for one Herdr doesn't show) and no `repo`,
+ * so its label is left over. `name` is null too when the account's config
+ * can't be read. Sandboxed agents see all of this, so add nothing they
+ * shouldn't learn of another tab.
  */
 export function tabsOf(workspace, ownTabId, { config = loadConfig(), accounts } = {}) {
     const ws = workspaceConfig(config, workspace);
-    if (ws) accounts ??= converse.listAccounts();
+    if (ws) accounts ??= converse.visibleAccounts();
     const panes = herdr.listPanes(workspace.workspace_id);
     return herdr.listTabs(workspace.workspace_id).map((tab) => {
-        const account = ws && accountOfTab(tab.tab_id, ws.account_prefix);
-        const cfg = account ? converse.accountConfig(account, accounts) : null;
-        const pane = herdr.agentPane(panes, tab.tab_id);
+        let account = ws && accountOfTab(tab.tab_id, ws.account_prefix);
+        // Accounts that can be read and lack this one mean it's gone.
+        if (accounts?.length && !accounts.some((a) => a.name === account)) account = null;
+        const own = panes.filter((p) => p.tab_id === tab.tab_id);
+        const pane = herdr.agentPane(own, tab.tab_id) ?? (account && unseenAgentPane(account, own));
         return {
             tab: tab.tab_id,
             label: tab.label,
             own: tab.tab_id === ownTabId,
-            name: cfg ? nameOf(ws, account, cfg) : null,
-            account: cfg ? account : null,
+            name: account && nameIfReadable(ws, account, accounts),
+            account,
             state: pane ? (pane.agent_status ?? 'unknown') : null,
             // The shell's directory, not the agent's own (`foreground_cwd`).
             repo: pane ? repoOf(pane.cwd) : null,
         };
     });
 }
+
+/** An agent's name, or null when its account's config can't be read: one bad config mustn't hide every tab. */
+function nameIfReadable(ws, account, accounts) {
+    try {
+        const cfg = converse.accountConfig(account, accounts);
+        return cfg && nameOf(ws, account, cfg);
+    } catch {
+        return null;
+    }
+}
+
+/** The labels of a workspace's tabs, for `kronik tabs`. */
+export const labelsOf = (workspaceId) => herdr.listTabs(workspaceId).map((t) => t.label);
 
 /** The agent running as an account, or null: the asker on its relay socket. */
 export const agentForAccount = (account, opts) => allAgents(opts).find((a) => a.account === account) ?? null;

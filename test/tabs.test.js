@@ -15,13 +15,16 @@ process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 const { listen, unlisten } = await import('../src/relay-socket.js');
 const { answerRequest } = await import('../src/relay.js');
 const { writeState, recordFile } = await import('../src/config.js');
+const { accountConfig } = await import('../src/converse.js');
 const { repoOf } = await import('../src/paths.js');
 
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
-// Without the user's own git config, which may sign commits.
+// Without the user's own git config, which may sign commits, and without a
+// GIT_DIR, which would have these commands write to that repo.
+const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
 const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.org', ...args], {
-        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+        env: { ...gitEnv, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
 
 // Two repos, the first with a worktree outside it.
@@ -64,6 +67,7 @@ const herdr = {
     'tab list': {
         tabs: [tab('w1:t1', 'bender: PR 39'), tab('w1:t2', 'tab-4: #21/PR 24'), tab('w1:t3', 'gort: PR 40'), tab('w1:t4', 'notes'), tab('w2:t1', 'Not here')],
     },
+    'pane process-info': { process_info: { shell_pid: 1, foreground_processes: [{ pid: 1 }] } },
     'pane list': {
         panes: [
             pane('w1:p1', 'w1:t1', { agent: 'claude', agent_status: 'working', cwd: worktree, foreground_cwd: wiki }),
@@ -75,10 +79,12 @@ const herdr = {
         ],
     },
 };
-script(
-    'herdr',
-    `const r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\nif (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
-);
+const herdrSays = (answers) =>
+    script(
+        'herdr',
+        `const r = ${JSON.stringify(answers)}[process.argv.slice(2, 4).join(' ')];\nif (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+    );
+herdrSays(herdr);
 
 mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
 writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
@@ -127,22 +133,63 @@ test('kronik tabs --json lists the workspace through the relay, for an agent wit
     }
 });
 
+// An agent that can reach Herdr itself.
+const env = {
+    ...process.env,
+    KRONIK_SOCKET: '',
+    CONVERSE_SOCKET: '',
+    HERDR_ENV: '1',
+    HERDR_BIN_PATH: join(bin, 'herdr'),
+    KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+    HERDR_WORKSPACE_ID: 'w1',
+    HERDR_TAB_ID: 'w1:t1',
+};
+
 test('kronik tabs --json gives the same without the relay', async () => {
-    const env = {
-        ...process.env,
-        KRONIK_SOCKET: '',
-        CONVERSE_SOCKET: '',
-        HERDR_ENV: '1',
-        HERDR_BIN_PATH: join(bin, 'herdr'),
-        KRONIK_CONVERSE_BIN: join(bin, 'converse'),
-        HERDR_WORKSPACE_ID: 'w1',
-        HERDR_TAB_ID: 'w1:t1',
-    };
     const r = await run(['tabs', '--json'], env);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(lines(r.stdout), expected);
     assert.equal((await run(['tabs'], env)).stdout, labels);
     assert.equal((await run(['tabs', '--jsn'], env)).status, 2);
+});
+
+test('an agent that is starting, or that Herdr cannot see, has the state unknown', async () => {
+    const gort = async () => lines((await run(['tabs', '--json'], env)).stdout)[2];
+    const runs = recordFile('runs', 'test-tab-3');
+    const busy = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 2 }] } };
+    try {
+        writeState(runs, { since: Date.now(), pane: 'w1:p4', tab: 'w1:t3' });
+        assert.deepEqual(await gort(), { ...expected[2], state: 'unknown', repo: shop }, 'just launched');
+        writeState(runs, { since: 1, pane: 'w1:p4', tab: 'w1:t3' });
+        assert.deepEqual(await gort(), expected[2], 'back at the prompt');
+        herdrSays({ ...herdr, 'pane process-info': busy });
+        assert.deepEqual(await gort(), { ...expected[2], state: 'unknown', repo: shop }, 'hidden by its launcher');
+        rmSync(join(process.env.KRONIK_STATE_DIR, runs));
+        assert.deepEqual(await gort(), expected[2], 'the user runs something where an agent exited');
+    } finally {
+        rmSync(join(process.env.KRONIK_STATE_DIR, runs), { force: true });
+        herdrSays(herdr);
+    }
+});
+
+test('account configs that cannot be read cost only the names', async () => {
+    script('denied', `console.error('converse: EACCES: permission denied, scandir');\nprocess.exit(1);\n`);
+    const denied = { ...env, CONVERSE_SOCKET: '/nonexistent', CONVERSE_ACCOUNT: '', KRONIK_CONVERSE_BIN: join(bin, 'denied') };
+    let r = await run(['tabs', '--json'], denied);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(lines(r.stdout), expected.map((t) => ({ ...t, name: null })));
+
+    const { config } = accounts[1];
+    const good = readFileSync(config);
+    writeFileSync(config, '{ "password": hunter2 }');
+    try {
+        r = await run(['tabs', '--json'], env);
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(lines(r.stdout), expected.map((t) => (t.name === 'marvin' ? { ...t, name: null } : t)));
+        assert.throws(() => accountConfig('test-tab-2', accounts), (e) => /not valid JSON/.test(e.message) && !e.message.includes('hunter'));
+    } finally {
+        writeFileSync(config, good);
+    }
 });
 
 test('with a relay from before the upgrade, kronik tabs --json says to restart it, and prints nothing', async () => {
@@ -181,6 +228,9 @@ test('the repo is read from the files, with no git run and nothing in them trust
     assert.equal(repoOf(root), null);
     assert.equal(repoOf(join(root, 'gone')), null);
     assert.equal(repoOf(undefined), null);
+
+    mkdirSync(join(shop, 'sub', '.git'));
+    assert.equal(repoOf(join(shop, 'sub')), null, 'an empty .git');
 
     const link = join(root, 'link');
     symlinkSync(wiki, link);

@@ -111,17 +111,26 @@ function inUse(now) {
         // No tabs at all: Herdr may not have restored them.
         if (live.size && !live.has(tabId)) return false;
         const own = panes.filter((p) => p.tab_id === tabId);
-        if (own.some((p) => p.agent)) return true;
-        // A launcher may hide its agent from Herdr, but then its run hasn't
-        // ended, and its pane isn't back at the shell's prompt.
-        const run = readState(recordFile('runs', account), null);
-        if (!own.some((p) => p.pane_id === run?.pane)) return false;
-        try {
-            return !herdr.shellIdle(run.pane);
-        } catch {
-            return false; // The pane went away.
-        }
+        return own.some((p) => p.agent) || unseenAgentPane(account, own, { now }) !== null;
     };
+}
+
+/**
+ * The pane, of a tab's `panes`, that an agent Herdr doesn't show runs in, or
+ * null: one that is still starting, or that its launcher hides. Its run
+ * hasn't ended then, and it began just now or its pane isn't back at the
+ * shell's prompt.
+ */
+export function unseenAgentPane(account, panes, { now = Date.now() } = {}) {
+    const run = readState(recordFile('runs', account), null);
+    const pane = panes.find((p) => p.pane_id === run?.pane);
+    if (!pane) return null;
+    if (now - run.since < GRACE_MS) return pane;
+    try {
+        return herdr.shellIdle(pane.pane_id) ? null : pane;
+    } catch {
+        return null; // The pane went away.
+    }
 }
 
 /**

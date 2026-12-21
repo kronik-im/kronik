@@ -29,9 +29,10 @@ Commands:
   tabs [--json]     Print the labels of this workspace's tabs, one a line.
                     With --json, one object a line: tab (its id), label, own
                     (whether it's this tab), name and account (its agent's, or
-                    null), state (Herdr's status of the agent, or null when
-                    none is running, so the label is left over) and repo (the
-                    main checkout of the repo the agent is in, or null)
+                    null), state (Herdr's status of the agent, "unknown" while
+                    it starts or if Herdr can't see it, or null when none is
+                    running, so the label is left over) and repo (the main
+                    checkout of the repo its pane's shell is in, or null)
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
                     Start an agent in a new tab and give it <ref>: a ticket key
