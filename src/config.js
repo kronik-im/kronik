@@ -78,7 +78,7 @@ export function loadConfig() {
 export const SANDBOX_ALLOW = { gui: 'ALLOW_GUI', ssh: 'ALLOW_SSH', ssh_dir: 'ALLOW_SSH_DIR', docker: 'ALLOW_DOCKER' };
 // What enforces the sandbox: Anthropic's Sandbox Runtime, or agent-sandbox.sh.
 export const SANDBOX_BACKENDS = ['srt', 'bwrap'];
-const SANDBOX_KEYS = ['backend', 'allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'env'];
+const SANDBOX_KEYS = ['backend', 'allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'shared_memory', 'env'];
 
 function checkSandbox(where, sb) {
     if (sb === undefined || sb === null) return {};
@@ -94,6 +94,7 @@ function checkSandbox(where, sb) {
     if (bad.length) throw new Error(`"sandbox.allow" ${where} has ${bad.join(', ')}; it takes ${Object.keys(SANDBOX_ALLOW).join(', ')}`);
     if (sb.backend !== undefined && !SANDBOX_BACKENDS.includes(sb.backend)) throw new Error(`"sandbox.backend" ${where} must be ${SANDBOX_BACKENDS.join(' or ')}`);
     if (sb.project_root !== undefined && typeof sb.project_root !== 'string') throw new Error(`"sandbox.project_root" ${where} must be a string`);
+    if (sb.shared_memory !== undefined && typeof sb.shared_memory !== 'boolean') throw new Error(`"sandbox.shared_memory" ${where} must be a boolean`);
     if (sb.env !== undefined && (typeof sb.env !== 'object' || Array.isArray(sb.env) || !Object.values(sb.env).every((v) => typeof v === 'string'))) {
         throw new Error(`"sandbox.env" ${where} must map names to strings`);
     }
@@ -103,7 +104,7 @@ function checkSandbox(where, sb) {
 /**
  * The sandbox settings of a config entry, the top block's with the entry's
  * added, paths expanded: { backend, allow, project_root, ref_dirs, rw_dirs,
- * skill_dirs, env }, or null when the workspace has none or turns it off. Throws on a
+ * skill_dirs, shared_memory, env }, or null when the workspace has none or turns it off. Throws on a
  * malformed block.
  */
 export function sandboxSettings(config, key) {
@@ -121,6 +122,7 @@ export function sandboxSettings(config, key) {
         ref_dirs: both('ref_dirs').map(expandHome),
         rw_dirs: both('rw_dirs').map(expandHome),
         skill_dirs: both('skill_dirs').map(expandHome),
+        shared_memory: mine.shared_memory ?? top.shared_memory ?? false,
         env: { ...top.env, ...mine.env },
     };
 }

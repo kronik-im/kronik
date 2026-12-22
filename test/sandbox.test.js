@@ -457,6 +457,155 @@ test("the workspace's sandbox block sets up its agents, with the top block's add
     assert.equal(e.RW_DIRS, `${join(root, 'notes')} ${join(root, 'aws')} ${join(repo, '.git')} /mine ${join(shared, 'tab-2')}`);
 });
 
+test('shared memory follows the repository across worktrees and harnesses', () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { shared_memory: true } } } });
+    const env = { KRONIK_CONFIG_DIR: cfg };
+    const launch = (args, dir, extra = {}) => {
+        const { status, stderr, got } = run(args, { ...env, ...extra }, dir);
+        assert.equal(status, 0, stderr);
+        return got;
+    };
+    const codex = launch(['codex'], repo);
+    const memory = codex.env.KRONIK_SHARED_MEMORY;
+    assert.ok(memory.startsWith(`${join(state, 'memory', 'app-')}`));
+    assert.equal(statSync(memory).mode & 0o777, 0o700);
+    assert.ok(codex.env.RW_DIRS.split(' ').includes(memory));
+    assert.ok(codex.env.PASS_ENV.split(' ').includes('KRONIK_SHARED_MEMORY'));
+    assert.ok(codex.env.SANDBOX_NOTE_EXTRA.includes(memory));
+    assert.match(codex.env.SANDBOX_NOTE_EXTRA, /MEMORY.md/);
+    assert.equal(codex.env.SANDBOX_PINNED, `${repo}\n${memory}`);
+    assert.equal(existsSync(join(home, '.claude/projects')), false);
+    writeFileSync(join(memory, 'MEMORY.md'), 'Existing notes\n');
+
+    const claude = launch(['claude', '--', '--worktree', 'test'], worktree, { KRONIK_START_DIR: worktree });
+    assert.equal(claude.env.KRONIK_SHARED_MEMORY, memory);
+    assert.ok(claude.env.SANDBOX_PINNED.split('\n').includes(memory));
+    assert.deepEqual(claude.argv, ['claude', '--', '--settings', JSON.stringify({ autoMemoryDirectory: memory }), '--worktree', 'test']);
+    assert.equal(readFileSync(join(memory, 'MEMORY.md'), 'utf8'), 'Existing notes\n');
+
+    const sub = join(repo, 'memory-test/subdirectory');
+    mkdirSync(sub, { recursive: true });
+    assert.equal(launch(['codex', sub, '--', 'resume'], root).env.KRONIK_SHARED_MEMORY, memory);
+    const claudeWorktree = launch(['claude', '-w', 'memory-test'], sub);
+    assert.equal(claudeWorktree.env.KRONIK_SHARED_MEMORY, memory);
+    assert.equal(claudeWorktree.env.SANDBOX_PINNED, `${repo}\n${memory}`);
+    assert.deepEqual(claudeWorktree.argv, ['claude', repo, '--', '--settings', JSON.stringify({ autoMemoryDirectory: memory }), '--worktree', 'memory-test']);
+    const codexWorktree = launch(['codex', '-w', 'memory-test'], worktree);
+    assert.equal(codexWorktree.env.KRONIK_SHARED_MEMORY, memory);
+    assert.equal(codexWorktree.env.SANDBOX_PINNED, `${repo}\n${memory}`);
+    assert.equal(codexWorktree.env.SANDBOX_WORKTREE, 'memory-test');
+    assert.deepEqual(codexWorktree.argv, ['codex', repo, '--']);
+    const other = join(root, 'another/app');
+    gitDir(join(other, '.git'));
+    const otherMemory = launch(['codex'], other).env.KRONIK_SHARED_MEMORY;
+    assert.notEqual(otherMemory, memory);
+    assert.equal(existsSync(join(otherMemory, 'MEMORY.md')), false);
+    const outside = join(root, 'no-git-project');
+    mkdirSync(outside);
+    assert.notEqual(launch(['codex'], outside).env.KRONIK_SHARED_MEMORY, otherMemory);
+});
+
+test('shared memory can be disabled or used with explicit Claude settings', () => {
+    const cfg = newConfig({ sandbox: { shared_memory: true }, workspaces: { Test: { sandbox: { shared_memory: false } } } });
+    const disabled = run(['codex'], { KRONIK_CONFIG_DIR: cfg, KRONIK_SHARED_MEMORY: '/stale' }, repo);
+    assert.equal(disabled.status, 0, disabled.stderr);
+    assert.equal(disabled.got.env.KRONIK_SHARED_MEMORY, undefined);
+    assert.doesNotMatch(disabled.got.env.RW_DIRS, /\/memory\//);
+
+    const enabled = newConfig({ sandbox: { shared_memory: true }, workspaces: { Test: {} } });
+    const args = ['claude', repo, '--', '--settings', '{"model":"sonnet"}'];
+    const explicit = run(args, { KRONIK_CONFIG_DIR: enabled }, root);
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.deepEqual(explicit.got.argv, args);
+    assert.match(explicit.stderr, /explicit --settings/);
+    assert.ok(explicit.got.env.KRONIK_SHARED_MEMORY);
+});
+
+test('shared memory separates projects under a home repo and uses a submodule checkout root', () => {
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { shared_memory: true } } } });
+    const dotHome = mkdtempSync(join(root, 'memory-dotfiles-home-'));
+    gitDir(join(dotHome, '.git'));
+    const a = join(dotHome, 'proj-a');
+    const b = join(dotHome, 'proj-b');
+    mkdirSync(a);
+    mkdirSync(b);
+    const memory = (dir) => {
+        const { status, stderr, got } = run(['codex'], { HOME: dotHome, KRONIK_CONFIG_DIR: cfg }, dir);
+        assert.equal(status, 0, stderr);
+        return got.env.KRONIK_SHARED_MEMORY;
+    };
+    assert.notEqual(memory(a), memory(b), 'unrelated directories must have separate project memory');
+
+    const outer = join(dotHome, 'super');
+    const lib = join(outer, 'lib');
+    const sub = join(lib, 'src');
+    gitDir(join(outer, '.git'));
+    gitDir(join(outer, '.git/modules/lib'));
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(lib, '.git'), 'gitdir: ../.git/modules/lib\n');
+    assert.equal(memory(lib), memory(sub), 'a submodule shares memory with its subdirectories');
+    assert.notEqual(memory(outer), memory(lib), 'a submodule has its own project memory');
+
+    const stray = join(dotHome, 'stray');
+    mkdirSync(join(stray, '.git'), { recursive: true });
+    mkdirSync(join(stray, 'a'));
+    mkdirSync(join(stray, 'b'));
+    assert.notEqual(memory(join(stray, 'a')), memory(join(stray, 'b')), 'an empty .git directory is not a repository');
+});
+
+test('both sandbox backends let Claude and Codex persist the same project memory', (t) => {
+    if (spawnSync('agent-bwrap', ['--ro-bind', '/', '/', 'true']).status !== 0 && spawnSync('bwrap', ['--unshare-user', '--ro-bind', '/', '/', 'true']).status !== 0) {
+        return t.skip('bwrap is missing or may not make user namespaces');
+    }
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { shared_memory: true } } } });
+    const apps = mkdtempSync(join(root, 'memory-apps-'));
+    script(join(apps, 'claude'), `#!/bin/sh
+set -eu
+printf '%s\n' "$@"
+echo claude > "$KRONIK_SHARED_MEMORY/MEMORY.md"
+`);
+    script(join(apps, 'codex'), `#!/bin/sh
+set -eu
+# The parent is visible so the memory directory can be reached, but its other
+# projects are outside this sandbox.
+set -- "$(dirname "$KRONIK_SHARED_MEMORY")"/*
+[ "$#" -eq 1 ]
+cat "$KRONIK_SHARED_MEMORY/MEMORY.md"
+echo codex >> "$KRONIK_SHARED_MEMORY/MEMORY.md"
+printf '%s\n' "$KRONIK_SHARED_MEMORY"
+`);
+    const launch = (backend, harness, dir) => spawnSync(process.execPath, [kronik, 'sandbox', harness, dir], {
+        encoding: 'utf8',
+        env: {
+            PATH: `${apps}:${bin}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: xdgState,
+            HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_TAB_ID: 'w1:t2',
+            KRONIK_CONVERSE_BIN: join(bin, 'converse'), KRONIK_CONFIG_DIR: cfg, KRONIK_STATE_DIR: state,
+            KRONIK_RUNTIME_DIR: join(root, 'run'), TMPDIR: root, NO_PLAYWRIGHT: '1', SANDBOX_BACKEND: backend,
+        },
+    });
+    for (const backend of ['srt', 'bwrap']) {
+        const claude = launch(backend, 'claude', repo);
+        assert.equal(claude.status, 0, claude.stderr);
+        const setting = claude.stdout.split('\n').find((line) => line.startsWith('{"autoMemoryDirectory":'));
+        assert.ok(setting, claude.stdout);
+        const memory = JSON.parse(setting).autoMemoryDirectory;
+        assert.equal(readFileSync(join(memory, 'MEMORY.md'), 'utf8'), 'claude\n');
+        const codex = launch(backend, 'codex', worktree);
+        assert.equal(codex.status, 0, codex.stderr);
+        assert.equal(codex.stdout, `claude\n${memory}\n`);
+        assert.equal(readFileSync(join(memory, 'MEMORY.md'), 'utf8'), 'claude\ncodex\n');
+    }
+});
+
+test('a symlink in the shared memory store is refused', () => {
+    const ownState = mkdtempSync(join(root, 'linked-memory-state-'));
+    symlinkSync(home, join(ownState, 'memory'));
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { shared_memory: true } } } });
+    const result = run(['codex'], { KRONIK_CONFIG_DIR: cfg, KRONIK_STATE_DIR: ownState }, repo);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /shared memory directory .* is a symlink/);
+});
+
 test("list settings in the block's env reach agent-sandbox.sh, with Kronik's added", () => {
     const cfg = newConfig({ workspaces: { Test: { sandbox: { env: { EXTRA_PATH: '/opt/go/bin', PASS_ENV: 'GOPATH' } } } } });
     const { status, stderr, got } = run(['claude'], { KRONIK_CONFIG_DIR: cfg });
