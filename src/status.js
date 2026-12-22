@@ -3,7 +3,7 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForPane, closedPanes, forgetPanes, forgetTitle, labelsOf, markVacated, ownPaneAgent, ownPaneId, panesInUse, tabsOf } from './agents.js';
+import { agentForPane, closedPanes, forgetPanes, forgetTitle, freeSplit, labelsOf, markVacated, ownPaneAgent, ownPaneId, panesInUse, tabsOf } from './agents.js';
 import { noteExited, paneOfAccount, panesWithAccounts } from './accounts.js';
 import { giveTitle, refreshShared } from './titles.js';
 import { endRuns } from './runs.js';
@@ -273,6 +273,11 @@ export function agentGone({ paneId, tabId, exited = false }) {
     }
     forgetPanes(exited ? closed : gone);
     if (!exited) return;
+    try {
+        freeSplit(paneId);
+    } catch (e) {
+        warn(`could not note that --split may use ${paneId} again: ${e.message}`);
+    }
     try {
         const tab = herdr.getTab(herdr.getPane(paneId).tab_id);
         // Not while another agent runs in the tab: that one is the user's to

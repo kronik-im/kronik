@@ -24,9 +24,9 @@ const { NoAccountError } = await import('../src/accounts.js');
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
 test('requests are checked: method, params and their types', () => {
-    assert.deepEqual(parseRequest('{"method":"handoff","params":{"ref":"PR 2","model":"opus","dryRun":true}}'), {
+    assert.deepEqual(parseRequest('{"method":"handoff","params":{"ref":"PR 2","model":"opus","split":"right","dryRun":true}}'), {
         method: 'handoff',
-        params: { ref: 'PR 2', model: 'opus', dryRun: true },
+        params: { ref: 'PR 2', model: 'opus', split: 'right', dryRun: true },
     });
     assert.deepEqual(parseRequest('{"method":"presence","params":{"show":"chat","text":""}}').params, { show: 'chat', text: '' });
     for (const bad of [
@@ -266,6 +266,11 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(r.output, /started in this tab by tab-1,/);
     assert.match(r.output, /CONVERSE_ROOM=test@muc\.example\.org/);
     assert.match(r.output, new RegExp(`KRONIK_SOCKET=${socketPath('test-tab-2')}`));
+
+    // Beside the asker, in the pane of the account that asks, not the relay's own.
+    const split = await handoff({ ref: 'PR 2', split: 'right', dryRun: true }, () => fromAgent('test-tab-1'));
+    assert.match(split.output, /^Would split pane w1:p1 \(right\) of tab "Something" \(w1:t1\) in /);
+    assert.equal(split.tabId, 'w1:t1');
 
     // A GitHub issue, here and in another repo: the title has room for the number.
     for (const [ref, what] of [['#17', 'GitHub issue #17'], ['some-owner/some-repo#17', 'GitHub issue #17 in some-owner/some-repo']]) {
@@ -584,10 +589,10 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
             child.on('exit', (status) => resolve({ ...out, status }));
         });
     try {
-        let r = await run(['handoff', '--model', 'opus', '--run', '/review', 'PR 2'], { KRONIK_SOCKET: path });
+        let r = await run(['handoff', '--model', 'opus', '--split', 'down', '--run', '/review', 'PR 2'], { KRONIK_SOCKET: path });
         assert.equal(r.status, 0, r.stderr);
         assert.match(r.stdout, /Started claude in tab "3\."/);
-        assert.deepEqual(got[0], { method: 'handoff', params: { ref: 'PR 2', run: 'review', model: 'opus', worktree: true } });
+        assert.deepEqual(got[0], { method: 'handoff', params: { ref: 'PR 2', run: 'review', model: 'opus', split: 'down', worktree: true } });
 
         r = await run(['handoff', 'PROJ-1'], { KRONIK_SOCKET: path });
         assert.equal(r.status, 3);

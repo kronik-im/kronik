@@ -37,9 +37,9 @@ Kronik, a plugin for Herdr, does the mechanical parts of this skill:
 - `kronik status "<message>" "<label>"` renames your tab, posts the message
   and makes it your presence text. Your presence state (busy, idle, waiting)
   follows Herdr on its own, so don't set it.
-- `kronik handoff` starts an agent in a tab of its own (see the `handoff`
-  skill), and with `--breakout` a room for the two of you (see "Breakout
-  rooms"). That tab is always free, so never ask the room for a free agent,
+- `kronik handoff` starts an agent in a tab of its own, or with `--split` in a
+  new pane of your tab (see the `handoff` skill), and with `--breakout` a room
+  for the two of you (see "Breakout rooms"). It finds the place itself, so never ask the room for a free agent,
   and ignore such calls from others.
 
 Don't run `converse watch`, under Monitor or otherwise: Kronik types your

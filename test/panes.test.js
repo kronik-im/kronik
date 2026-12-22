@@ -35,11 +35,31 @@ script(
     const w = JSON.parse(fs.readFileSync(f, 'utf8')); if (w.down) process.exit(1); let [noun, verb, id, arg] = process.argv.slice(2);
     if (noun === 'pane') id = w.moved[id] ?? id;
     let r = {};
-    if (verb === 'list') r = { [noun + 's']: w[noun + 's'] };
+    if (verb === 'list') {
+        // Not seen by a handoff as it picks a tab, but right after.
+        if (noun === 'pane' && w.late) {
+            if (w.listed) { w.panes.push(w.late); delete w.late; }
+            w.listed = true;
+            fs.writeFileSync(f, JSON.stringify(w));
+        }
+        r = { [noun + 's']: w[noun + 's'] };
+    }
     else if (verb === 'get') { r = { [noun]: w[noun + 's'].find((x) => x[noun + '_id'] === id) }; if (!r[noun]) process.exit(1); }
     else if (verb === 'rename') { w.tabs.find((t) => t.tab_id === id).label = arg; fs.writeFileSync(f, JSON.stringify(w)); }
+    else if (verb === 'split') {
+        const from = w.panes.find((p) => p.pane_id === arg);
+        const made = { ...from, pane_id: 'w1:p' + (10 + w.panes.length), agent: null, agent_status: 'unknown' };
+        w.panes.push(made); (w.splits ??= []).push(process.argv.slice(4)); fs.writeFileSync(f, JSON.stringify(w)); r = { pane: made };
+    }
+    else if (verb === 'run') {
+        if (w.noRun) process.exit(1);
+        (w.typed ??= []).push([id, arg]);
+        if (!w.fails) { w.panes.find((p) => p.pane_id === id).agent = 'claude'; w.busy.push(id); }
+        fs.writeFileSync(f, JSON.stringify(w));
+    }
+    else if (verb === 'read') r = 'gone';
     else if (noun === 'notification') { w.notified = (w.notified ?? 0) + 1; fs.writeFileSync(f, JSON.stringify(w)); }
-    else if (verb === 'process-info') r = { process_info: { shell_pid: w.shell ?? 1, foreground_processes: [{ pid: w.busy.includes(arg) ? 2 : 1 }] } };
+    else if (verb === 'process-info') r = { process_info: { shell_pid: w.shell ?? 1, foreground_processes: [{ pid: w.busy.includes(arg) ? 2 : (w.shell ?? 1) }] } };
     console.log(JSON.stringify({ result: r }));`,
 );
 const accounts = ['bender', 'gizmo', 'marvin'].map((nick, i) => {
@@ -56,7 +76,7 @@ script(
 );
 
 const { runHook } = await import('../src/hook.js');
-const { findEmptyTab } = await import('../src/handoff.js');
+const { findEmptyTab, handoff } = await import('../src/handoff.js');
 const { refreshShared } = await import('../src/titles.js');
 const { allAgents, agentForPane, isVacated, noteStarted } = await import('../src/agents.js');
 const { renameOwnTab, ownTab } = await import('../src/status.js');
@@ -96,6 +116,7 @@ const given = () => Object.fromEntries(readRecords('agents').map(([id, r]) => [i
 const stopped = () => readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('daemon stop'));
 
 beforeEach(() => {
+    process.env.HERDR_PANE_ID = 'w1:p1';
     rmSync(state, { recursive: true, force: true });
     mkdirSync(state);
     mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
@@ -427,4 +448,170 @@ test('the conversion follows the run to a hidden agent, and stops a relay from b
     assert.deepEqual(readRecords('tabs'), []);
     other.kill('SIGKILL');
     assert.equal(await new Promise((r) => other.once('exit', (_, signal) => r(signal))), 'SIGKILL');
+});
+
+test('a handoff with --split starts the agent in a new pane of the asker\'s tab', async () => {
+    start('w1:p1');
+    await rename('w1:p1', 'PR 1');
+    // A tab it could use again, which --split leaves alone.
+    noteStarted('w1:p2');
+    start('w1:p2');
+    exit('w1:p2');
+    assert.ok(isVacated('w1:p2', { label: 'x' }));
+
+    const r = await handoff({ ref: 'PR 2', split: 'down', worktree: false });
+    const made = world().panes.at(-1).pane_id;
+    assert.deepEqual([r.pane, r.tabId, r.tab], [made, 'w1:t1', `bender + ${r.nick}`]);
+    assert.match(r.output, new RegExp(`^Started claude in tab "bender \\+ ${r.nick}" \\(w1:t1\\), new pane ${made}, as ${r.nick}$`));
+    assert.deepEqual(world().splits, [['--pane', 'w1:p1', '--direction', 'down', '--cwd', process.cwd(), '--no-focus']]);
+    const [[typedIn, command]] = world().typed;
+    assert.equal(typedIn, made, 'nothing is typed into a pane that was there');
+    assert.match(command, /You were started in a pane of this tab by bender,/);
+    assert.deepEqual(running(), { 'w1:p1': 'bender', [made]: r.nick });
+    assert.equal(label(), `bender + ${r.nick}`);
+
+    // Once it exits, the tab is the asker's again, and only another --split takes the pane.
+    exit(made);
+    assert.equal(label(), 'bender: PR 1');
+    exit('w1:p1');
+    assert.equal(isVacated(made, { label: label() }), false);
+});
+
+test("a handoff with --split keeps the user's title, and one that fails frees the account", async () => {
+    start('w1:p1');
+    await rename('w1:p1', 'PR 1');
+    change((w) => (w.tabs[0].label = 'mine'));
+    const r = await handoff({ ref: 'PR 2', split: 'right', worktree: false });
+    assert.equal(r.tab, 'mine');
+    assert.equal(label(), 'mine');
+
+    change((w) => (w.fails = true));
+    await assert.rejects(handoff({ ref: 'PR 3', split: 'right', worktree: false }), /claude exited during startup in pane w1:p\d+ of tab "mine"/);
+    const failed = world().panes.at(-1).pane_id;
+    assert.equal(readRecords('agents').find(([id]) => id === failed)[1].exited, true);
+});
+
+test('--split uses a pane again that it opened, once its agent has exited, and no other', async () => {
+    const { findFreeSplit } = await import('../src/handoff.js');
+    start('w1:p1');
+    await rename('w1:p1', 'PR 1');
+    // This process's own pid, so that its jobs can be seen.
+    change((w) => {
+        w.shell = process.pid;
+        w.panes.push(pane('w1:p3', 'w1:t1')); // The user's own, idle.
+    });
+    const { pane: made, nick } = await handoff({ ref: 'PR 2', split: 'right', worktree: false });
+    const free = () => findFreeSplit(world().tabs[0], world().panes)?.pane ?? null;
+    assert.equal(free(), null, 'its agent runs');
+    exit(made);
+    assert.equal(free(), null, 'something runs there, such as top');
+    change((w) => (w.busy = []));
+    assert.equal(free(), made);
+    change((w) => (w.panes.at(-1).focused = true));
+    assert.equal(free(), null, 'the user is in it');
+    change((w) => (w.panes.at(-1).focused = false));
+
+    const again = await handoff({ ref: 'PR 3', split: 'down', worktree: false });
+    assert.deepEqual([again.pane, again.nick, again.tab], [made, nick, `bender + ${nick}`]);
+    assert.doesNotMatch(again.output, /new pane/);
+    assert.equal(world().splits.length, 1);
+
+    // The user's own agent there doesn't free it a second time.
+    const quit = () => (change((w) => (w.busy = [])), exit(made));
+    quit();
+    assert.equal(free(), made);
+    start(made);
+    quit();
+    assert.equal(free(), null);
+});
+
+test('--split leaves the pane of a handoff that failed alone until the exit of its agent can no longer come', async () => {
+    start('w1:p1');
+    change((w) => Object.assign(w, { shell: process.pid, fails: true }));
+    const split = () => handoff({ ref: 'PR 2', split: 'right', worktree: false });
+    await assert.rejects(split(), /claude exited during startup/);
+    const failed = world().panes.at(-1).pane_id;
+    change((w) => (w.fails = false));
+    const retry = await split();
+    assert.notEqual(retry.pane, failed);
+    exit(failed); // Seen late: it ends nothing of the retry's.
+    assert.equal(running()[retry.pane], retry.nick);
+
+    const [, mark] = readRecords('splits').find(([id]) => id === failed);
+    writeState(recordFile('splits', failed), { ...mark, failedAt: Date.now() - 11_000 });
+    assert.equal((await split()).pane, failed);
+    assert.equal(world().splits.length, 2);
+});
+
+test('--split goes by where the panes are once it has an account', async () => {
+    start('w1:p1');
+    change((w) => (w.shell = process.pid));
+    // Runs up to where it waits for an account, then the user does `fn`.
+    const splitWhile = (fn) => {
+        const done = handoff({ ref: 'PR 2', split: 'right', worktree: false });
+        assert.equal(world().typed?.length ?? 0, typed);
+        change(fn);
+        return done;
+    };
+    let typed = 0;
+    const move = (id, tab) => (w) => Object.assign(w.panes.find((p) => p.pane_id === id), { tab_id: tab, workspace_id: tab.split(':')[0] });
+    await assert.rejects(splitWhile(move('w1:p1', 'w2:t1')), /moved to another workspace/);
+    change(move('w1:p1', 'w1:t1'));
+    const r = await splitWhile(move('w1:p1', 'w1:t2'));
+    typed = 1;
+    assert.equal(r.tabId, 'w1:t2');
+    assert.equal(readRecords('runs').find(([, run]) => run.pane === r.pane)[1].tab, 'w1:t2');
+
+    // A pane it would use again.
+    exit(r.pane);
+    change((w) => (w.busy = []));
+    await assert.rejects(splitWhile(move('w1:p1', 'w1:t1')), /is no longer in the asker's tab/);
+    change(move('w1:p1', 'w1:t2'));
+    const own = (w) => w.panes.find((p) => p.pane_id === r.pane);
+    await assert.rejects(splitWhile((w) => (own(w).focused = true)), /has the focus now/);
+    change((w) => (own(w).focused = false));
+    await assert.rejects(splitWhile((w) => w.busy.push(r.pane)), /was taken while this handoff started/);
+    assert.equal(world().typed.length, 1, 'nothing was typed into it');
+    assert.equal(world().splits.length, 1);
+    assert.equal(running()[r.pane], undefined);
+});
+
+test('--split frees the account when nothing can be typed in its pane, and needs a pane to split', async () => {
+    start('w1:p1');
+    change((w) => (w.noRun = true));
+    await assert.rejects(handoff({ ref: 'PR 2', split: 'right', worktree: false }));
+    const failed = world().panes.at(-1).pane_id;
+    assert.equal(readRecords('agents').find(([id]) => id === failed)[1].exited, true);
+    Object.assign(process.env, { HERDR_WORKSPACE_ID: 'w1' });
+    delete process.env.HERDR_PANE_ID;
+    await assert.rejects(handoff({ ref: 'PR 2', split: 'right', worktree: false }), /--split needs a Herdr pane/);
+    delete process.env.HERDR_WORKSPACE_ID;
+});
+
+test('--split notes its pane before the agent has started, so that its exit always frees it', async () => {
+    start('w1:p1');
+    const done = handoff({ ref: 'PR 2', split: 'right', worktree: false });
+    // The handoff now waits for Herdr to show the agent.
+    while (!world().typed) await new Promise((r) => setTimeout(r, 20));
+    const made = world().panes.at(-1).pane_id;
+    assert.deepEqual(readRecords('splits'), [[made, {}]]);
+    exit(made);
+    assert.deepEqual(readRecords('splits'), [[made, { free: true }]]);
+    start(made);
+    await done;
+    assert.deepEqual(readRecords('splits'), [[made, { free: true }]], 'the handoff leaves what the exit noted');
+});
+
+test('a handoff leaves a tab in which an agent started since it was picked, and frees the account', async () => {
+    start('w1:p1');
+    noteStarted('w1:p2');
+    start('w1:p2');
+    exit('w1:p2');
+    change((w) => {
+        w.shell = process.pid;
+        w.late = pane('w1:p4', 'w1:t2', 'claude'); // Shown from the second list on.
+    });
+    await assert.rejects(handoff({ ref: 'PR 2', worktree: false }), /an agent started in tab "x" while this handoff did/);
+    assert.equal(world().typed, undefined);
+    assert.equal(readRecords('agents').find(([id]) => id === 'w1:p2')[1].exited, true);
 });
