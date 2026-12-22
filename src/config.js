@@ -59,7 +59,7 @@ export function runtimeDir() {
 /** The relay's socket for an agent account, which a launcher reaches by mounting its directory. */
 export const socketPath = (account) => join(runtimeDir(), account, 'sock');
 
-const configFile = () => join(configDir(), 'config.json');
+export const configFile = () => join(configDir(), 'config.json');
 
 /** A path from the config, with a leading ~ for the home directory. */
 export const expandHome = (path) => path.replace(/^~(?=\/)/, homedir());
@@ -130,6 +130,15 @@ export function sandboxSettings(config, key) {
 /** Kronik's own command, which a workspace's sandbox launches agents with. */
 export const KRONIK_BIN = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
+/** List a workspace in the config, which may not exist yet. */
+export function addWorkspace(key, entry) {
+    const link = configFile();
+    const file = existsSync(link) ? realpathSync(link) : link;
+    const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeJson(file, { ...raw, workspaces: { ...raw.workspaces, [key]: entry } });
+}
+
 /**
  * Give the config entry `key`, which must exist, a sandbox block if it has
  * none, and the block `skillDirs` if neither it nor the top one lists any.
@@ -153,10 +162,11 @@ export function addWorkspaceSandbox(key, skillDirs = []) {
     return { added, skillDirs, launcher };
 }
 
-/** Replace a JSON config file whole, keeping its mode. */
+/** Write a JSON config file whole, keeping its mode. Only the user can read a new one. */
 export function writeJson(file, value) {
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: statSync(file).mode & 0o777 });
+    const mode = (statSync(file, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode });
     renameSync(tmp, file);
 }
 

@@ -1,8 +1,8 @@
-// `kronik setup [<workspace>]`: for now, only the sandbox. It gives the
-// workspace's entry in Kronik's config a `sandbox` block, if it has none, so
-// its handed off agents start with `kronik sandbox`. The user fills the block
-// in: directories and opt-ins (see config.js). The dirs the user's skill links
-// lead to are filled in, for the user to check.
+// `kronik setup [<workspace>]`: the sandbox only (see setup-workspace.js for the
+// rest). It gives the workspace's entry in Kronik's config a `sandbox` block, if it
+// has none, so its handed off agents start with `kronik sandbox`. The user fills
+// the block in: directories and opt-ins (see config.js). The dirs the user's
+// skill links lead to are filled in, for the user to check.
 
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';

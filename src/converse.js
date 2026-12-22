@@ -75,10 +75,12 @@ export function accountConfig(account, accounts = visibleAccounts()) {
         if (e instanceof SyntaxError) throw new Error(`the converse config of ${account} is not valid JSON`);
         throw e;
     }
+    // As converse does: the user's own account goes by its JID's name in rooms.
+    const fallback = cfg.mode === 'as_user' && typeof cfg.jid === 'string' ? cfg.jid.trim().toLowerCase().split('@')[0] : null;
     return {
         name: a.name,
         jid: a.jid,
-        nick: typeof cfg.nick === 'string' ? cfg.nick.trim() : null,
+        nick: (typeof cfg.nick === 'string' ? cfg.nick.trim() : null) || fallback,
         owner: cfg.owner ?? null,
         // Not a pattern, such as the one that lets it into breakout rooms.
         room: cfg.policy?.rooms?.find((r) => !r.includes('*')) ?? null,
@@ -93,6 +95,20 @@ export const setPresence = (account, show, text) =>
     call(account, 'presence', 'set', show, ...(text === undefined ? [] : [text]));
 
 export const stopDaemon = (account) => call(account, 'daemon', 'stop');
+export const startDaemon = (account) => call(account, 'daemon', 'start');
+
+/** When each running daemon started, in ms, by its account's name. */
+export const runningDaemons = () =>
+    new Map(jsonLines(run(bin(), ['daemon', 'status', '--all', '--json'], { env: envFor('-') })).map((d) => [d.account, Date.parse(d.started)]));
+
+/** Start an account's daemon if need be, and wait until it has logged in. */
+export async function connected(account, { wait = 20_000, every = 500 } = {}) {
+    for (const end = Date.now() + wait; ; await new Promise((r) => setTimeout(r, every))) {
+        const s = JSON.parse(call(account, 'daemon', 'start', '--json'));
+        if (s.connected && s.authenticated !== false) return;
+        if (Date.now() >= end) throw new Error(`the converse account "${account}" can't log in; see: converse daemon status --account ${account}`);
+    }
+}
 
 /** Start the daemon as needed and verify its restricted endpoint with the installed Converse client. */
 export async function restrictedEndpoint(account, cli) {
@@ -165,6 +181,15 @@ export const createRoom = (account, room, { nick, members = [] }) =>
         ...BREAKOUT_SETTINGS.flatMap((s) => ['--set', s]),
         ...members.flatMap((jid) => ['--member', jid]),
     );
+
+/**
+ * Create a workspace room as its spec in the converse config dir says. One
+ * that exists already is left as it is: { created: false }. Takes full access.
+ */
+export const createRoomFromSpec = (account, room) => JSON.parse(call(account, 'rooms', 'create', room, '--json'));
+
+/** Bring a room the account owns in line with its spec. Returns what that changed: { changes, affiliations, kept }. */
+export const applyRoomSpec = (account, room) => JSON.parse(call(account, 'rooms', 'config', 'set', room, '--json'));
 
 /**
  * Join a room. The account's daemon may have been started by this very call,
