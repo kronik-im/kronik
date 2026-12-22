@@ -257,10 +257,6 @@ export async function viaRelay(method, params, local, { timeout } = {}) {
     }
     if (!answer?.ok) {
         const message = answer?.error?.message ?? `the relay refused the ${method} request`;
-        // A relay started before Kronik was upgraded, still running the old code.
-        if (message.startsWith('unknown method')) {
-            throw new RelayError(`Kronik's relay runs an older version that can't do this (${message}): ask the user to run \`kronik relay stop\`, and it starts again by itself`);
-        }
         throw new RelayError(message, answer?.error?.exit ?? 1);
     }
     return answer.result;

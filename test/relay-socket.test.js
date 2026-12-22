@@ -695,11 +695,6 @@ test('with KRONIK_SOCKET, the agent commands need no Herdr and post as the envir
         assert.match(r.stderr, /no agent is running/);
         assert.equal(readFileSync(sent, 'utf8').trim().split('\n').length, 2, 'nothing posted when the rename was refused');
 
-        // A relay from before the upgrade: say how to restart it.
-        answers.rename = () => ({ ok: false, error: { exit: 2, message: 'unknown method "rename"' } });
-        r = await run(['rename', 'PR 7']);
-        assert.equal(r.status, 1);
-        assert.match(r.stderr, /older version.*kronik relay stop/);
         answers.tab = () => ({ ok: false, error: { exit: 1, message: 'no tab has the account k-tab-4' } });
         assert.match((await run(['account'])).stderr, /no tab has the account/, 'the relay says why');
 
