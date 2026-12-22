@@ -250,8 +250,37 @@ export function isVacated(paneId, tab) {
     return typeof label === 'string' && label === tab.label;
 }
 
+// The panes `kronik handoff --split` opened: splits/<pane id>.json, {} and,
+// once the agent it started there exits, { free: true }. The next --split in
+// that tab may then use the pane. Its tab's title says nothing here, since it
+// changes with each agent that comes or goes.
+const SPLITS = 'splits';
+// How long after a failed start its exit hook may still come: it logs the
+// agent out before it frees the pane.
+const LATE_EXIT_MS = 10_000;
+
+/** `kronik handoff --split` is about to start an agent in this pane, which it opened. */
+export const noteSplit = (paneId) => writeState(recordFile(SPLITS, paneId), {});
+
+/** The agent `kronik handoff --split` was to start in this pane never ran, or exited as it started. */
+export const noteSplitFailed = (paneId) => writeState(recordFile(SPLITS, paneId), { free: true, failedAt: Date.now() });
+
+/**
+ * An agent exited from this pane. Only the first frees it, as in markVacated:
+ * a later one was the user's, unless it's the one that just failed to start.
+ */
+export function freeSplit(paneId) {
+    const mark = readState(recordFile(SPLITS, paneId), null);
+    if (mark?.failedAt && Date.now() - mark.failedAt < LATE_EXIT_MS) return;
+    if (mark?.free) removeRecord(SPLITS, paneId);
+    else if (mark) writeState(recordFile(SPLITS, paneId), { free: true });
+}
+
+/** Whether a pane that --split opened has had no agent since the one Kronik started there exited. */
+export const isFreeSplit = (paneId) => readState(recordFile(SPLITS, paneId), null)?.free === true;
+
 // What Kronik keeps by pane, besides the accounts. For labels, see titles.js.
-const BY_PANE = [VACATED, LABELS];
+const BY_PANE = [VACATED, SPLITS, LABELS];
 
 /**
  * The panes Kronik has something noted for that Herdr no longer has, as a set

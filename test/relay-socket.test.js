@@ -242,6 +242,11 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(r.output, /CONVERSE_ROOM=test@muc\.example\.org/);
     assert.match(r.output, new RegExp(`KRONIK_SOCKET=${socketPath('test-tab-2')}`));
 
+    // Beside the asker, in the pane of the account that asks, not the relay's own.
+    const split = await handoff({ ref: 'PR 2', split: 'right', dryRun: true }, () => fromAgent('test-tab-1'));
+    assert.match(split.output, /^Would split pane w1:p1 \(right\) of tab "Something" \(w1:t1\) in /);
+    assert.equal(split.tabId, 'w1:t1');
+
     // A GitHub issue, here and in another repo: the title has room for the number.
     for (const [ref, what] of [['#17', 'GitHub issue #17'], ['some-owner/some-repo#17', 'GitHub issue #17 in some-owner/some-repo']]) {
         const issue = await handoff({ ref, dryRun: true }, () => fromAgent('test-tab-1'));

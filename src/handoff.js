@@ -1,6 +1,8 @@
 // `kronik handoff <ref>`: start an agent in a tab of its own in this
 // workspace and give it a task: a free tab (see findEmptyTab), or else a new
-// one, so there is no claim protocol in the room.
+// one, so there is no claim protocol in the room. With --split, it starts in
+// the asker's tab instead: in a pane an earlier --split opened and whose agent
+// has exited (see findFreeSplit), or else in a new one.
 //
 // The new agent's first prompt is written here, from a reference to a ticket,
 // PR or GitHub issue and an optional one-line note. It reaches the agent as if
@@ -16,16 +18,17 @@ import * as converse from './converse.js';
 import { run } from './exec.js';
 import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
-import { accountNamed, agentForAccount, ownPaneAgent, isVacated, noteStarted, titleOf } from './agents.js';
+import { accountNamed, agentForAccount, ownPaneAgent, isFreeSplit, isVacated, noteSplit, noteSplitFailed, noteStarted, panesInUse, titleOf } from './agents.js';
 import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { accountNumber, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openBreakout } from './breakout.js';
-import { giveTitle, noteTitle } from './titles.js';
+import { giveTitle, noteTitle, refreshTitle } from './titles.js';
 
 export class UsageError extends Error {}
 
 const HARNESSES = ['claude', 'codex', 'opencode'];
+const SPLITS = ['right', 'down'];
 
 /** Quote an argument for a POSIX shell. */
 export const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
@@ -76,7 +79,8 @@ function parseRef(ref) {
 }
 
 export function validate(opts) {
-    const { ref, note = '', run: skill, auto, harness = 'claude', model, repo, resume } = opts;
+    const { ref, note = '', run: skill, auto, harness = 'claude', model, repo, resume, split } = opts;
+    if (split !== undefined && !SPLITS.includes(split)) throw new UsageError('--split must be right or down');
     if (resume !== undefined) {
         // It's typed into a shell, like the note. Lowercase, as Claude writes
         // it: it finds no session by any other spelling.
@@ -110,16 +114,19 @@ export function validate(opts) {
     if (skill && !task?.pr) throw new UsageError('--run needs a "PR <n>" reference');
 }
 
+/** Where a prompt tells the new agent it is. */
+const placeOf = (split) => (split ? 'a pane of this tab' : 'this tab');
+
 /** The first message to a session that is resumed: what differs from what its transcript says. */
-export const resumePrompt = ({ sender, nick, account }) =>
-    `This session was resumed in this tab by ${sender}, using kronik handoff.` +
+export const resumePrompt = ({ sender, nick, account, split }) =>
+    `This session was resumed in ${placeOf(split)} by ${sender}, using kronik handoff.` +
     ` Your name is now ${nick} and your XMPP account ${account}, whatever this session said before.` +
     ' Rename your tab and announce yourself, as the coordination skill describes.' +
     " The user's earlier approvals don't carry over, so ask again where you need one." +
     ' Then tell the user in short where this session left off, and wait for them.';
 
 /** The new agent's first prompt. */
-export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true, breakout }) {
+export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true, breakout, split }) {
     let hints = worktree
         ? ' Your worktree may be left from an earlier task, so start any new branch' +
           ' from an up to date default branch, not from the branch it is on.'
@@ -132,7 +139,7 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
     let p;
     if (ref) {
         const { what, where, pr } = parseRef(ref);
-        p = `You were started in this tab by ${sender}, using kronik handoff, to take ${what}.`;
+        p = `You were started in ${placeOf(split)} by ${sender}, using kronik handoff, to take ${what}.`;
         if (skill) {
             p += ' Announce it and rename your tab as the coordination skill describes,';
             p +=
@@ -146,7 +153,7 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
         p += hints;
         if (note) p += ` Note from ${sender}: ${note}`;
     } else {
-        p = `You were started in this tab by ${sender}, using kronik handoff, to work on: ${note.replace(/\.$/, '')}.`;
+        p = `You were started in ${placeOf(split)} by ${sender}, using kronik handoff, to work on: ${note.replace(/\.$/, '')}.`;
         p += ' Announce it, rename your tab and start, as the coordination skill describes.';
         p += hints;
     }
@@ -337,25 +344,41 @@ function makeWorktree(repo, name) {
     return dir;
 }
 
+/** Whether a pane's shell is at its prompt, with nothing running or suspended. */
+function atPrompt(paneId) {
+    try {
+        return herdr.shellIdle(paneId, { stopped: 'strict' });
+    } catch {
+        return false; // The pane went away.
+    }
+}
+
 /**
  * The first tab a handoff may use again: { tab, pane }, or null. An agent that
  * Kronik started there exited, its title is still as that agent left it
  * (`vacated`), and the tab has no agent, and that pane is unfocused, at a bare
  * shell prompt that shows the agent gone, not suspended.
  */
-export function findEmptyTab(tabs, panes, vacated = isVacated, idle = (id) => herdr.shellIdle(id, { stopped: 'strict' })) {
+export function findEmptyTab(tabs, panes, vacated = isVacated, idle = atPrompt) {
     for (const tab of tabs) {
         const own = panes.filter((p) => p.tab_id === tab.tab_id);
         if (own.some((p) => p.agent || hasUnseenAgent(p))) continue;
-        for (const p of own.filter((p) => !p.focused && vacated(p.pane_id, tab))) {
-            try {
-                if (idle(p.pane_id)) return { tab, pane: p.pane_id };
-            } catch {
-                // The pane went away.
-            }
-        }
+        const pane = own.find((p) => !p.focused && vacated(p.pane_id, tab) && idle(p.pane_id));
+        if (pane) return { tab, pane: pane.pane_id };
     }
     return null;
+}
+
+/**
+ * The first pane of a tab that `--split` may use again: { tab, pane }, or null.
+ * An earlier --split opened it, the agent started there has exited (`free`), and
+ * it is unfocused, at a bare shell prompt. Never one the user opened.
+ */
+export function findFreeSplit(tab, panes, free = isFreeSplit, idle = atPrompt) {
+    const pane = panes.find(
+        (p) => p.tab_id === tab.tab_id && !p.agent && !p.focused && free(p.pane_id) && !hasUnseenAgent(p) && idle(p.pane_id),
+    );
+    return pane ? { tab, pane: pane.pane_id } : null;
 }
 
 /** The exit code for an error from {@link handoff}. */
@@ -363,7 +386,7 @@ export const exitCodeFor = (e) => (e instanceof UsageError ? 2 : e instanceof No
 
 /**
  * Where a handoff is asked from, when it's this process's own pane: its
- * workspace, the asking agent (or null) and the checkout to start from.
+ * workspace, the asking agent (or null), the pane and the checkout to start from.
  */
 function fromHere() {
     const workspaceId = herdr.ownWorkspaceId();
@@ -379,7 +402,7 @@ function fromHere() {
         );
     }
     const asker = process.env.HERDR_PANE_ID ? ownPaneAgent({ config, accounts }) : null;
-    return { config, workspace, ws, accounts, asker, cwd: process.cwd() };
+    return { config, workspace, ws, accounts, asker, paneId: process.env.HERDR_PANE_ID, cwd: process.cwd() };
 }
 
 /**
@@ -410,7 +433,7 @@ export function fromAgent(account) {
     if (real(cwd) !== cwd) {
         throw new UsageError(`the pane's directory, ${cwd}, is reached through a link to ${real(cwd)}, so Kronik won't start an agent there; cd to its real path in the pane first`);
     }
-    return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, cwd, untrusted: true };
+    return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, paneId: asker.pane.pane_id, cwd, untrusted: true };
 }
 
 /**
@@ -433,7 +456,7 @@ export async function agentStarted(paneId, { harness, min = 2500, max = 30_000, 
 
 /**
  * Start an agent for a task. `from` says where the handoff is asked from
- * ({ config, workspace, ws, accounts, asker, cwd, untrusted }), or is a function that
+ * ({ config, workspace, ws, accounts, asker, paneId, cwd, untrusted }), or is a function that
  * returns it; by default it's this process's own pane. Returns what it did:
  * { tab, tabId, pane, nick, output }.
  */
@@ -444,7 +467,7 @@ export async function handoff(opts, from = fromHere) {
     return start(opts, typeof from === 'function' ? from() : from);
 }
 
-async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
+async function start(opts, { config, workspace, ws, accounts, asker, paneId, cwd, untrusted }) {
     const since = Date.now();
     const { worktree = true, dryRun, resume } = opts;
     const tabs = herdr.listTabs(workspace.workspace_id);
@@ -467,11 +490,15 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     }
     const only = resume ? worktreeAccount(cwd, { ws, accounts }) : null;
     // A pane keeps its account, so one that has another isn't used again here.
-    const usable = (id, tab) => isVacated(id, tab) && (!only || accountOfPane(id, ws.account_prefix) === only);
-    const reuse = findEmptyTab(tabs, panes, usable);
+    const usable = (id) => !only || accountOfPane(id, ws.account_prefix) === only;
+    if (opts.split && !paneId) throw new UsageError('--split needs a Herdr pane to hand off from');
+    const beside = opts.split ? { pane: paneId, tab: herdr.getTab(herdr.getPane(paneId).tab_id) } : null;
+    const reuse = beside
+        ? findFreeSplit(beside.tab, panes, (id) => isFreeSplit(id) && usable(id))
+        : findEmptyTab(tabs, panes, (id, tab) => isVacated(id, tab) && usable(id));
     const claim = claimAccount(reuse?.pane ?? null, { ws, accounts, dryRun, only });
     try {
-        return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since });
+        return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, beside, reuse, since });
     } catch (e) {
         try {
             claim.release();
@@ -514,7 +541,7 @@ function claimAccount(paneId, { ws, accounts, dryRun, only }) {
     };
 }
 
-async function startAs({ account, give }, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since }) {
+async function startAs({ account, give }, opts, { workspace, ws, accounts, asker, cwd, untrusted, beside, reuse, since }) {
     const { harness = 'claude', worktree = true, dryRun } = opts;
     const sender = asker?.nick ?? 'another agent';
     const cfg = converse.accountConfig(account, accounts);
@@ -551,7 +578,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         );
     }
     const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
-    const prompt = opts.resume ? resumePrompt({ sender, nick, account }) : buildPrompt({ ...opts, harness, sender, worktree, breakout });
+    const prompt = opts.resume ? resumePrompt({ sender, nick, account, split: opts.split }) : buildPrompt({ ...opts, harness, sender, worktree, breakout });
     const worktreeName = worktree ? nick : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
     const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
@@ -562,10 +589,15 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const commandLine = ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
 
     if (dryRun) {
-        const where = reuse ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}` : `open tab "${label}"`;
+        const where = reuse
+            ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}`
+            : beside
+              ? `split pane ${beside.pane} (${opts.split}) of tab "${beside.tab.label}" (${beside.tab.tab_id})`
+              : `open tab "${label}"`;
+        const tab = (reuse ?? beside)?.tab;
         return {
-            tab: reuse?.tab.label ?? label,
-            tabId: reuse?.tab.tab_id ?? null,
+            tab: tab?.label ?? label,
+            tabId: tab?.tab_id ?? null,
             pane: reuse?.pane ?? null,
             nick,
             output:
@@ -592,6 +624,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         try {
             endRuns((run) => run.pane !== pane.pane_id);
             noteExited(pane.pane_id);
+            if (beside) noteSplitFailed(pane.pane_id);
         } catch (e) {
             console.error(`kronik: couldn't note that no agent runs in the tab: ${e.message}`);
         }
@@ -606,6 +639,13 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         } catch (e) {
             console.error(`kronik: couldn't note when the agent started: ${e.message}`);
         }
+        // In the asker's tab, only another --split may use the pane again.
+        // Noted now, so that the hook for the agent's exit always finds it.
+        try {
+            if (beside) noteSplit(pane.pane_id);
+        } catch (e) {
+            console.error(`kronik: couldn't note that --split opened the pane: ${e.message}`);
+        }
         try {
             herdr.runInPane(pane.pane_id, command);
         } catch (e) {
@@ -616,10 +656,14 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
+        // An agent may have started in another of its panes since it was picked.
+        if (!beside && panesInUse(tab).some((p) => p.pane_id !== reuse.pane)) {
+            throw new Error(`an agent started in tab "${tab.label}" while this handoff did; try again`);
+        }
         give(pane.pane_id);
-        // Another handoff may have taken the tab since it was picked.
+        // Another handoff may have taken the pane since it was picked.
         if (!herdr.shellIdle(pane.pane_id) || herdr.getPane(pane.pane_id).agent) {
-            throw new Error(`tab "${tab.label}" was taken while this handoff started; try again`);
+            throw new Error(`${beside ? `pane ${pane.pane_id}` : `tab "${tab.label}"`} was taken while this handoff started; try again`);
         }
         // The user may have left a command half typed, which the shell's
         // state doesn't show: Ctrl-C drops it, in any line editing mode. The
@@ -629,6 +673,16 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         await new Promise((r) => setTimeout(r, 300));
         // Its shell may be anywhere; Claude's --worktree needs the repo.
         launch(`cd ${shq(repo)} && ${commandLine}`);
+    } else if (beside) {
+        tab = beside.tab;
+        pane = herdr.splitPane(beside.pane, { direction: opts.split, cwd: repo });
+        try {
+            give(pane.pane_id);
+        } catch (e) {
+            nothingRuns();
+            throw e;
+        }
+        launch(commandLine);
     } else {
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label }));
         give(pane.pane_id);
@@ -640,20 +694,25 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         if (started === false) nothingRuns();
         const reason = started === null ? `Herdr did not detect ${harness} before the timeout` : `${harness} exited during startup`;
         const hint = opts.resume && ws.launcher && !usesBundledSandbox(ws) ? ` If it found no session ${opts.resume}, the launcher keeps Claude's state elsewhere than where that session ran.` : '';
-        throw new Error(`${reason} in tab "${label}".${hint} Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
+        throw new Error(`${reason} in ${beside ? `pane ${pane.pane_id} of tab "${tab.label}"` : `tab "${label}"`}.${hint} Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
     // The agent has started: nothing after this may fail the handoff, or a
     // retry would start a second one.
     try {
         // A tab an agent exited from still shows that agent's task.
         // Unless the agent has another title by now, or shares the tab.
-        if (reuse) tab = { ...tab, label: giveTitle({ tab, pane, ws, nick }, titleOf(pane.pane_id, nick) ?? label) };
+        if (reuse && !beside) tab = { ...tab, label: giveTitle({ tab, pane, ws, nick }, titleOf(pane.pane_id, nick) ?? label) };
+        if (beside) {
+            // As for any agent that starts in a split: the user's own title stays.
+            refreshTitle(tab.tab_id);
+            tab = herdr.getTab(tab.tab_id);
+        }
     } catch (e) {
         console.error(`kronik: the handoff worked, but the tab couldn't be renamed: ${e.message}`);
     }
     try {
         recordDelegate(asker?.account, account);
-        noteStarted(pane.pane_id);
+        if (!beside) noteStarted(pane.pane_id);
     } catch (e) {
         console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${e.message}`);
     }
@@ -663,7 +722,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         pane: pane.pane_id,
         nick,
         output:
-            `Started ${harness} in tab "${label}" (${tab.tab_id}), pane ${pane.pane_id}, as ${nick}` +
+            `Started ${harness} in tab "${beside ? tab.label : label}" (${tab.tab_id}), ${beside && !reuse ? 'new ' : ''}pane ${pane.pane_id}, as ${nick}` +
             (breakout ? `. Talk with it in the breakout room ${breakout}` : ''),
     };
 }
