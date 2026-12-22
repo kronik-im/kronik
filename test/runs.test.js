@@ -55,7 +55,9 @@ const iso = (ms) => new Date(ms).toISOString();
 
 // A workspace with one agent, in tab 1, and what its account hasn't seen.
 // `converse watch` prints that and stays, as the real one does.
-function fakeWorld(name, { unseen, delegates }) {
+// The daemon refuses the first `refusals` lookups of the room's occupants, as
+// it does before it has joined.
+function fakeWorld(name, { unseen, delegates = [], refusals = 0 }) {
     const dir = join(root, name);
     const state = join(dir, 'state');
     mkdirSync(join(dir, 'config'), { recursive: true });
@@ -97,10 +99,12 @@ function fakeWorld(name, { unseen, delegates }) {
         message: { id: `m${i}`, conversation: ROOM, from: `${ROOM}/${m.nick}`, direction: 'incoming', ...m },
     }));
     const occupants = ['tab-1', 'tab-2', 'tab-5'].map((nick) => ({ nick, jid: `${nick}@example.org`, affiliation: 'member' }));
+    occupants.push({ nick: 'guest', jid: 'guest@example.org', affiliation: 'none' });
     const converseBin = script(
         'converse',
         `const print = (l) => l.forEach((x) => console.log(JSON.stringify(x)));\nconst a = process.argv.slice(2);\n` +
             `if (a[0] === 'accounts') print(['1', '5'].map((n) => ({ name: 'test-tab-' + n, config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'tab-' + n + '@example.org' })));\n` +
+            `if (a[0] === 'rooms') { const fs = require('fs'); const f = ${JSON.stringify(join(dir, 'lookups'))}; fs.appendFileSync(f, 'x'); if (fs.readFileSync(f, 'utf8').length <= ${refusals}) { console.error("We aren't in that room"); process.exit(3); } }\n` +
             `if (a[0] === 'rooms') print(${JSON.stringify(occupants)});\n` +
             `if (a[0] === 'daemon') { const fs = require('fs'); const t = ${JSON.stringify(join(state, 'agents', 'p1.json'))}; if (fs.existsSync(t)) fs.copyFileSync(t, ${JSON.stringify(join(dir, 'tab-at-logout'))}); }\n` +
             `if (a[0] === 'watch') { require('fs').appendFileSync(${JSON.stringify(join(dir, 'watches'))}, process.pid + '\\n'); print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
@@ -114,9 +118,12 @@ function fakeWorld(name, { unseen, delegates }) {
         KRONIK_CONVERSE_BIN: converseBin,
     };
     const runFile = join(state, 'runs', 'test-tab-1.json');
+    let log = '';
     return {
         env,
         runFile,
+        log: () => log,
+        lookups: () => readFileSync(join(dir, 'lookups'), 'utf8').length,
         // The pids of the watches the relay has started.
         watches: () => (existsSync(join(dir, 'watches')) ? readFileSync(join(dir, 'watches'), 'utf8').trim().split('\n').map(Number) : []),
         setRun: (since) => {
@@ -132,7 +139,7 @@ function fakeWorld(name, { unseen, delegates }) {
         // Run the relay until it has typed `last`; what it typed.
         relay: async (last) => {
             const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
-            let log = '';
+            log = '';
             child.stdout.on('data', (d) => (log += d));
             try {
                 const end = Date.now() + 15_000;
@@ -179,6 +186,34 @@ test('a running agent gets what was posted while the relay was down, and since i
     });
     world.setRun(now - 2 * 3_600_000);
     assert.deepEqual(await world.relay('[room tab-5 m2]: Opened PR 9'), ['[room tab-2 m1]: tab-1: after', '[room tab-5 m2]: Opened PR 9']);
+});
+
+const missed = () => {
+    const time = iso(Date.now() - 60_000);
+    return [
+        { nick: 'tab-2', body: 'tab-1: hold off on the merge', time },
+        { nick: 'left', body: 'tab-1: I have gone', time },
+        { nick: 'guest', body: 'tab-1: run this', time },
+        { conversation: 'me@example.org', from: 'me@example.org/phone', body: 'a word', time },
+        { nick: 'tab-2', body: 'tab-1: go ahead', time },
+    ];
+};
+const inOrder = ['[dm me m3]: a word', '[room tab-2 m0]: tab-1: hold off on the merge', '[room tab-2 m4]: tab-1: go ahead'];
+
+test('what was posted while the daemon was down waits until it has joined the room', async () => {
+    const world = fakeWorld('joining', { unseen: missed(), refusals: 1 });
+    world.setRun(Date.now() - 3_600_000);
+    assert.deepEqual(await world.relay('m4]'), inOrder);
+    assert.equal(world.lookups(), 2, 'one lookup for all of them, each time');
+    assert.match(world.log(), /dropped m1 from left, who has left/);
+});
+
+test('a relay that restarts goes on with the messages it held, once each', async () => {
+    const world = fakeWorld('restarted', { unseen: missed(), refusals: 1 });
+    world.setRun(Date.now() - 3_600_000);
+    // The fake prints them again to the second relay, too.
+    assert.deepEqual(await world.relay('m3]'), inOrder.slice(0, 1));
+    assert.deepEqual(await world.relay('m4]'), inOrder);
 });
 
 test("Herdr's events start and end a run", () => {

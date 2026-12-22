@@ -26,6 +26,43 @@ export function namesNick(body, nick) {
 }
 
 /**
+ * What the message is before its sender is looked up: 'dm' for one from the
+ * user, which needs no lookup, 'room' for one to judge by the room's
+ * occupants, or null for one that isn't relayed whoever sent it.
+ */
+export function candidate(msg, ctx) {
+    if (!msg || msg.direction !== 'incoming' || msg.retracted) return null;
+    const owner = bare(ctx.owner);
+    if (!isBreakout(msg, ctx) && bare(msg.conversation) !== bare(ctx.room)) {
+        // A direct message: only the user's.
+        return owner && bare(msg.from) === owner ? 'dm' : null;
+    }
+    // Meant for an earlier agent, whose name and account this one has now.
+    if (ctx.since && Date.parse(msg.time) < ctx.since) return null;
+    const nick = senderNick(msg);
+    return nick && nick !== ctx.nick ? 'room' : null;
+}
+
+// Why a room message is for the agent, whoever sent it.
+function addressed(msg, ctx) {
+    // A breakout room holds only the agents talking there, and the user.
+    if (isBreakout(msg, ctx)) return 'breakout';
+    if (namesNick(msg.body, ctx.nick)) return 'named';
+    if (msg.reply_to && ctx.ownIds?.has(msg.reply_to)) return 'reply';
+    return null;
+}
+
+/**
+ * Whether a message is kept from the agent only because its sender isn't in
+ * the room any more. Their nickname alone doesn't say who they were: someone
+ * else may have had it since it was last seen, and the message doesn't say.
+ */
+export const senderGone = (msg, ctx) =>
+    candidate(msg, ctx) === 'room' &&
+    !ctx.occupants?.has(senderNick(msg)) &&
+    Boolean(addressed(msg, ctx) || ctx.delegates?.size);
+
+/**
  * Why a message is relayed to the agent, or null if it isn't.
  *
  * ctx:
@@ -41,28 +78,16 @@ export function namesNick(body, nick) {
  * In a breakout room, `occupants` are that room's.
  */
 export function relayReason(msg, ctx) {
-    if (!msg || msg.direction !== 'incoming' || msg.retracted) return null;
+    const kind = candidate(msg, ctx);
+    if (kind !== 'room') return kind;
     const owner = bare(ctx.owner);
-    const breakout = isBreakout(msg, ctx);
-    if (!breakout && bare(msg.conversation) !== bare(ctx.room)) {
-        // A direct message: only the user's.
-        return owner && bare(msg.from) === owner ? 'dm' : null;
-    }
-    // Meant for an earlier agent, whose name and account this one has now.
-    if (ctx.since && Date.parse(msg.time) < ctx.since) return null;
-    const nick = msg.nick ?? resource(msg.from);
-    if (!nick || nick === ctx.nick) return null;
-    const occupant = ctx.occupants?.get(nick);
+    const occupant = ctx.occupants?.get(senderNick(msg));
     const fromOwner = owner && occupant && bare(occupant.jid) === owner;
     if (!fromOwner && !MEMBER_AFFILIATIONS.has(occupant?.affiliation)) return null;
-
-    // A breakout room holds only the agents talking there, and the user.
-    if (breakout) return 'breakout';
-    if (namesNick(msg.body, ctx.nick)) return 'named';
-    if (msg.reply_to && ctx.ownIds?.has(msg.reply_to)) return 'reply';
-    if (ctx.delegates?.has(bare(occupant.jid))) return 'delegate';
-    return null;
+    return addressed(msg, ctx) ?? (ctx.delegates?.has(bare(occupant.jid)) ? 'delegate' : null);
 }
+
+const senderNick = (msg) => msg.nick ?? resource(msg.from);
 
 const isBreakout = (msg, ctx) => Boolean(ctx.breakouts?.has(bare(msg.conversation)));
 

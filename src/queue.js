@@ -8,11 +8,15 @@ import { stateDir } from './config.js';
 
 const dir = (account) => join(stateDir(), 'queue', account);
 
+// Several messages may be queued in one millisecond, and must keep their order.
+let lastStamp = 0;
+
 /** Queue a message. `postedAt` is a room post's time, for {@link dropRoomPostsBefore}. */
 export function enqueue(account, id, text, { postedAt } = {}) {
     const d = dir(account);
     mkdirSync(d, { recursive: true });
-    const name = `${Date.now().toString().padStart(15, '0')}-${id.replace(/[^\w-]/g, '_')}.json`;
+    lastStamp = Math.max(Date.now(), lastStamp + 1);
+    const name = `${lastStamp.toString().padStart(15, '0')}-${id.replace(/[^\w-]/g, '_')}.json`;
     writeFileSync(join(d, `.${name}`), JSON.stringify({ id, text, postedAt }));
     renameSync(join(d, `.${name}`), join(d, name));
 }

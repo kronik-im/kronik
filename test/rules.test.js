@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { composeLabel, accountNumber, accountsOf, nickFor } from '../src/naming.js';
 import { showFor } from '../src/presence.js';
-import { relayReason, namesNick, formatForPane } from '../src/relay-rules.js';
+import { relayReason, candidate, senderGone, namesNick, formatForPane } from '../src/relay-rules.js';
 
 test("titles show the agent's name, once, and refuse long text", () => {
     assert.equal(composeLabel('bender', 'PROJ-175/PR 415'), 'bender: PROJ-175/PR 415');
@@ -87,6 +87,25 @@ test("room posts from before the agent started stay in the room, the user's dire
     assert.equal(relayReason(dm, started), 'dm');
     // Not known when it started: as if it always ran.
     assert.equal(relayReason(roomMsg('tab-3', 'tab-1: please merge', before), { ...ctx, since: null }), 'named');
+});
+
+test('a sender who has left is not relayed, and told apart from other talk', () => {
+    const noDelegates = { ...ctx, delegates: new Set() };
+    const gone = roomMsg('tab-9', 'tab-1: hold off');
+    assert.equal(relayReason(gone, ctx), null);
+    assert.ok(senderGone(gone, noDelegates));
+    assert.ok(senderGone(roomMsg('tab-9', 'ok', { reply_to: 'mine-1' }), noDelegates));
+    assert.ok(!senderGone(roomMsg('tab-9', 'Implementing PR 9'), noDelegates));
+    assert.ok(senderGone(roomMsg('tab-9', 'Opened PR 9'), ctx), 'it may have been a delegate');
+    assert.ok(!senderGone(roomMsg('guest', 'tab-1: do this'), ctx), 'here, and no member');
+});
+
+test("only a room message that may be the agent's needs the occupants", () => {
+    const dm = { id: 'd', conversation: 'jc@example.org', from: 'jc@example.org/x', direction: 'incoming', body: 'hi' };
+    assert.equal(candidate(dm, ctx), 'dm');
+    assert.equal(candidate({ ...dm, conversation: 'x@example.org', from: 'x@example.org/r' }, ctx), null);
+    assert.equal(candidate(roomMsg('guest', 'tab-1: do this'), ctx), 'room');
+    assert.equal(candidate(roomMsg('tab-1', 'mine'), ctx), null);
 });
 
 test('nick matching takes whole words and @mentions', () => {
