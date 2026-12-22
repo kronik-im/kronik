@@ -155,9 +155,11 @@ opens a new tab. Act on the exit code:
   (see `--repo` in Step 4). A sandboxed agent also gets it when a worktree can't be made from where it
   is, and the error says to add `--no-worktree`. Fix the call and run it again. If you can't,
   tell the user.
-- **3:** every XMPP account of the workspace has a running agent. Don't ask the room:
-  tell the user, since only they can add accounts or close an agent. With several
-  tasks, stop and list the rest for the user.
+- **3:** no XMPP account of the workspace is free. If the error says an agent
+  just started, wait two minutes and try once more. Otherwise each one has a
+  running agent. Don't ask the room: tell the user, since only they can add
+  accounts or close an agent. With several tasks, stop and list the rest for
+  the user.
 - **1:** anything else, such as an agent that exited as soon as it started.
   Show the user the error. If it says the handoff may still start, check the
   tabs (`kronik tabs`) before trying again.
@@ -183,7 +185,7 @@ when the user wants that session back, not only its result.
   `--note`, `--run` or `--breakout`. Only Claude sessions can be resumed.
 - Check first that no tab still runs that session (Step 3). Kronik only
   refuses when the agent a worktree is named after is still running, or
-  exited in the last two minutes.
+  started in the last two minutes.
 - In a worktree named after an agent, the resumed one takes that name.
   Elsewhere its name and account may be new. Its first message tells it. It
   then says where the session left off and waits for the user, so tell the user

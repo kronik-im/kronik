@@ -4,7 +4,7 @@
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab, agentForPane, tabsOf, labelsOf, forgetPane, forgetTab, markVacated, dropVacated } from './agents.js';
-import { touchTab, freeTabs } from './accounts.js';
+import { noteExited, freeTabs, tabOfAccount } from './accounts.js';
 import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
@@ -245,12 +245,23 @@ export function agentGone({ paneId, tabId, exited = false }) {
     // First: once its tab is marked vacated, a handoff may start the next run.
     endRuns((run) => (paneId ? run.pane !== paneId : run.tab !== tabId));
     const gone = paneId ? forgetPane(paneId) : forgetTab(tabId);
-    for (const account of new Set(gone.map((p) => p.account))) logOut(account);
+    // Before the slow logout, or it could undo the start of an agent the user
+    // runs there next.
+    for (const { tab } of paneId ? gone : []) {
+        try {
+            noteExited(tab);
+        } catch (e) {
+            warn(`could not note that the agent in ${tab} exited: ${e.message}`);
+        }
+    }
+    for (const [account, tab] of new Map(gone.map((p) => [p.account, p.tab]))) {
+        // Another tab may have the account already, and an agent logged in.
+        if ([null, tab].includes(tabOfAccount(account))) logOut(account);
+    }
     if (tabId) {
         dropVacated((tab) => tab !== tabId);
         freeTabs((tab) => tab !== tabId);
     }
-    for (const { tab } of paneId ? gone : []) touchTab(tab);
     if (!exited) return;
     for (const { tab } of gone) {
         try {

@@ -102,6 +102,7 @@ function fakeWorld(name, { unseen, delegates }) {
         `const print = (l) => l.forEach((x) => console.log(JSON.stringify(x)));\nconst a = process.argv.slice(2);\n` +
             `if (a[0] === 'accounts') print(['1', '5'].map((n) => ({ name: 'test-tab-' + n, config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'tab-' + n + '@example.org' })));\n` +
             `if (a[0] === 'rooms') print(${JSON.stringify(occupants)});\n` +
+            `if (a[0] === 'daemon') { const fs = require('fs'); const t = ${JSON.stringify(join(state, 'tabs', 't1.json'))}; if (fs.existsSync(t)) fs.copyFileSync(t, ${JSON.stringify(join(dir, 'tab-at-logout'))}); }\n` +
             `if (a[0] === 'watch') { require('fs').appendFileSync(${JSON.stringify(join(dir, 'watches'))}, process.pid + '\\n'); print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
     );
     const env = {
@@ -191,12 +192,37 @@ test("Herdr's events start and end a run", () => {
     assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'handoffs', 'test-tab-1')));
     world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
     assert.equal(since(), first, 'detecting it again changes nothing');
+    const tabRecord = () => JSON.parse(readFileSync(join(world.env.KRONIK_STATE_DIR, 'tabs', 't1.json'), 'utf8'));
+    assert.ok(!tabRecord().exited);
     world.hook('pane.agent_detected', { pane_id: 'p1', released: true });
     assert.ok(!existsSync(world.runFile));
+    assert.equal(tabRecord().exited, true, 'and another tab may take its account');
     world.setRun(1);
     world.hook('tab.closed', { tab_id: 't1' });
     assert.ok(!existsSync(world.runFile));
     assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'tabs', 't1.json')), 'and frees its account');
+});
+
+test('an agent that exits is logged out, unless another tab has its account by then', () => {
+    const world = fakeWorld('logout', { delegates: [], unseen: [] });
+    const at = (...path) => join(world.env.KRONIK_STATE_DIR, ...path);
+    writeFileSync(at('relay.pid'), String(process.pid));
+    mkdirSync(at('presence'));
+    const showAfterExit = () => {
+        world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
+        writeFileSync(at('presence', 'test-tab-1.json'), '{"show":"dnd","text":"busy"}');
+        return () => {
+            world.hook('pane.agent_detected', { pane_id: 'p1', released: true });
+            return JSON.parse(readFileSync(at('presence', 'test-tab-1.json'), 'utf8')).show;
+        };
+    };
+    assert.equal(showAfterExit()(), null);
+    const atLogout = JSON.parse(readFileSync(at('..', 'tab-at-logout'), 'utf8'));
+    assert.equal(atLogout.exited, true, 'the exit is noted before the slow logout');
+    const exit = showAfterExit();
+    rmSync(at('tabs', 't1.json'));
+    writeFileSync(at('tabs', 't2.json'), JSON.stringify({ account: 'test-tab-1', at: Date.now() }));
+    assert.equal(exit(), 'dnd');
 });
 
 test("an idle event before the agent is detected types none of an earlier agent's posts", () => {
