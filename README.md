@@ -27,10 +27,12 @@ hand off, whom to trust), through the `coordination` skill.
 - **Handoff.** `kronik handoff PROJ-180` starts an agent in this workspace
   and gives it the task, in its own worktree, which has the agent's name. It
   uses a tab whose agent a handoff started and which has exited, if its title
-  hasn't changed since, else opens a new tab. Options: `--note`, `--run <skill>`,
+  hasn't changed since, else opens a new tab. With `--split right|down` the
+  agent starts in your own tab instead: in a pane an earlier `--split` opened, if
+  its agent has exited, else in a new one. Other options: `--note`, `--run <skill>`,
   `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
   `--no-worktree`, `--breakout`, `--dry-run`. With `--resume <session id>` it
-  resumes an earlier Claude session in a tab of its own instead.
+  resumes an earlier Claude session instead.
 - **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
   for the two agents and the user, who gets an invite
   (`<room>-bender-gizmo-<random>@<service>`), so an

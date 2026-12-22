@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: "Hand one or more tasks (a ticket, a PR, or a short note) to fresh agents in new Herdr tabs, with kronik handoff"
+description: "Hand one or more tasks (a ticket, a PR, or a short note) to fresh agents in Herdr tabs of their own or in panes of this tab, with kronik handoff"
 disable-model-invocation: false
 license: MIT
 metadata:
@@ -12,8 +12,8 @@ triggers:
 
 # handoff
 
-Start a fresh agent in a tab of its own in this Herdr workspace and give it a
-task, so the task runs in parallel without filling this session's context.
+Start a fresh agent in this Herdr workspace, in a tab of its own or in a new
+pane of your tab, and give it a task, so the task runs in parallel without filling this session's context.
 
 This skill wraps `kronik handoff`. It covers choosing what to hand off, the
 checks before it, and what to do with the result.
@@ -32,6 +32,7 @@ checks before it, and what to do with the result.
 - `/handoff PROJ-180 codex` or `/handoff PROJ-180 opencode`: start Codex or
   OpenCode instead of Claude Code. A model can follow:
   `/handoff PROJ-180 codex gpt-5.6`.
+- `/handoff PR 415 in this tab`: start the new agent in a pane beside you.
 - `/handoff Tidy the wiki index`: a task with no ticket or PR (see Step 2).
 - `/handoff --resume <session id>`: resume an earlier Claude session in a tab
   of its own (see "Resuming a session").
@@ -103,6 +104,14 @@ If one does, don't hand it off. Tell the user which agent has it, by its
   room of your own, which the output names, so that talk stays out of the
   workspace room. Talk to it there. If the room can't be opened, the
   handoff fails: hand off again without `--breakout`.
+- `--split right` or `--split down`: only when the user wants the new agent in
+  this tab, such as "in this tab", "in a split", "beside you" or "below". It
+  starts in a new pane, to the right of yours or below it, or in one that an
+  earlier `--split` opened here and whose agent has exited. Take `right` unless
+  the user says below. For several tasks in this tab, use `right` for the first
+  and `down` for the rest, so that no pane gets too narrow. The tab then shows
+  your names (`bender + gizmo`). Without `--split`, the new agent gets a tab
+  of its own.
 - `--repo <dir>`: when the task lives in another repo than the one you're in,
   such as a PR of another repo. Give that repo's checkout, such as
   `--repo ~/src/webshop`. The new agent starts there, in a worktree of that repo.
@@ -141,12 +150,13 @@ kronik handoff --run /pr-followup "PR 445"
 kronik handoff --model sonnet PROJ-181
 kronik handoff --harness codex --model gpt-5.6 PROJ-182
 kronik handoff --repo ~/src/webshop "PR 717"
+kronik handoff --split right "PR 415"
 kronik handoff --no-worktree --note "Tidy the wiki index"
 kronik handoff --resume 0b1c2d3e-4f50-4617-8899-aabbccddeeff --repo ~/src/webshop
 ```
 
-It uses a tab whose agent a handoff started and which has exited, or else
-opens a new tab. Act on the exit code:
+Without `--split`, it uses a tab whose agent a handoff started and which has
+exited, or else opens a new tab. Act on the exit code:
 
 - **0:** an agent started. Note its name from the line it prints.
 - **2:** bad usage, such as a malformed reference, an unknown harness, a
@@ -171,7 +181,7 @@ this session.
 ## Resuming a session
 
 `kronik handoff --resume <session id> --repo <dir>` resumes an earlier Claude
-session in a tab of its own, in place of giving a fresh agent a task. Use it
+session in a tab of its own (or a pane of yours, with `--split`), in place of giving a fresh agent a task. Use it
 when the user wants that session back, not only its result.
 
 - `<dir>` is the directory Claude keeps the session for: the one it ran in,
@@ -182,7 +192,7 @@ when the user wants that session back, not only its result.
 - Always give `--repo`: the default depends on how you were started. If it's
   the wrong one, the error names the right one's folder in Claude's state,
   where each character other than a letter or digit is a `-`.
-- It goes with `--model` and `--dry-run`, and with nothing else: no reference,
+- It goes with `--model`, `--split` and `--dry-run`, and with nothing else: no reference,
   `--note`, `--run` or `--breakout`. Only Claude sessions can be resumed.
 - Check first that no tab still runs that session (Step 3). Kronik only
   refuses when the agent a worktree is named after is still running, or
@@ -201,6 +211,7 @@ Tell the user, in one short list, where each task went:
 - `PR 445 → marvin (/pr-followup)`
 - `PROJ-181 → velma (sonnet)`
 - `PROJ-182 → yoda (codex, gpt-5.6)`
+- `PR 415 → gizmo (in this tab)`
 - `PROJ-183: bender already has it`
 - `PR 416: no account free`
 
