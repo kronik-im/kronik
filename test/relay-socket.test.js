@@ -259,6 +259,67 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
 
     assert.throws(() => fromAgent('test-tab-2'), /no agent is running in the tab for test-tab-2/);
 
+    // A session to resume, where it ran, with no worktree: through the relay and without it.
+    const resume = '0b1c2d3e-4f50-4617-8899-aabbccddeeff';
+    const resumed = new RegExp(`open tab "gizmo" in ${repo} as test-tab-2[^]*/bin/launch claude -- --resume ${resume} -- '`);
+    const again = await handoff({ resume, repo, dryRun: true, worktree: true }, () => fromAgent('test-tab-1'));
+    assert.match(again.output, resumed);
+    assert.match(again.output, /resumed in this tab by tab-1, .*Your name is now gizmo and your XMPP account test-tab-2/);
+    const here = (...args) => spawnSync(process.execPath, [kronik, 'handoff', ...args], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, KRONIK_SOCKET: '', HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1', HERDR_TAB_ID: 'w1:t1' },
+    });
+    const direct = here('--dry-run', '--resume', resume, '--repo', repo);
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.match(direct.stdout, resumed);
+    // Kronik's own sandbox: the session must be in the state it gives Claude.
+    const claudeState = join(root, 'claude-state');
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }));
+    const saved = { CLAUDE_SANDBOX_HOME: process.env.CLAUDE_SANDBOX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    for (const name of Object.keys(saved)) delete process.env[name];
+    const sandboxed = (dir = repo) => handoff({ resume, repo: dir, dryRun: true }, () => fromAgent('test-tab-1'));
+    await assert.rejects(sandboxed(), (e) => e instanceof UsageError && e.message.includes(`no session ${resume} in ${claudeState}/projects`));
+    const kept = join(claudeState, 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(kept, { recursive: true });
+    writeFileSync(join(kept, `${resume}.jsonl`), '');
+    assert.match((await sandboxed()).output, new RegExp(`KRONIK_START_DIR=${repo} .*sandbox claude -- --resume ${resume} `));
+
+    // In an agent's worktree, only that agent's account will do, and only while none runs on it.
+    const as = ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false'];
+    execFileSync('git', ['-C', repo, ...as, 'commit', '-q', '--allow-empty', '-m', 'x']);
+    const [free, busy] = ['gizmo', 'tab-1'].map((name) => {
+        const dir = join(repo, '.claude/worktrees', name);
+        execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', dir]);
+        const at = join(claudeState, 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'));
+        mkdirSync(at);
+        writeFileSync(join(at, `${resume}.jsonl`), '');
+        return dir;
+    });
+    assert.match((await sandboxed(free)).output, new RegExp(`open tab "gizmo" in ${free} as test-tab-2`));
+    await assert.rejects(sandboxed(busy), /test-tab-1, whose worktree that is, has an agent running/);
+    // Nor further down in it, even in a repo of its own there.
+    const below = join(busy, 'sub');
+    execFileSync('git', ['init', '-q', below]);
+    const belowState = join(claudeState, 'projects', below.replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(belowState);
+    writeFileSync(join(belowState, `${resume}.jsonl`), '');
+    const from = (cwd) => handoff({ resume, dryRun: true }, () => ({ ...fromAgent('test-tab-1'), cwd }));
+    await assert.rejects(from(below), /test-tab-1, whose worktree that is, has an agent running/);
+    // An account whose config can't be read stops only what may be its own worktree.
+    const byOne = fromAgent('test-tab-1');
+    const good = readFileSync(accounts[0].config, 'utf8');
+    writeFileSync(accounts[0].config, '{');
+    const unread = (cwd) => handoff({ resume, dryRun: true }, { ...byOne, cwd });
+    assert.match((await unread(free)).output, /as test-tab-2/);
+    await assert.rejects(unread(busy));
+    writeFileSync(accounts[0].config, good);
+    // A launcher of the user's wouldn't notice a link put in its place.
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    await assert.rejects(sandboxed(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message));
+    await assert.rejects(from(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message), 'without --repo');
+    for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
+
     // Without a launcher, the new agent would run unsandboxed.
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
     assert.throws(() => fromAgent('test-tab-1'), /no sandbox or launcher.*unsandboxed/);
@@ -476,6 +537,18 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
             assert.equal(r.status, 2, args.join(' '));
         }
         assert.equal(got.length, 3);
+
+        const resume = '0b1c2d3e-4f50-4617-8899-aabbccddeeff';
+        answers.push({ ok: true, result: { output: 'Started claude' } });
+        r = await run(['handoff', '--resume', resume, '--repo', root], { KRONIK_SOCKET: path });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual([got[3].params.resume, got[3].params.repo], [resume, root]);
+        for (const args of [['nope'], [resume, 'PR 2'], [resume, '--note', 'x'], [resume, '--run', 'x'], [resume, '--breakout'], [resume, '--harness', 'codex']]) {
+            r = await run(['handoff', '--resume', ...args], { KRONIK_SOCKET: path });
+            assert.equal(r.status, 2, args.join(' '));
+            assert.doesNotMatch(r.stderr, /relay/);
+        }
+        assert.equal(got.length, 4);
 
         // A relay that takes the request and hangs up: no fallback, since
         // it may be handing off already.

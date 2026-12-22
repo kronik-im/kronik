@@ -49,6 +49,10 @@ Commands:
                       --no-worktree      start in the checkout, not a worktree
                       --breakout         talk with it in a room of your own,
                                          not the workspace room
+                      --resume <id>      in place of a <ref>: resume that Claude
+                                         session, in the directory it ran in:
+                                         give a worktree with --repo. Goes only
+                                         with --repo, --model and --dry-run
                       --dry-run          print what would be started
   sandbox <harness> [-- args]
                     Start an agent in this tab inside Kronik's sandbox,
@@ -115,6 +119,7 @@ try {
                     model: { type: 'string' },
                     'no-worktree': { type: 'boolean' },
                     repo: { type: 'string' },
+                    resume: { type: 'string' },
                     breakout: { type: 'boolean' },
                     'dry-run': { type: 'boolean' },
                 },
@@ -130,6 +135,7 @@ try {
                 worktree: !values['no-worktree'],
                 // The shell leaves ~ alone in --repo=~/x.
                 repo: values.repo === undefined ? undefined : resolve(values.repo.replace(/^~(?=\/|$)/, homedir())),
+                resume: values.resume,
                 breakout: values.breakout,
                 dryRun: values['dry-run'],
             };

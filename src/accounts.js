@@ -20,6 +20,9 @@ import { accountNumber, accountsOf } from './naming.js';
 /** Every account of the workspace has a running agent, or there are none. */
 export class NoAccountError extends Error {}
 
+/** The one account asked for has a running agent. */
+export class AccountBusyError extends Error {}
+
 const TABS = 'tabs';
 const SEEDED = 'tabs-seeded.json';
 // An agent takes a while to start before Herdr shows it, so an account just
@@ -136,13 +139,21 @@ export function unseenAgentPane(account, panes, { now = Date.now() } = {}) {
 /**
  * The account to give a tab: its own, else the lowest free one, else that of
  * the tab with no agent that has been unused the longest. Changes nothing:
- * { account, from }, where `from` is the tab it's taken from, if any.
+ * { account, from }, where `from` is the tab it's taken from, if any. With
+ * `only`, that account or none: throws AccountBusyError if an agent uses it.
  */
-export function pickAccount(tabId, { ws, accounts, now = Date.now() }) {
+export function pickAccount(tabId, { ws, accounts, only, now = Date.now() }) {
     const prefix = ws.account_prefix;
     const own = tabId && accountOfTab(tabId, prefix);
     const all = accountsOf(prefix, accounts.map((a) => a.name));
-    if (own && all.includes(own)) return { account: own, from: null };
+    if (own && all.includes(own) && (!only || own === only)) return { account: own, from: null };
+    if (only) {
+        const record = records().find(([, r]) => r.account === only);
+        if (record && inUse(now)(record)) {
+            throw new AccountBusyError(`${only}, whose worktree that is, has an agent running, or one that started or exited in the last ${GRACE_MS / 60_000} minutes`);
+        }
+        return { account: only, from: record?.[0] ?? null };
+    }
     if (!all.length) throw new NoAccountError(`there is no converse account ${prefix}-tab-N for workspace "${ws.label}"`);
     const taken = records().filter(([, r]) => all.includes(r.account));
     const free = all.find((a) => !taken.some(([, r]) => r.account === a));
@@ -159,10 +170,10 @@ export function pickAccount(tabId, { ws, accounts, now = Date.now() }) {
  * Give a tab an account, for an agent that starts there. Asking again gives
  * the same one. Throws NoAccountError when every account has a running agent.
  */
-export function assignAccount(tabId, { ws, accounts, now = Date.now() }) {
+export function assignAccount(tabId, { ws, accounts, only, now = Date.now() }) {
     return withLock(() => {
         seed({ accounts });
-        const { account, from } = pickAccount(tabId, { ws, accounts, now });
+        const { account, from } = pickAccount(tabId, { ws, accounts, only, now });
         if (from) {
             removeRecord(TABS, from);
             // Or that tab closing later would log the account out.

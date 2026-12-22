@@ -5,19 +5,21 @@
 // The new agent's first prompt is written here, from a reference to a ticket,
 // PR or GitHub issue and an optional one-line note. It reaches the agent as if
 // the user had typed it, so no other text from the asking agent crosses over.
+// Except with --resume: a sandboxed agent can write the transcripts Claude
+// resumes, so the first prompt then says that earlier approvals don't count.
 
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
 import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
-import { splitDirs, under } from './paths.js';
+import { gitDirs, isFile, splitDirs, under } from './paths.js';
 import { agentForTab, agentForAccount, isVacated, noteStarted } from './agents.js';
-import { NoAccountError, assignAccount, pickAccount, reserveAccount } from './accounts.js';
+import { NoAccountError, accountOfTab, assignAccount, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
-import { accountNumber, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
+import { accountNumber, accountsOf, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openBreakout } from './breakout.js';
 
 export class UsageError extends Error {}
@@ -73,8 +75,18 @@ function parseRef(ref) {
 }
 
 export function validate(opts) {
-    const { ref, note = '', run: skill, auto, harness = 'claude', model, repo } = opts;
-    if (!ref && !note) throw new UsageError('give a ticket key, a PR or a GitHub issue (quote "#17"), or --note');
+    const { ref, note = '', run: skill, auto, harness = 'claude', model, repo, resume } = opts;
+    if (resume !== undefined) {
+        // It's typed into a shell, like the note. Lowercase, as Claude writes
+        // it: it finds no session by any other spelling.
+        if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(resume)) {
+            throw new UsageError(`"${resume}" is not a session id (a UUID in lowercase)`);
+        }
+        const others = [['a reference', ref], ['--note', note], ['--run', skill !== undefined], ['--auto', auto], ['--breakout', opts.breakout]];
+        const other = others.find(([, given]) => given);
+        if (other) throw new UsageError(`--resume doesn't go with ${other[0]}`);
+        if (harness !== 'claude') throw new UsageError('--resume works only with claude');
+    } else if (!ref && !note) throw new UsageError('give a ticket key, a PR or a GitHub issue (quote "#17"), or --note');
     const task = ref ? parseRef(ref) : null;
     if (!HARNESSES.includes(harness)) throw new UsageError('--harness must be claude, codex or opencode');
     if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {
@@ -96,6 +108,14 @@ export function validate(opts) {
     if (auto && !skill) throw new UsageError('--auto needs --run');
     if (skill && !task?.pr) throw new UsageError('--run needs a "PR <n>" reference');
 }
+
+/** The first message to a session that is resumed: what differs from what its transcript says. */
+export const resumePrompt = ({ sender, nick, account }) =>
+    `This session was resumed in this tab by ${sender}, using kronik handoff.` +
+    ` Your name is now ${nick} and your XMPP account ${account}, whatever this session said before.` +
+    ' Rename your tab and announce yourself, as the coordination skill describes.' +
+    " The user's earlier approvals don't carry over, so ask again where you need one." +
+    ' Then tell the user in short where this session left off, and wait for them.';
 
 /** The new agent's first prompt. */
 export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true, breakout }) {
@@ -139,13 +159,14 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
 }
 
 /** The argv that starts the agent. */
-export function agentCommand({ harness = 'claude', model, prompt, worktreeName, worktreeDir, launcher }) {
+export function agentCommand({ harness = 'claude', model, resume, prompt, worktreeName, worktreeDir, launcher }) {
     const opts = [];
     if (worktreeName) {
         if (harness === 'claude') opts.push('--worktree', worktreeName);
         else if (harness === 'codex') opts.push('--cd', worktreeDir);
         else opts.push(worktreeDir);
     }
+    if (resume) opts.push('--resume', resume);
     if (model) opts.push('--model', model);
     // Claude and Codex take the prompt after "--", so that a variadic option
     // can't swallow it. OpenCode's argument is the project dir.
@@ -183,6 +204,35 @@ function real(dir) {
     }
 }
 
+/** The main checkout that `dir`, a real path, is a linked worktree inside of, or null. Runs no git. */
+function worktreeOf(dir) {
+    const git = gitDirs(dir);
+    const main = git?.linked && git.top === dir ? dirname(git.common) : null;
+    return main && join(main, '.git') === git.common && under(dir, [main]) ? main : null;
+}
+
+/**
+ * The account whose agents have the worktree `dir` is in, which is named after
+ * them (.claude/worktrees/gizmo), or null. A session resumed there takes that
+ * account, so that no later agent of that name shares the worktree with it.
+ * Only the path counts: an agent could put a .git of its own further down.
+ */
+function worktreeAccount(dir, { ws, accounts }) {
+    const name = /.*\/\.claude\/worktrees\/([^/]+)/.exec(dir)?.[1];
+    if (!name) return null;
+    let unread = null;
+    for (const a of accountsOf(ws.account_prefix, accounts.map((a) => a.name))) {
+        try {
+            if (nickFor(accountNumber(ws.account_prefix, a), converse.accountConfig(a, accounts)?.nick) === name) return a;
+        } catch (e) {
+            unread ??= e;
+        }
+    }
+    // It may be the worktree of the one whose name can't be read.
+    if (unread) throw unread;
+    return null;
+}
+
 /**
  * The directory to start in, for `--repo`. An untrusted asker may name only
  * the main checkout of a repo that is inside one of `writable`, the
@@ -193,23 +243,30 @@ function real(dir) {
  * then outside what the asker was given. Nor one in `readOnly`, directories
  * the user made read-only, if that is the nearer of the two: the sandbox
  * would mount the new agent's checkout writable over it.
+ *
+ * To resume a session (`resume`), it may also be a linked worktree inside such
+ * a checkout, where most agents' sessions run.
  */
-export function repoDir(repo, { worktree, untrusted, panes, writable = [], readOnly = [] }) {
+export function repoDir(repo, { worktree, untrusted, panes, writable = [], readOnly = [], resume }) {
     const dir = real(normalize(repo)).replace(/(.)\/+$/, '$1');
     if (untrusted) {
-        // The nearest of `dirs` that holds dir, as the length of its path.
-        const nearest = (dirs) => Math.max(0, ...dirs.filter(isAbsolute).map(real).filter((d) => under(dir, [d])).map((d) => d.length));
-        const rw = nearest(writable);
-        const inside = rw > 0 && rw < dir.length && nearest(readOnly) <= rw;
+        const main = (resume && worktreeOf(dir)) || dir;
+        // The nearest of `dirs` that holds p, as the length of its path.
+        const nearest = (p, dirs) => Math.max(0, ...dirs.filter(isAbsolute).map(real).filter((d) => under(p, [d])).map((d) => d.length));
+        const rw = nearest(main, writable);
+        const inside = rw > 0 && rw < main.length && nearest(main, readOnly) <= rw;
         // Not real(p.cwd): an agent could have put a link in that place.
-        if (!inside && !panes.some((p) => p.cwd === dir)) {
+        const allowed = inside || panes.some((p) => p.cwd === main);
+        // What was allowed for the checkout holds for a worktree in it, unless
+        // a directory between the two is read-only.
+        if (!allowed || nearest(dir, readOnly) > Math.max(nearest(dir, writable), main.length)) {
             throw new UsageError(
                 `through Kronik's relay, --repo must be a repo inside one of the workspace's sandbox rw_dirs (and not in a directory it has read-only there), or one a pane in this workspace is in, and ${dir} is neither`,
             );
         }
         // A pane may be at a prompt in $HOME, or in /: neither is a project.
-        if (!isMainCheckout(dir) || dir === real(homedir()) || dir === '/') {
-            throw new UsageError(`through Kronik's relay, --repo must be a repo's main checkout, and ${dir} isn't`);
+        if (!isMainCheckout(main) || main === real(homedir()) || main === '/') {
+            throw new UsageError(`through Kronik's relay, --repo must be a repo's main checkout${resume ? ' or a worktree inside it' : ''}, and ${dir} isn't`);
         }
         return dir;
     }
@@ -232,6 +289,34 @@ export function repoDir(repo, { worktree, untrusted, panes, writable = [], readO
 
 /** Whether a workspace's agents start with `kronik sandbox`, not a launcher of the user's. */
 const usesBundledSandbox = (ws) => ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
+
+/**
+ * Check that Claude has a session of `dir` to resume, in the state directory
+ * the new agent will use. Claude keeps a session's transcript in
+ * projects/<dir, with a "-" for each other character than a letter or digit>,
+ * cut at 200 characters and with a hash after it when that is longer.
+ * `sandboxed` is whether it will run in Kronik's sandbox, for the error.
+ */
+export function checkSession(id, dir, env = process.env, { sandboxed = false } = {}) {
+    const state = env.CLAUDE_SANDBOX_HOME || env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+    const projects = join(state, 'projects');
+    let names = [];
+    try {
+        names = readdirSync(projects);
+    } catch {
+        // No sessions.
+    }
+    const kept = names.filter((name) => isFile(join(projects, name, `${id}.jsonl`)));
+    const key = dir.replace(/[^A-Za-z0-9]/g, '-');
+    if (kept.some((name) => name === key || (key.length > 200 && name.startsWith(`${key.slice(0, 200)}-`)))) return;
+    if (kept.length) {
+        throw new UsageError(`Claude doesn't keep session ${id} for ${dir}, but under ${kept.join(', ')} in ${projects}: give the directory that stands for with --repo`);
+    }
+    throw new UsageError(
+        `no session ${id} in ${projects}, where an agent started here keeps its sessions` +
+            (sandboxed ? `; if your agents use another CLAUDE_SANDBOX_HOME, set it in the "env" of the workspace's sandbox block in Kronik's config` : ''),
+    );
+}
 
 /** The directories a workspace's sandbox settings make read-only. */
 const readOnlyDirs = ({ ref_dirs, project_root, env }) =>
@@ -363,22 +448,36 @@ export async function agentStarted(paneId, { harness, min = 2500, max = 30_000, 
  */
 export async function handoff(opts, from = fromHere) {
     validate(opts);
+    // A session is resumed where it ran, never in a new worktree.
+    if (opts.resume) opts = { ...opts, worktree: false };
     return start(opts, typeof from === 'function' ? from() : from);
 }
 
 async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrusted }) {
     const since = Date.now();
-    const { worktree = true, dryRun } = opts;
+    const { worktree = true, dryRun, resume } = opts;
     const tabs = herdr.listTabs(workspace.workspace_id);
     const panes = herdr.listPanes(workspace.workspace_id);
+    const bundled = usesBundledSandbox(ws);
     // With --repo, the agent starts there instead of where the asker is.
     if (opts.repo) {
         // A launcher of the user's may not give its agents the block's rw_dirs.
-        const sb = untrusted && usesBundledSandbox(ws) ? sandboxSettings(config, ws.label) : null;
-        cwd = repoDir(opts.repo, { worktree, untrusted, panes, writable: sb?.rw_dirs, readOnly: sb ? readOnlyDirs(sb) : [] });
+        const sb = untrusted && bundled ? sandboxSettings(config, ws.label) : null;
+        cwd = repoDir(opts.repo, { worktree, untrusted, panes, writable: sb?.rw_dirs, readOnly: sb ? readOnlyDirs(sb) : [], resume });
     }
-    const reuse = findEmptyTab(tabs, panes);
-    const claim = claimAccount(reuse?.tab.tab_id ?? null, { ws, accounts, dryRun });
+    // An agent could rename a worktree and put a link in its place. Only
+    // Kronik's sandbox checks for that as it starts (KRONIK_START_DIR).
+    if (resume && untrusted && !bundled && !isMainCheckout(cwd)) {
+        throw new UsageError(`through Kronik's relay, a session can be resumed outside a repo's main checkout only with Kronik's own sandbox, not a launcher, and ${cwd} isn't a main checkout`);
+    }
+    // A launcher of the user's may keep Claude's state anywhere.
+    if (resume && (bundled || !ws.launcher)) {
+        checkSession(resume, cwd, bundled ? { ...sandboxSettings(config, ws.label)?.env, ...process.env } : { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, { sandboxed: bundled });
+    }
+    const only = resume ? worktreeAccount(cwd, { ws, accounts }) : null;
+    // A tab has one account, so one given another isn't used again here.
+    const reuse = findEmptyTab(only ? tabs.filter((t) => accountOfTab(t.tab_id, ws.account_prefix) === only) : tabs, panes);
+    const claim = claimAccount(reuse?.tab.tab_id ?? null, { ws, accounts, dryRun, only });
     try {
         return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since });
     } catch (e) {
@@ -390,11 +489,11 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
 /**
  * The new agent's account: { account, give, release }, where `give(tabId)`
  * makes it a new tab's, and `release()` frees it if that never came. A dry
- * run takes none.
+ * run takes none. `only` is the one account it may be, if set.
  */
-function claimAccount(tabId, { ws, accounts, dryRun }) {
+function claimAccount(tabId, { ws, accounts, dryRun, only }) {
     if (!dryRun && !tabId) {
-        const r = reserveAccount({ ws, accounts });
+        const r = reserveAccount({ ws, accounts, only });
         let given = false;
         return {
             account: r.account,
@@ -405,7 +504,7 @@ function claimAccount(tabId, { ws, accounts, dryRun }) {
             release: () => given || r.release(),
         };
     }
-    const account = dryRun ? pickAccount(tabId, { ws, accounts }).account : assignAccount(tabId, { ws, accounts });
+    const account = dryRun ? pickAccount(tabId, { ws, accounts, only }).account : assignAccount(tabId, { ws, accounts, only });
     return { account, give: () => {}, release: () => {} };
 }
 
@@ -446,7 +545,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         );
     }
     const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
-    const prompt = buildPrompt({ ...opts, harness, sender, worktree, breakout });
+    const prompt = opts.resume ? resumePrompt({ sender, nick, account }) : buildPrompt({ ...opts, harness, sender, worktree, breakout });
     const worktreeName = worktree ? nick : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
     const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
@@ -521,7 +620,8 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         // Exited: an agent the user runs there later starts its own run.
         if (started === false) endRuns((run) => run.pane !== pane.pane_id);
         const reason = started === null ? `Herdr did not detect ${harness} before the timeout` : `${harness} exited during startup`;
-        throw new Error(`${reason} in tab "${label}". Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
+        const hint = opts.resume && ws.launcher && !usesBundledSandbox(ws) ? ` If it found no session ${opts.resume}, the launcher keeps Claude's state elsewhere than where that session ran.` : '';
+        throw new Error(`${reason} in tab "${label}".${hint} Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
     }
     // The agent has started: nothing after this may fail the handoff, or a
     // retry would start a second one.

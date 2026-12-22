@@ -58,6 +58,7 @@ const PARAMS = {
         model: 'string',
         worktree: 'boolean',
         repo: 'string',
+        resume: 'string',
         breakout: 'boolean',
         dryRun: 'boolean',
     },
