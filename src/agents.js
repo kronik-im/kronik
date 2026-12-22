@@ -4,7 +4,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, removeRecordIfSame } from './config.js';
 import { accountNumber, nickFor } from './naming.js';
-import { accountOfTab, assignAccount, tabOfAccount, unseenAgentPane } from './accounts.js';
+import { accountOfTab, assignAccount, holdAccount, tabOfAccount, unseenAgentPane } from './accounts.js';
 import { repoOf } from './paths.js';
 
 const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, account), cfg?.nick);
@@ -12,7 +12,8 @@ const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, ac
 /**
  * The agent for a tab, or null when Kronik doesn't apply: the workspace isn't
  * configured, or the tab has no account. With `assign`, for an agent that
- * starts or runs in the tab, a tab that has none gets one.
+ * starts or runs in the tab, a tab that has none gets one, and the one it has
+ * is held for the agent as if it just started: only use it for an agent.
  */
 export function agentForTab(tabId, { config = loadConfig(), accounts, assign = false } = {}) {
     const tab = herdr.getTab(tabId);
@@ -23,10 +24,21 @@ export function agentForTab(tabId, { config = loadConfig(), accounts, assign = f
     if (!account && !assign) return null;
     accounts ??= converse.visibleAccounts();
     // An agent with only its daemon's socket sees no accounts: it keeps its own.
-    if (assign && !(account && (!accounts.length || accounts.some((a) => a.name === account)))) account = assignAccount(tabId, { ws, accounts });
+    if (assign && (!account || accounts.length)) {
+        const known = accounts.some((a) => a.name === account);
+        if (!known || !stillHeld(tabId, account)) account = assignAccount(tabId, { ws, accounts });
+    }
     const cfg = converse.accountConfig(account, accounts);
     if (!cfg) return null;
     return { tab, workspace, ws, nick: nameOf(ws, account, cfg), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv) };
+}
+
+function stillHeld(tabId, account) {
+    try {
+        return holdAccount(tabId, account);
+    } catch {
+        return true; // A state dir this agent can't write: it keeps its account.
+    }
 }
 
 export function agentForPane(paneId, opts) {

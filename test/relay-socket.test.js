@@ -440,6 +440,40 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(typed[3], /CONVERSE_ACCOUNT=test-tab-2/);
     assert.deepEqual(readRecords('tabs').map(([id, r]) => [id, r.account]).sort(), [['w1:t1', 'test-tab-1'], ['w1:t2', 'test-tab-2']]);
     assert.match(typed[3], /KRONIK_SOCKET=/);
+
+    // One that exits as it starts leaves its account free.
+    const fake = readFileSync(join(bin, 'herdr'), 'utf8');
+    writeFileSync(join(bin, 'herdr'), fake.replace('[{"pid":1},{"pid":2}]', '[{"pid":1}]'));
+    await assert.rejects(handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')));
+    const exited = () => readRecords('tabs').find(([id]) => id === 'w1:t2')[1].exited;
+    assert.equal(exited(), true);
+
+    // So does one that can't be launched, and the error is the launch's own.
+    writeFileSync(join(bin, 'herdr'), fake.replace('"pane run":{},', ''));
+    await assert.rejects(handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')), /herdr pane exited 1/);
+    assert.equal(exited(), true);
+
+    // And one refused before its launch in a tab that is reused.
+    const { noteStarted, markVacated } = await import('../src/agents.js');
+    noteStarted('w1:t2');
+    markVacated('w1:t2', 'old');
+    const reusable = { ...herdr };
+    reusable['tab list'] = { tabs: [...herdr['tab list'].tabs, { tab_id: 'w1:t2', label: 'old', workspace_id: 'w1' }] };
+    reusable['pane list'] = { panes: [...herdr['pane list'].panes, { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1' }] };
+    // This process's own pid, so that its jobs can be seen.
+    reusable['pane process-info'] = { process_info: { shell_pid: process.pid, foreground_processes: [{ pid: process.pid }] } };
+    writeFileSync(
+        join(bin, 'herdr'),
+        `#!/usr/bin/env node\nconst r = ${JSON.stringify(reusable)}[process.argv.slice(2, 4).join(' ')];\n` +
+            `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
+    );
+    assert.match((await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'))).output, /use tab "old"/);
+    await assert.rejects(handoff({ ref: 'PR 2', run: 'no-such-skill' }, () => fromAgent('test-tab-1')), /no skill named/);
+    assert.equal(exited(), true);
+
+    // But not one whose tab another agent took: the account is that one's.
+    await assert.rejects(handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')), /was taken while this handoff started/);
+    assert.equal(exited(), undefined);
 });
 
 test('an agent has started once Herdr sees it, not while its launcher is still busy', async () => {

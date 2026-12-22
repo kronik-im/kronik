@@ -17,7 +17,7 @@ import { run } from './exec.js';
 import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
 import { agentForTab, agentForAccount, isVacated, noteStarted } from './agents.js';
-import { NoAccountError, accountOfTab, assignAccount, pickAccount, reserveAccount } from './accounts.js';
+import { NoAccountError, accountOfTab, assignAccount, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { accountNumber, accountsOf, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openBreakout } from './breakout.js';
@@ -481,15 +481,19 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
     try {
         return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since });
     } catch (e) {
-        claim.release();
+        try {
+            claim.release();
+        } catch (failed) {
+            console.error(`kronik: couldn't free the account ${claim.account}: ${failed.message}`);
+        }
         throw e;
     }
 }
 
 /**
- * The new agent's account: { account, give, release }, where `give(tabId)`
- * makes it a new tab's, and `release()` frees it if that never came. A dry
- * run takes none. `only` is the one account it may be, if set.
+ * The new agent's account: { account, give, release }. `give(tabId)`, just
+ * before the launch, makes it a new tab's, and `release()` frees it if that
+ * never came. A dry run takes none. `only` is the one account it may be, if set.
  */
 function claimAccount(tabId, { ws, accounts, dryRun, only }) {
     if (!dryRun && !tabId) {
@@ -504,8 +508,18 @@ function claimAccount(tabId, { ws, accounts, dryRun, only }) {
             release: () => given || r.release(),
         };
     }
-    const account = dryRun ? pickAccount(tabId, { ws, accounts, only }).account : assignAccount(tabId, { ws, accounts, only });
-    return { account, give: () => {}, release: () => {} };
+    if (dryRun) return { account: pickAccount(tabId, { ws, accounts, only }).account, give: () => {}, release: () => {} };
+    const startedAt = Date.now();
+    const account = assignAccount(tabId, { ws, accounts, only, now: startedAt });
+    let given = false;
+    return {
+        account,
+        give: () => {
+            given = true;
+        },
+        // Unless another handoff has taken the tab since.
+        release: () => given || noteExited(tabId, { startedAt }),
+    };
 }
 
 async function startAs({ account, give }, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since }) {
@@ -580,6 +594,16 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     }
     if (worktreeDir) makeWorktree(repo, worktreeName);
     let tab, pane;
+    // No agent runs there after all. The caller has an error to throw, which
+    // a failure here mustn't replace.
+    const nothingRuns = () => {
+        try {
+            endRuns((run) => run.pane !== pane.pane_id);
+            noteExited(tab.tab_id);
+        } catch (e) {
+            console.error(`kronik: couldn't note that no agent runs in the tab: ${e.message}`);
+        }
+    };
     // Before the agent is launched, so that Herdr detecting it doesn't start
     // a later run, which would leave out what is sent to it until then.
     const launch = (command) => {
@@ -591,13 +615,14 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         try {
             herdr.runInPane(pane.pane_id, command);
         } catch (e) {
-            endRuns((run) => run.pane !== pane.pane_id); // Nothing was launched.
+            nothingRuns();
             throw e;
         }
     };
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
+        give(tab.tab_id);
         // Another handoff may have taken the tab since it was picked.
         if (!herdr.shellIdle(pane.pane_id) || herdr.getPane(pane.pane_id).agent) {
             throw new Error(`tab "${tab.label}" was taken while this handoff started; try again`);
@@ -618,7 +643,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const started = await agentStarted(pane.pane_id, { harness: usesBundledSandbox(ws) ? harness : undefined });
     if (!started) {
         // Exited: an agent the user runs there later starts its own run.
-        if (started === false) endRuns((run) => run.pane !== pane.pane_id);
+        if (started === false) nothingRuns();
         const reason = started === null ? `Herdr did not detect ${harness} before the timeout` : `${harness} exited during startup`;
         const hint = opts.resume && ws.launcher && !usesBundledSandbox(ws) ? ` If it found no session ${opts.resume}, the launcher keeps Claude's state elsewhere than where that session ran.` : '';
         throw new Error(`${reason} in tab "${label}".${hint} Its pane shows:\n${herdr.readPane(pane.pane_id)}`);

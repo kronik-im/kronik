@@ -1,6 +1,7 @@
 // Which XMPP account each Herdr tab has: one record per tab,
-// tabs/<tab id>.json: { account, at }, with `at` when an agent last started or
-// exited there, in ms. Herdr keeps a tab's id across its own restarts.
+// tabs/<tab id>.json: { account, at, exited }, with `at` when an agent last
+// started or exited there, in ms, and `exited` true if it was an exit. Herdr
+// keeps a tab's id across its own restarts.
 //
 // A tab gets an account when an agent starts in it, and keeps it until it
 // closes, so that an agent started there again has the same name. When no
@@ -17,7 +18,7 @@ import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, stateDir, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
 import { accountNumber, accountsOf } from './naming.js';
 
-/** Every account of the workspace has a running agent, or there are none. */
+/** Every account of the workspace has an agent, running or starting, or there are none. */
 export class NoAccountError extends Error {}
 
 /** The one account asked for has a running agent. */
@@ -94,7 +95,8 @@ export function withLock(fn, { wait = 15_000 } = {}) {
 }
 
 const records = () => readRecords(TABS).filter(([, r]) => typeof r?.account === 'string');
-const write = (tabId, account, at) => writeState(recordFile(TABS, tabId), { account, at });
+const write = (tabId, account, at, exited) => writeState(recordFile(TABS, tabId), { account, at, ...(exited && { exited }) });
+const isReservation = (tabId) => tabId.startsWith('reserved-');
 
 /** The account recorded for a tab, or null. `prefix` is that of the tab's workspace, which it must be one of. */
 export function accountOfTab(tabId, prefix) {
@@ -105,16 +107,22 @@ export function accountOfTab(tabId, prefix) {
 /** The id of the tab that has an account, or null. */
 export const tabOfAccount = (account) => records().find(([, r]) => r.account === account)?.[0] ?? null;
 
-/** The accounts Herdr's tabs and panes show an agent may be using. */
-function inUse(now) {
+/**
+ * What a record's account is doing, by Herdr's tabs and panes: 'running' or
+ * 'starting' an agent, 'idle' in a tab with none, or 'closed' with its tab.
+ * Herdr's list says which tabs closed, since it sends no tab.closed for one
+ * that went with its last pane, and nothing at all when the shell exited.
+ */
+function accountUse(tabs, now) {
     const panes = herdr.listPanes();
-    const live = new Set(herdr.listTabs().map((t) => t.tab_id));
-    return ([tabId, { account, at }]) => {
-        if (now - at < GRACE_MS) return true;
+    const live = new Set(tabs.map((t) => t.tab_id));
+    return ([tabId, { account, at, exited }]) => {
         // No tabs at all: Herdr may not have restored them.
-        if (live.size && !live.has(tabId)) return false;
+        if (live.size && !live.has(tabId) && !isReservation(tabId)) return 'closed';
         const own = panes.filter((p) => p.tab_id === tabId);
-        return own.some((p) => p.agent) || unseenAgentPane(account, own, { now }) !== null;
+        if (own.some((p) => p.agent)) return 'running';
+        if (!exited && now - at < GRACE_MS) return 'starting';
+        return unseenAgentPane(account, own, { now }) ? 'running' : 'idle';
     };
 }
 
@@ -138,7 +146,8 @@ export function unseenAgentPane(account, panes, { now = Date.now() } = {}) {
 
 /**
  * The account to give a tab: its own, else the lowest free one, else that of
- * the tab with no agent that has been unused the longest. Changes nothing:
+ * a tab that closed, else of the tab with no agent that has been unused the
+ * longest. Changes nothing:
  * { account, from }, where `from` is the tab it's taken from, if any. With
  * `only`, that account or none: throws AccountBusyError if an agent uses it.
  */
@@ -149,8 +158,8 @@ export function pickAccount(tabId, { ws, accounts, only, now = Date.now() }) {
     if (own && all.includes(own) && (!only || own === only)) return { account: own, from: null };
     if (only) {
         const record = records().find(([, r]) => r.account === only);
-        if (record && inUse(now)(record)) {
-            throw new AccountBusyError(`${only}, whose worktree that is, has an agent running, or one that started or exited in the last ${GRACE_MS / 60_000} minutes`);
+        if (record && ['running', 'starting'].includes(accountUse(herdr.listTabs(), now)(record))) {
+            throw new AccountBusyError(`${only}, whose worktree that is, has an agent running, or one that started in the last ${GRACE_MS / 60_000} minutes`);
         }
         return { account: only, from: record?.[0] ?? null };
     }
@@ -158,17 +167,23 @@ export function pickAccount(tabId, { ws, accounts, only, now = Date.now() }) {
     const taken = records().filter(([, r]) => all.includes(r.account));
     const free = all.find((a) => !taken.some(([, r]) => r.account === a));
     if (free) return { account: free, from: null };
-    const busy = inUse(now);
-    const [idle] = taken.sort(([, a], [, b]) => a.at - b.at).filter((r) => !busy(r));
-    if (!idle) {
-        throw new NoAccountError(`each of the ${all.length} XMPP accounts of "${ws.label}" has a running agent; close one, or add an account`);
+    const tabs = herdr.listTabs();
+    const useOf = accountUse(tabs, now);
+    const by = Object.groupBy(taken.sort(([, a], [, b]) => a.at - b.at), useOf);
+    const [from, record] = by.closed?.[0] ?? by.idle?.[0] ?? [];
+    if (record) return { account: record.account, from };
+    if (by.starting) {
+        const tab = tabs.find((t) => by.starting.some(([id]) => id === t.tab_id));
+        throw new NoAccountError(
+            `no XMPP account of "${ws.label}" is free: an agent just started in ${tab ? `"${tab.label}"` : 'a new tab'}; try again in two minutes`,
+        );
     }
-    return { account: idle[1].account, from: idle[0] };
+    throw new NoAccountError(`each of the ${all.length} XMPP accounts of "${ws.label}" has a running agent; close one, or add an account`);
 }
 
 /**
  * Give a tab an account, for an agent that starts there. Asking again gives
- * the same one. Throws NoAccountError when every account has a running agent.
+ * the same one. Throws NoAccountError when every account has an agent.
  */
 export function assignAccount(tabId, { ws, accounts, only, now = Date.now() }) {
     return withLock(() => {
@@ -205,11 +220,29 @@ export function reserveAccount(opts) {
     return { account, give: move, release: () => move(null) };
 }
 
-/** An agent exited from a tab: its account has been unused since now. */
-export function touchTab(tabId) {
+/**
+ * An agent exited from a tab: its account has been unused since now, and
+ * another tab may take it. With `startedAt`, only if that start, given to
+ * assignAccount as `now`, is still the tab's last.
+ */
+export function noteExited(tabId, { startedAt } = {}) {
     withLock(() => {
         const r = readState(recordFile(TABS, tabId), null);
-        if (r) write(tabId, r.account, Date.now());
+        if (r && (startedAt === undefined || r.at === startedAt)) write(tabId, r.account, Date.now(), true);
+    });
+}
+
+/**
+ * An agent starts, or runs, in a tab that was seen to have `account`: hold
+ * the account for it, until Herdr shows the agent. False if the tab has lost it.
+ */
+export function holdAccount(tabId, account, { now = Date.now() } = {}) {
+    const holds = (r) => r?.account === account && !r.exited && now - r.at < GRACE_MS;
+    if (holds(readState(recordFile(TABS, tabId), null))) return true;
+    return withLock(() => {
+        if (readState(recordFile(TABS, tabId), null)?.account !== account) return false;
+        write(tabId, account, now);
+        return true;
     });
 }
 
@@ -218,7 +251,7 @@ export function freeTabs(keep, { now = Date.now() } = {}) {
     if (!readRecords(TABS).some(([id]) => !keep(id))) return;
     withLock(() => {
         for (const [id, r] of readRecords(TABS)) {
-            const reserved = id.startsWith('reserved-') && now - (r?.at ?? 0) < GRACE_MS;
+            const reserved = isReservation(id) && now - (r?.at ?? 0) < GRACE_MS;
             if (!keep(id) && !reserved) removeRecord(TABS, id);
         }
     });
