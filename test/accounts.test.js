@@ -48,7 +48,7 @@ script(
     else fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { assignAccount, assignRunning, accountOfTab, freeTabs, reserveAccount, withLock, GRACE_MS, NoAccountError } = await import('../src/accounts.js');
+const { assignAccount, assignRunning, accountOfTab, freeTabs, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError } = await import('../src/accounts.js');
 const { allAgents, agentForTab, tabForAccount } = await import('../src/agents.js');
 const { writeState, recordFile, readRecords } = await import('../src/config.js');
 const { delegatesOf } = await import('../src/runs.js');
@@ -245,4 +245,18 @@ test('kronik rename and name use the agent name, whatever the title was', () => 
     assert.equal(run('rename', 'PR 7'), 'Renamed tab to "bender: PR 7"');
     assert.equal(run('rename', 'PR 8'), 'Renamed tab to "bender: PR 8"');
     assert.equal(run('tab'), 'bender: PR 8');
+});
+
+test('one account can be asked for, and is refused while an agent uses it', () => {
+    const accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo' });
+    const only = 'test-tab-2';
+    const now = Date.now();
+    const later = now + 2 * GRACE_MS;
+    setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
+    assert.equal(assignAccount('w1:t2', { ws, accounts, only, now }), only, 'not the lowest free one');
+    assert.throws(() => assignAccount('w1:t3', { ws, accounts, only, now }), AccountBusyError);
+    assert.equal(assignAccount('w1:t3', { ws, accounts, only, now: later }), only, 'the agent in tab 2 has gone');
+    assert.equal(accountOfTab('w1:t2', 'test'), null);
+    setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c', 'claude']]);
+    assert.throws(() => assignAccount('w1:t2', { ws, accounts, only, now: later * 2 }), AccountBusyError);
 });

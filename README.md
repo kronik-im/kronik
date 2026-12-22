@@ -28,7 +28,8 @@ hand off, whom to trust), through the `coordination` skill.
   uses a tab whose agent a handoff started and which has exited, if its title
   hasn't changed since, else opens a new tab. Options: `--note`, `--run <skill>`,
   `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
-  `--no-worktree`, `--breakout`, `--dry-run`.
+  `--no-worktree`, `--breakout`, `--dry-run`. With `--resume <session id>` it
+  resumes an earlier Claude session in a tab of its own instead.
 - **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
   for the two agents and the user, who gets an invite
   (`<room>-bender-gizmo@<service>`), so an

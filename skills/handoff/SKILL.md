@@ -33,6 +33,8 @@ checks before it, and what to do with the result.
   OpenCode instead of Claude Code. A model can follow:
   `/handoff PROJ-180 codex gpt-5.6`.
 - `/handoff Tidy the wiki index`: a task with no ticket or PR (see Step 2).
+- `/handoff --resume <session id>`: resume an earlier Claude session in a tab
+  of its own (see "Resuming a session").
 - `/handoff` with no argument: hand off the sidequest(s) that came up in this
   conversation. If there is more than one candidate, or none is clear, ask
   which.
@@ -139,6 +141,7 @@ kronik handoff --model sonnet PROJ-181
 kronik handoff --harness codex --model gpt-5.6 PROJ-182
 kronik handoff --repo ~/src/webshop "PR 717"
 kronik handoff --no-worktree --note "Tidy the wiki index"
+kronik handoff --resume 0b1c2d3e-4f50-4617-8899-aabbccddeeff --repo ~/src/webshop
 ```
 
 It uses a tab whose agent a handoff started and which has exited, or else
@@ -161,6 +164,30 @@ opens a new tab. Act on the exit code:
 
 Kronik remembers whom you handed work to, and types their status posts into
 this session.
+
+## Resuming a session
+
+`kronik handoff --resume <session id> --repo <dir>` resumes an earlier Claude
+session in a tab of its own, in place of giving a fresh agent a task. Use it
+when the user wants that session back, not only its result.
+
+- `<dir>` is the directory Claude keeps the session for: the one it ran in,
+  which may be a worktree (`~/src/webshop/.claude/worktrees/gizmo`). But when
+  an agent in a worktree exits, Claude may move its session to the repo's main
+  checkout, and then it can only be resumed there, without the worktree's
+  files. Tell the user when that happens.
+- Always give `--repo`: the default depends on how you were started. If it's
+  the wrong one, the error names the right one's folder in Claude's state,
+  where each character other than a letter or digit is a `-`.
+- It goes with `--model` and `--dry-run`, and with nothing else: no reference,
+  `--note`, `--run` or `--breakout`. Only Claude sessions can be resumed.
+- Check first that no tab still runs that session (Step 3). Kronik only
+  refuses when the agent a worktree is named after is still running, or
+  exited in the last two minutes.
+- In a worktree named after an agent, the resumed one takes that name.
+  Elsewhere its name and account may be new. Its first message tells it. It
+  then says where the session left off and waits for the user, so tell the user
+  which tab it is in.
 
 ## Step 6: report
 

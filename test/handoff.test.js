@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir, UsageError } from '../src/handoff.js';
+import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir, checkSession, resumePrompt, UsageError } from '../src/handoff.js';
 
 test('the prompt names the ref, the sender and the skill', () => {
     const p = buildPrompt({ ref: 'PR 415', run: 'pr-followup', auto: true, sender: 'tab-2' });
@@ -203,4 +203,79 @@ test('repoDir: here, the main checkout of the repo given', () => {
     const sub = mkdtempSync(join(tmpdir(), 'kronik-sub-'));
     execFileSync('git', ['init', '--quiet', '--separate-git-dir', join(sub, 'gitdir'), join(sub, 'work')]);
     assert.equal(repoDir(join(sub, 'work'), { worktree: true, panes: [] }), join(sub, 'work'));
+});
+
+const SESSION = '0b1c2d3e-4f50-4617-8899-aabbccddeeff';
+
+test('--resume takes a UUID, only for claude, and few other options', () => {
+    validate({ resume: SESSION });
+    validate({ resume: SESSION, repo: '/src/b', model: 'opus', harness: 'claude', worktree: false, dryRun: true });
+    const bad = ['', 'latest', SESSION.slice(1), `${SESSION}0`, `${SESSION}\n`, `${SESSION}; ls`, `$(ls)${SESSION}`, SESSION.toUpperCase(), '--help'];
+    for (const resume of bad) assert.throws(() => validate({ resume }), UsageError, JSON.stringify(resume));
+    for (const other of [
+        { ref: 'PR 2' }, { note: 'x' }, { ref: 'PR 2', run: 'review' }, { run: 'review' }, { auto: true }, { breakout: true },
+        { harness: 'codex' }, { harness: 'opencode' }, { harness: 'other' },
+    ]) {
+        assert.throws(() => validate({ resume: SESSION, ...other }), (e) => e instanceof UsageError && /--resume/.test(e.message), JSON.stringify(other));
+    }
+});
+
+test('a resumed session is told who it is now', () => {
+    const prompt = resumePrompt({ sender: 'gizmo', nick: 'bender', account: 'k-tab-1' });
+    assert.match(prompt, /^This session was resumed in this tab by gizmo, using kronik handoff\./);
+    assert.match(prompt, /Your name is now bender and your XMPP account k-tab-1,/);
+    assert.match(prompt, /Rename your tab and announce yourself/);
+    assert.deepEqual(agentCommand({ resume: SESSION, prompt: 'go', model: 'opus', launcher: ['/bin/l'] }), [
+        '/bin/l', 'claude', '--', '--resume', SESSION, '--model', 'opus', '--', 'go',
+    ]);
+});
+
+test('checkSession: the session must be kept for that directory', () => {
+    const state = mkdtempSync(join(tmpdir(), 'kronik-claude-'));
+    const env = { CLAUDE_SANDBOX_HOME: state, CLAUDE_CONFIG_DIR: '/nonexistent' };
+    assert.throws(() => checkSession(SESSION, '/src/a', env), (e) => e instanceof UsageError && e.message.includes(`no session ${SESSION} in ${state}/projects`));
+    const keep = (name) => {
+        mkdirSync(join(state, 'projects', name), { recursive: true });
+        writeFileSync(join(state, 'projects', name, `${SESSION}.jsonl`), '');
+    };
+    keep('-src-a--claude-worktrees-w-1');
+    checkSession(SESSION, '/src/a/.claude/worktrees/w_1', env);
+    checkSession(SESSION, '/src/a/.claude/worktrees/w_1', { CLAUDE_CONFIG_DIR: state });
+    assert.throws(() => checkSession(SESSION, '/src/a', env), /doesn't keep session .* for \/src\/a, but under -src-a--claude-worktrees-w-1 in .*--repo/);
+    // Claude cuts a long name, and puts a hash after it.
+    const long = `/${'x'.repeat(250)}`;
+    keep(`-${'x'.repeat(199)}-1abc2d`);
+    checkSession(SESSION, long, env);
+});
+
+test('repoDir: through the relay, a worktree of an allowed repo, only to resume a session', () => {
+    const top = mkdtempSync(join(tmpdir(), 'kronik-wt-'));
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false', ...args]);
+    for (const name of ['a', 'b']) {
+        git('init', '-q', join(top, name));
+        git('-C', join(top, name), 'commit', '-q', '--allow-empty', '-m', 'x');
+    }
+    const a = join(top, 'a');
+    const wt = join(a, '.claude/worktrees/gizmo');
+    git('-C', a, 'worktree', 'add', '-q', wt);
+    git('-C', a, 'worktree', 'add', '-q', join(top, 'beside'));
+    const opts = { worktree: false, untrusted: true, panes: [{ cwd: a }], resume: SESSION };
+    assert.equal(repoDir(wt, opts), wt);
+    assert.equal(repoDir(a, opts), a);
+    assert.equal(repoDir(wt, { ...opts, panes: [], writable: [top] }), wt);
+    assert.throws(() => repoDir(wt, { ...opts, resume: undefined }), /is neither/);
+    assert.throws(() => repoDir(wt, { ...opts, panes: [{ cwd: join(top, 'b') }] }), /is neither/, 'of a repo it may not name');
+    assert.throws(() => repoDir(join(top, 'beside'), opts), /is neither/, 'outside the checkout');
+    assert.throws(() => repoDir(wt, { ...opts, readOnly: [join(a, '.claude')] }), /is neither/);
+    // The nearest grant counts, and a pane in the checkout allows both alike.
+    assert.equal(repoDir(wt, { ...opts, readOnly: [a] }), wt);
+    assert.equal(repoDir(wt, { ...opts, readOnly: [join(a, '.claude')], writable: [join(a, '.claude/worktrees')] }), wt);
+    assert.throws(() => repoDir(wt, { ...opts, panes: [], writable: [join(a, '.claude/worktrees')] }), /is neither/, 'the checkout itself must be allowed');
+    mkdirSync(join(wt, 'sub'));
+    assert.throws(() => repoDir(join(wt, 'sub'), opts), /is neither/);
+    // A .git file that only claims to be a worktree's.
+    const fake = join(a, 'fake');
+    mkdirSync(fake);
+    writeFileSync(join(fake, '.git'), `gitdir: ${join(a, '.git/worktrees/gizmo')}\n`);
+    assert.throws(() => repoDir(fake, opts), /is neither/);
 });
