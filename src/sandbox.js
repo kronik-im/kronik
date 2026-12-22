@@ -24,8 +24,9 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab } from './agents.js';
 import { gitDirs, isDir, splitDirs, under } from './paths.js';
+import { AccountBusyError, TabBusyError } from './accounts.js';
 import { shq } from './handoff.js';
-import { loadConfig, sandboxSettings, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
+import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 import { accountNumber } from './naming.js';
 
 // How each backend is started. Both take the same arguments and settings.
@@ -51,13 +52,77 @@ function onPath(name, path = '') {
     return null;
 }
 
-/** The agent for this tab, which gets an account if it has none. Throws why there is none. */
-function tabAgent(env) {
+/**
+ * The arguments of `kronik sandbox` with `-w [name]` or `--worktree [name]`
+ * before any `--`: { harness, dir, name, before, after }, or null without it.
+ * `dir` is the workspace, `name` null when none is given, and `before` and
+ * `after` the harness's own arguments around it.
+ */
+export function worktreeOption(argv, cwd) {
+    const [harness, ...rest] = argv;
+    // Only right after the harness: after `-w gizmo`, "fix src/x.js" is a prompt.
+    const dir = workspaceDir(argv, cwd);
+    if (namesDir(rest[0], cwd)) rest.shift();
+    const end = rest.includes('--') ? rest.indexOf('--') : rest.length;
+    const at = rest.findIndex((a, i) => i < end && (/^-w/.test(a) || a === '--worktree' || a.startsWith('--worktree=')));
+    if (at < 0) return null;
+    if (!isDir(dir)) throw new Error(`workspace not found: ${dir}`);
+    const option = rest[at];
+    const before = rest.slice(0, at);
+    const after = rest.slice(at + 1);
+    let name = /^(?:-w|--worktree)=?(.*)$/s.exec(option)[1];
+    if (option === '-w' || option === '--worktree') name = at < end - 1 && !after[0].startsWith('-') ? after.shift() : null;
+    // As from -w "$(a command that failed)".
+    if (name === '') throw new Error('the worktree name after -w is empty');
+    // It ends Kronik's arguments, as it does without -w.
+    if (!before.length && after[0] === '--') after.shift();
+    return { harness, dir, name, before, after };
+}
+
+/**
+ * The main checkout that `-w` makes its worktree in, which is then the
+ * workspace: from a subdirectory or another worktree, the sandbox couldn't
+ * write there. Throws when there can be none, before anything has changed.
+ */
+function checkoutFor({ harness, dir, name }) {
+    const git = gitDirs(real(dir));
+    if (git && basename(git.common) === '.git') dir = dirname(git.common);
+    // It has rules of its own for names, and hooks that need no git.
+    else if (harness !== 'claude') throw new Error(`-w needs a git checkout, and ${dir} isn't in one`);
+    if (harness !== 'claude' && name && (!/^[A-Za-z0-9][\w.-]*$/.test(name) || /\.\.|\.$|\.lock$/.test(name))) {
+        throw new Error(`"${name}" can't name a worktree: use letters, digits, "_", "-" and single dots`);
+    }
+    // The sandbox makes it read-only, and would refuse it once it starts.
+    if (real(dir) === real(PACKAGE)) throw new Error(`-w can't use ${dir}: this Kronik runs from it, so agents can't write there`);
+    return dir;
+}
+
+/** The config of this tab's workspace: { config, ws }. Throws why there is none. */
+function tabWorkspace(env) {
     if (env.HERDR_ENV !== '1' || !env.HERDR_TAB_ID) throw new Error('not in a Herdr tab, so there is no account to sandbox an agent with');
     const config = loadConfig();
-    const agent = agentForTab(env.HERDR_TAB_ID, { config, assign: true });
-    if (agent) return agent;
-    throw new Error(notSetUp(config, herdr.getWorkspace(herdr.getTab(env.HERDR_TAB_ID).workspace_id)));
+    const workspace = herdr.getWorkspace(herdr.getTab(env.HERDR_TAB_ID).workspace_id);
+    const ws = workspaceConfig(config, workspace);
+    if (!ws) throw new Error(notSetUp(config, workspace));
+    return { config, ws };
+}
+
+/**
+ * The agent that starts in this tab, which gets an account if it has none.
+ * With `worktree`, from worktreeOption(), it is the agent that is named, if
+ * one is, and the only one in the tab: they would share the worktree.
+ */
+function tabAgent(env, config, worktree) {
+    try {
+        const start = { pane: env.HERDR_PANE_ID, alone: Boolean(worktree), name: worktree?.name };
+        const agent = agentForTab(env.HERDR_TAB_ID, { config, assign: true, start });
+        if (agent) return agent;
+    } catch (e) {
+        if (e instanceof AccountBusyError) throw new Error(`can't start as ${worktree.name}: ${e.message}`);
+        if (e instanceof TabBusyError) throw new Error(`${e.message}; use -w in a tab of its own`);
+        throw e;
+    }
+    throw new Error("this tab's XMPP account has no converse config");
 }
 
 /**
@@ -220,12 +285,11 @@ const join2 = (sep, ...parts) => parts.filter(Boolean).join(sep);
 // any, which is how a dir with a space in its name gets through.
 const joinDirs = (dirs) => (dirs.some((d) => /\s/.test(d)) ? dirs.map((d) => `${d}\n`).join('') : dirs.join(' '));
 
-/** The dir agent-sandbox.sh will take as the workspace, by the same rule. */
-function workspaceDir(args, cwd) {
-    const a = args[1];
-    if (a && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)))) return resolve(cwd, a);
-    return cwd;
-}
+/** Whether agent-sandbox.sh takes an argument right after the harness as the workspace. */
+const namesDir = (a, cwd) => Boolean(a) && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)));
+
+/** The dir agent-sandbox.sh will take as the workspace. */
+const workspaceDir = (args, cwd) => (namesDir(args[1], cwd) ? resolve(cwd, args[1]) : cwd);
 
 /** Whether mounting `p` would take in the whole home directory, or all of /. */
 function tooBroad(p) {
@@ -306,9 +370,10 @@ function settingsFrom(sb, env, dir, start) {
 const movedError = (start) => new Error(`this agent was to start in ${start}, but something else is there now`);
 
 /**
- * What `kronik sandbox` execs: { file, argv, env, warnings }. `args` are
+ * What `kronik sandbox` execs: { file, argv, env, warnings, notice }. `args` are
  * passed to the backend as they are (`claude -- --resume`), and `env`
  * is the caller's, with Kronik's grants added to the settings it already has.
+ * Except `-w`: that is the worktree named after the agent, or the one named.
  */
 export async function sandboxCommand(args, env = process.env) {
     // Where a handoff through the relay said to start: process.cwd() has no
@@ -317,13 +382,21 @@ export async function sandboxCommand(args, env = process.env) {
     if (start && process.cwd() !== start) {
         throw new Error(`this agent was to start in ${start}, but it is in ${process.cwd()}`);
     }
-    const agent = tabAgent(env);
-    // First, so a mistake in the config shows before the daemon's start.
-    const block = sandboxSettings(loadConfig(), agent.ws.label);
+    const { config, ws } = tabWorkspace(env);
+    // All that can be wrong with the config or the arguments shows here,
+    // before the tab gets an account or a daemon starts.
+    const block = sandboxSettings(config, ws.label);
     const backend = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
     if (!SANDBOX_BACKENDS.includes(backend)) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
     const command = env.KRONIK_SANDBOX_SCRIPT ? [env.KRONIK_SANDBOX_SCRIPT] : BACKENDS[backend];
-    const mine = settingsFrom(block, env, workspaceDir(args, process.cwd()), start || undefined);
+    const worktree = worktreeOption(args, process.cwd());
+    const dir = worktree ? checkoutFor(worktree) : workspaceDir(args, process.cwd());
+    const mine = settingsFrom(block, env, dir, start || undefined);
+    const agent = tabAgent(env, config, worktree);
+    const name = worktree && (worktree.name ?? agent.nick);
+    // Claude makes the worktree itself, and the backend does for the others.
+    const own = worktree?.harness === 'claude' ? ['--worktree', name] : [];
+    if (worktree) args = [worktree.harness, dir, '--', ...worktree.before, ...own, ...worktree.after];
     const g = new Grants();
     for (const dir of mine.ro) g.readOnly(dir);
     await grantConverse(g, agent);
@@ -333,10 +406,11 @@ export async function sandboxCommand(args, env = process.env) {
     const out = { ...env, ...mine.set };
     // Never left over from the caller's shell: each comes from this tab's
     // account, or isn't set. And no way to Herdr, which the relay makes unneeded.
-    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED']) {
+    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE']) {
         delete out[name];
     }
     Object.assign(out, g.env);
+    if (worktree && worktree.harness !== 'claude') out.SANDBOX_WORKTREE = name;
     // It could still be swapped while the backend starts, so that checks too.
     if (start) out.SANDBOX_PINNED = [...new Set([start, ...mine.pinned])].join('\n');
     // What agents install with npm -g, one dir per Kronik workspace: that is
@@ -356,5 +430,5 @@ export async function sandboxCommand(args, env = process.env) {
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];
     else delete out.HERDR_AGENT;
-    return { file: command[0], argv: [...command, ...args], env: out, warnings: g.warnings };
+    return { file: command[0], argv: [...command, ...args], env: out, warnings: g.warnings, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
 }

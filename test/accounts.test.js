@@ -51,7 +51,7 @@ script(
     else fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { assignAccount, assignRunning, accountOfTab, freeTabs, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError } = await import('../src/accounts.js');
+const { assignAccount, assignRunning, accountOfTab, freeTabs, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInTab } = await import('../src/accounts.js');
 const { allAgents, agentForTab, tabForAccount } = await import('../src/agents.js');
 const { writeState, recordFile, readRecords } = await import('../src/config.js');
 const { delegatesOf } = await import('../src/runs.js');
@@ -336,4 +336,31 @@ test('one account can be asked for, and is refused while an agent uses it', () =
     assert.throws(() => assignAccount('w1:t2', { ws, accounts, only }), AccountBusyError, 'an agent is starting there');
     noteExited('w1:t3');
     assert.equal(assignAccount('w1:t2', { ws, accounts, only }), only, 'free as soon as it exits');
+});
+
+test("a start in a pane a handoff launched keeps the handoff's time, so it can say that it failed", () => {
+    const accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo' });
+    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
+    const startedAt = Date.now() - 5000;
+    const only = assignAccount('w1:t1', { ws, accounts, now: startedAt });
+    writeState(recordFile('runs', only), { since: startedAt, pane: 'w1:t1p', tab: 'w1:t1' });
+    startInTab('w1:t1', { ws, accounts, pane: 'w1:t1p' });
+    noteExited('w1:t1', { startedAt });
+    writeState(recordFile('runs', only), null);
+    assert.equal(assignAccount('w1:t2', { ws, accounts, only }), only);
+    // By hand, the start is now.
+    startInTab('w1:t2', { ws, accounts, pane: 'w1:t2p' });
+    noteExited('w1:t2', { startedAt });
+    assert.throws(() => assignAccount('w1:t1', { ws, accounts, only }), AccountBusyError);
+});
+
+test('a tab that becomes another agent leaves no pane record of the one before', () => {
+    const accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo' });
+    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
+    assignAccount('w1:t1', { ws, accounts });
+    writeState(recordFile('panes', 'w1:t1p'), { account: 'test-tab-1', tab: 'w1:t1' });
+    assignAccount('w1:t1', { ws, accounts });
+    assert.equal(readRecords('panes').length, 1, 'the same agent again');
+    assignAccount('w1:t1', { ws, accounts, only: 'test-tab-2' });
+    assert.deepEqual(readRecords('panes'), []);
 });

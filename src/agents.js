@@ -3,8 +3,8 @@
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, removeRecordIfSame } from './config.js';
-import { accountNumber, nickFor } from './naming.js';
-import { accountOfTab, assignAccount, holdAccount, tabOfAccount, unseenAgentPane } from './accounts.js';
+import { accountNumber, accountsOf, nickFor } from './naming.js';
+import { accountOfTab, assignAccount, holdAccount, startInTab, tabOfAccount, unseenAgentPane } from './accounts.js';
 import { repoOf } from './paths.js';
 
 const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, account), cfg?.nick);
@@ -13,18 +13,24 @@ const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, ac
  * The agent for a tab, or null when Kronik doesn't apply: the workspace isn't
  * configured, or the tab has no account. With `assign`, for an agent that
  * starts or runs in the tab, a tab that has none gets one, and the one it has
- * is held for the agent as if it just started: only use it for an agent.
+ * is held for the agent as if it just started: only use it for an agent. With
+ * `start`, { pane, alone, name }, an agent is starting there now (see
+ * startInTab), and the tab becomes the workspace's agent called `name`, if
+ * there is one: throws AccountBusyError when that runs in another tab.
  */
-export function agentForTab(tabId, { config = loadConfig(), accounts, assign = false } = {}) {
+export function agentForTab(tabId, { config = loadConfig(), accounts, assign = false, start } = {}) {
     const tab = herdr.getTab(tabId);
     const workspace = herdr.getWorkspace(tab.workspace_id);
     const ws = workspaceConfig(config, workspace);
     if (!ws) return null;
     let account = accountOfTab(tabId, ws.account_prefix);
-    if (!account && !assign) return null;
+    if (!account && !assign && !start) return null;
     accounts ??= converse.visibleAccounts();
     // An agent with only its daemon's socket sees no accounts: it keeps its own.
-    if (assign && (!account || accounts.length)) {
+    if (start && accounts.length) {
+        const only = start.name ? accountNamed(start.name, { ws, accounts }) : null;
+        account = startInTab(tabId, { ws, accounts, only, pane: start.pane, alone: start.alone });
+    } else if (assign && (!account || accounts.length)) {
         const known = accounts.some((a) => a.name === account);
         if (!known || !stillHeld(tabId, account)) account = assignAccount(tabId, { ws, accounts });
     }
@@ -39,6 +45,23 @@ function stillHeld(tabId, account) {
     } catch {
         return true; // A state dir this agent can't write: it keeps its account.
     }
+}
+
+/**
+ * The account of a workspace's agent, by its name, or null. Throws when none
+ * has it but an account's config can't be read, since it may be that one.
+ */
+export function accountNamed(name, { ws, accounts }) {
+    let unread = null;
+    for (const a of accountsOf(ws.account_prefix, accounts.map((a) => a.name))) {
+        try {
+            if (nameOf(ws, a, converse.accountConfig(a, accounts)) === name) return a;
+        } catch (e) {
+            unread ??= e;
+        }
+    }
+    if (unread) throw unread;
+    return null;
 }
 
 export function agentForPane(paneId, opts) {

@@ -16,10 +16,10 @@ import * as converse from './converse.js';
 import { run } from './exec.js';
 import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
-import { agentForTab, agentForAccount, isVacated, noteStarted } from './agents.js';
+import { accountNamed, agentForTab, agentForAccount, isVacated, noteStarted } from './agents.js';
 import { NoAccountError, accountOfTab, assignAccount, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
-import { accountNumber, accountsOf, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
+import { accountNumber, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openBreakout } from './breakout.js';
 
 export class UsageError extends Error {}
@@ -219,18 +219,7 @@ function worktreeOf(dir) {
  */
 function worktreeAccount(dir, { ws, accounts }) {
     const name = /.*\/\.claude\/worktrees\/([^/]+)/.exec(dir)?.[1];
-    if (!name) return null;
-    let unread = null;
-    for (const a of accountsOf(ws.account_prefix, accounts.map((a) => a.name))) {
-        try {
-            if (nickFor(accountNumber(ws.account_prefix, a), converse.accountConfig(a, accounts)?.nick) === name) return a;
-        } catch (e) {
-            unread ??= e;
-        }
-    }
-    // It may be the worktree of the one whose name can't be read.
-    if (unread) throw unread;
-    return null;
+    return name ? accountNamed(name, { ws, accounts }) : null;
 }
 
 /**

@@ -442,9 +442,9 @@ test("the workspace's sandbox block sets up its agents, with the top block's add
         sandbox: { allow: ['gui', 'ssh'], ref_dirs: ['~/bin'], rw_dirs: [join(root, 'notes')], env: { GUI_X11: '1', NO_PLAYWRIGHT: '1' } },
         workspaces: { Test: { sandbox: { allow: ['docker', 'ssh'], rw_dirs: [join(root, 'aws')], env: { NO_PLAYWRIGHT: '0' } } } },
     });
-    const { status, stderr, got } = run(['claude', '-w', 'tab-2'], { KRONIK_CONFIG_DIR: cfg, ALLOW_GUI: '0', RW_DIRS: '/mine' }, worktree);
+    const { status, stderr, got } = run(['claude', '--resume'], { KRONIK_CONFIG_DIR: cfg, ALLOW_GUI: '0', RW_DIRS: '/mine' }, worktree);
     assert.equal(status, 0, stderr);
-    assert.deepEqual(got.argv, ['claude', '-w', 'tab-2']);
+    assert.deepEqual(got.argv, ['claude', '--resume']);
     const e = got.env;
     assert.equal(e.ALLOW_GUI, '0', "the caller's own setting goes first");
     assert.equal(e.ALLOW_SSH, '1');
