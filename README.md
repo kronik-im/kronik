@@ -111,6 +111,8 @@ stays set up between sessions. To go back to a particular one, name its agent:
   hand off to any repo inside an `rw_dirs` directory with `--repo`.
 - `skill_dirs`: where links in your skills directories may lead. Other links
   are reported and not followed. `kronik setup` fills it in from your links.
+- `shared_memory`: opt in to persistent project memory shared between harnesses.
+  Defaults to `false`; a workspace can override the top-level setting.
 - `project_root`: a directory to mount read-only. It defaults to the parent of
   the repo you start in, `~/src/xmpp` for `~/src/xmpp/converse.js`, if that is
   in your home directory and not in a dotdir.
@@ -153,6 +155,33 @@ workspace that has neither a sandbox nor a launcher. An agent started another
 way needs them from its launcher. The host shell in an agent's tab sits in its
 checkout, so a shell prompt that runs git honours that checkout's git config,
 which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
+
+#### Shared project memory
+
+Set `"shared_memory": true` in a workspace's `sandbox` block, or at the top
+of the config to enable sharing in every sandboxed workspace. Kronik creates
+a directory under `$XDG_STATE_HOME/kronik/memory/` (normally
+`~/.local/state/kronik/memory/`) for the repository the agent starts in. A
+repository's main checkout, subdirectories and linked worktrees all use the
+same directory, including across Herdr workspaces. Outside Git repositories,
+the starting directory identifies the project. Projects under a home-directory
+dotfiles repo also use their own starting directories. Submodules use the
+root of their own checkout. Each sandbox gets writable access to its project's
+memory at `$KRONIK_SHARED_MEMORY`.
+
+Memory consists of a `MEMORY.md` index and Markdown topic files. The Claude
+and Codex launchers and the coordination skill tell agents to consult and
+maintain them. Claude also gets `autoMemoryDirectory` set for the session,
+so its native auto memory uses the same directory. If you supply Claude's
+`--settings` yourself, include the `autoMemoryDirectory` value there. Claude
+and Codex's own existing memory stores are available to their respective
+harnesses.
+
+To migrate existing Claude auto memory, start Claude in the repository with
+shared memory enabled. Ask it to copy the relevant notes from its previous
+memory directory into `$KRONIK_SHARED_MEMORY` and merge the `MEMORY.md`
+index with any entries already there. The original memory files stay in
+place until you choose to move or edit them.
 
 State (which tab has which account, presence, the relay's queue and log, who
 handed work to whom, when each agent started) is in

@@ -96,6 +96,11 @@ Most sessions map to at least one issue, and often to a PR as well. Treat the
 ticket and PR numbers as shorthand: anyone can look them up, so a message only
 needs to name them.
 
+If `KRONIK_SHARED_MEMORY` is set, read its `MEMORY.md` index if present at
+session start and maintain indexed Markdown notes of durable learnings and
+user feedback.
+Re-read the files before updating and preserve other agents' entries.
+
 Vimwiki is short and long term memory:
 
 - **Next Actions page:** short term. What needs doing next.

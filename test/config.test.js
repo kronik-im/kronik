@@ -132,3 +132,11 @@ test('a malformed sandbox block leaves every workspace working, and only kronik 
     assert.deepEqual(workspaceConfig(cfg, list[0], { live: list }).launcher, [KRONIK_BIN, 'sandbox']);
     assert.throws(() => sandboxSettings(cfg, 'Boxed'), /doesn't take/);
 });
+
+test('shared memory is opt-in and a workspace can override the top-level setting', () => {
+    const cfg = { sandbox: { shared_memory: true }, workspaces: { Inherited: {}, Off: { sandbox: { shared_memory: false } } } };
+    assert.equal(sandboxSettings(cfg, 'Inherited').shared_memory, true);
+    assert.equal(sandboxSettings(cfg, 'Off').shared_memory, false);
+    assert.equal(sandboxSettings({ workspaces: { Default: { sandbox: {} } } }, 'Default').shared_memory, false);
+    assert.throws(() => sandboxSettings({ sandbox: { shared_memory: 'true' }, workspaces: {} }, 'Default'), /shared_memory.*must be a boolean/);
+});

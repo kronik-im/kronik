@@ -17,13 +17,14 @@
 // account and workspace from Herdr, whether a handoff or the user started it.
 
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForTab } from './agents.js';
-import { gitDirs, isDir, splitDirs, under } from './paths.js';
+import { gitDirs, holdsHome, isDir, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError, TabBusyError } from './accounts.js';
 import { shq } from './handoff.js';
 import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
@@ -280,6 +281,33 @@ function grantShared(g, agent) {
     );
 }
 
+// Every checkout of a repo shares its memory, across Herdr workspaces that
+// opt in. Outside a repo, the starting directory is the project.
+function grantMemory(g, workspace) {
+    const project = projectOf(workspace);
+    const name = basename(project).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80);
+    const key = `${name}-${createHash('sha256').update(project).digest('hex')}`;
+    const state = stateDir();
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    let dir = realpathSync(state);
+    // The parent is normally hidden, but a user may have granted it through
+    // rw_dirs. Refuse links which could redirect memory to other host files.
+    for (const part of ['memory', key]) {
+        dir = join(dir, part);
+        if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            throw new Error(`shared memory directory ${dir} is a symlink`);
+        }
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (realpathSync(dir) !== dir) throw new Error(`shared memory directory ${dir} leads elsewhere`);
+    }
+    g.rw.push(dir);
+    g.env.KRONIK_SHARED_MEMORY = dir;
+    g.notes.push(
+        `Project memory is shared with other agents at ${dir} ($KRONIK_SHARED_MEMORY). Read MEMORY.md there at session start if it exists, and consult the topic files as relevant. Save durable project learnings and user feedback as Markdown topic files and maintain the MEMORY.md index. Re-read the current files before updating them and preserve other agents' entries.`,
+    );
+    return dir;
+}
+
 const join2 = (sep, ...parts) => parts.filter(Boolean).join(sep);
 // REF_DIRS and RW_DIRS are split at spaces, or at line breaks if they have
 // any, which is how a dir with a space in its name gets through.
@@ -290,6 +318,22 @@ const namesDir = (a, cwd) => Boolean(a) && !a.startsWith('-') && (a.includes('/'
 
 /** The dir agent-sandbox.sh will take as the workspace. */
 const workspaceDir = (args, cwd) => (namesDir(args[1], cwd) ? resolve(cwd, args[1]) : cwd);
+
+// Claude alone can direct its native auto-memory to an alternate directory.
+// Keep the user's explicitly supplied --settings, which may contain anything
+// from model preferences to hooks. The injected note still explains memory.
+function memoryArgs(args, explicitWorkspace, memory, g) {
+    if (!memory || args[0] !== 'claude') return args;
+    let i = explicitWorkspace ? 2 : 1;
+    if (args[i] === '--') i++;
+    const delimiter = args.indexOf('--', i);
+    const options = args.slice(i, delimiter === -1 ? undefined : delimiter);
+    if (options.some((arg) => arg === '--settings' || arg.startsWith('--settings='))) {
+        g.warnings.push(`Claude has explicit --settings; set autoMemoryDirectory to ${memory} there to use its native auto memory with Kronik`);
+        return args;
+    }
+    return [...args.slice(0, i), '--settings', JSON.stringify({ autoMemoryDirectory: memory }), ...args.slice(i)];
+}
 
 /** Whether mounting `p` would take in the whole home directory, or all of /. */
 function tooBroad(p) {
@@ -353,8 +397,8 @@ function settingsFrom(sb, env, dir, start) {
     const rw = [...sb.rw_dirs];
     // Named even when a writable dir holds it, since a read-only grant
     // inside that dir (Kronik's own code) may hold it too.
-    // Not a repo that is $HOME itself, which every directory in it is in.
-    const ofHome = git && basename(git.common) === '.git' && realpathSync(dirname(git.common)) === realpathSync(homedir());
+    // A repo at or above $HOME covers unrelated projects below it.
+    const ofHome = git && basename(git.common) === '.git' && holdsHome(dirname(git.common));
     const ro = [];
     if (git && !ofHome && !tooBroad(git.common) && !under(git.common, [dir])) {
         rw.push(git.common);
@@ -390,8 +434,10 @@ export async function sandboxCommand(args, env = process.env) {
     if (!SANDBOX_BACKENDS.includes(backend)) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
     const command = env.KRONIK_SANDBOX_SCRIPT ? [env.KRONIK_SANDBOX_SCRIPT] : BACKENDS[backend];
     const worktree = worktreeOption(args, process.cwd());
+    const explicitWorkspace = Boolean(worktree) || namesDir(args[1], process.cwd());
     const dir = worktree ? checkoutFor(worktree) : workspaceDir(args, process.cwd());
-    const mine = settingsFrom(block, env, dir, start || undefined);
+    const workspace = real(dir);
+    const mine = settingsFrom(block, env, workspace, start || undefined);
     const agent = tabAgent(env, config, worktree);
     const name = worktree && (worktree.name ?? agent.nick);
     // Claude makes the worktree itself, and the backend does for the others.
@@ -399,20 +445,21 @@ export async function sandboxCommand(args, env = process.env) {
     if (worktree) args = [worktree.harness, dir, '--', ...worktree.before, ...own, ...worktree.after];
     const g = new Grants();
     for (const dir of mine.ro) g.readOnly(dir);
+    const out = { ...env, ...mine.set };
+    const memory = block?.shared_memory && isDir(workspace) ? grantMemory(g, workspace) : null;
     await grantConverse(g, agent);
     grantKronik(g, agent);
     grantShared(g, agent);
 
-    const out = { ...env, ...mine.set };
     // Never left over from the caller's shell: each comes from this tab's
     // account, or isn't set. And no way to Herdr, which the relay makes unneeded.
-    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE']) {
+    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'KRONIK_SHARED_MEMORY', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE']) {
         delete out[name];
     }
     Object.assign(out, g.env);
     if (worktree && worktree.harness !== 'claude') out.SANDBOX_WORKTREE = name;
     // It could still be swapped while the backend starts, so that checks too.
-    if (start) out.SANDBOX_PINNED = [...new Set([start, ...mine.pinned])].join('\n');
+    if (start || memory) out.SANDBOX_PINNED = [...new Set([start || workspace, ...mine.pinned, ...(memory ? [memory] : [])])].join('\n');
     // What agents install with npm -g, one dir per Kronik workspace: that is
     // what opt-ins are set for, and an agent could leave a command there for
     // another with more of them. Not in npm-global, which all once shared.
@@ -430,5 +477,5 @@ export async function sandboxCommand(args, env = process.env) {
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];
     else delete out.HERDR_AGENT;
-    return { file: command[0], argv: [...command, ...args], env: out, warnings: g.warnings, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
+    return { file: command[0], argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)], env: out, warnings: g.warnings, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
 }

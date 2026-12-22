@@ -69,6 +69,21 @@ function readSmall(p) {
 /** Whether mounting `p`, a real path, would take in the whole home directory, or all of /. */
 export const holdsHome = (p) => under(realpathSync(homedir()), [p]);
 
+/** The nearest checkout marker, regardless of what its contents say. */
+function gitMarker(dir) {
+    for (let d = dir; ; d = dirname(d)) {
+        const dot = join(d, '.git');
+        let stat = null;
+        try {
+            stat = lstatSync(dot);
+        } catch {
+            // Not here, or inaccessible.
+        }
+        if (stat) return { top: d, dot, stat };
+        if (d === '/') return null;
+    }
+}
+
 /**
  * The git dirs of the checkout `dir` is in, read from the files rather than
  * by running git, which a checkout an agent can write could turn into code
@@ -82,18 +97,11 @@ export const holdsHome = (p) => under(realpathSync(homedir()), [p]);
  * `.git` that is a symlink, which an agent could aim at any directory.
  */
 export function gitDirs(dir) {
-    for (let d = dir; ; d = dirname(d)) {
-        const dot = join(d, '.git');
-        let st = null;
-        try {
-            st = lstatSync(dot);
-        } catch {
-            // Not here.
-        }
-        if (st?.isDirectory()) return { top: d, common: dot, linked: false };
-        if (st) return st.isFile() ? linkedGitDirs(dot) : null;
-        if (d === '/') return null;
-    }
+    const marker = gitMarker(dir);
+    if (!marker) return null;
+    const { top, dot, stat } = marker;
+    if (stat.isDirectory()) return { top, common: dot, linked: false };
+    return stat.isFile() ? linkedGitDirs(dot) : null;
 }
 
 function linkedGitDirs(dot) {
@@ -130,6 +138,19 @@ export function repoOf(dir) {
     } catch {
         return null; // Gone, or out of reach.
     }
+}
+
+/**
+ * Project identity for memory, independent of which Git dirs can be mounted.
+ * A submodule or other checkout with an untrusted .git file can still use
+ * the directory containing that marker as its identity.
+ */
+export function projectOf(dir) {
+    const repo = repoOf(dir);
+    const marker = repo ? null : gitMarker(dir);
+    const project = repo ?? (marker?.stat.isFile() ? marker.top : null);
+    // A home-directory repo must not group every project below it together.
+    return project && !holdsHome(project) ? project : dir;
 }
 
 /** Whether git would take `dir` for a repo's git dir. */
