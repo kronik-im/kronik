@@ -12,7 +12,7 @@
 //
 // The methods are all an agent may ask of Herdr: hand off, rename its own
 // tab, and read its own tab, the labels of its workspace's tabs, and which
-// agent is in each, its state and its repo. Then a sandboxed agent needs no
+// agents are in each, their state and their repo. Then a sandboxed agent needs no
 // way to Herdr itself.
 
 import { createConnection, createServer } from 'node:net';

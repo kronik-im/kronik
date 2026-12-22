@@ -65,9 +65,9 @@ function fakeWorld(name, { unseen, delegates }) {
     const handoffs = join(state, 'handoffs', 'test-tab-1');
     mkdirSync(handoffs, { recursive: true });
     for (const account of delegates) writeFileSync(join(handoffs, `${account}.json`), '{}');
-    mkdirSync(join(state, 'tabs'));
-    writeFileSync(join(state, 'tabs', 't1.json'), JSON.stringify({ account: 'test-tab-1', at: 1 }));
-    writeFileSync(join(state, 'tabs-seeded.json'), '{"at":1}');
+    mkdirSync(join(state, 'agents'));
+    writeFileSync(join(state, 'agents', 'p1.json'), JSON.stringify({ account: 'test-tab-1', at: 1 }));
+    writeFileSync(join(state, 'agents-seeded.json'), '{"at":1}');
     const script = (cmd, body) => {
         writeFileSync(join(dir, cmd), `#!/usr/bin/env node\n${body}`);
         chmodSync(join(dir, cmd), 0o755);
@@ -81,7 +81,7 @@ function fakeWorld(name, { unseen, delegates }) {
         'workspace get': { workspace },
         'tab list': { tabs: [tab] },
         'tab get': { tab },
-        'pane list': { panes: [pane] },
+        'pane list': { panes: [pane, { pane_id: 'p2', tab_id: 't2', workspace_id: 'w1' }] },
         'pane get': { pane },
         'agent prompt': {},
     };
@@ -102,7 +102,7 @@ function fakeWorld(name, { unseen, delegates }) {
         `const print = (l) => l.forEach((x) => console.log(JSON.stringify(x)));\nconst a = process.argv.slice(2);\n` +
             `if (a[0] === 'accounts') print(['1', '5'].map((n) => ({ name: 'test-tab-' + n, config: ${JSON.stringify(join(dir, 'account.json'))}, jid: 'tab-' + n + '@example.org' })));\n` +
             `if (a[0] === 'rooms') print(${JSON.stringify(occupants)});\n` +
-            `if (a[0] === 'daemon') { const fs = require('fs'); const t = ${JSON.stringify(join(state, 'tabs', 't1.json'))}; if (fs.existsSync(t)) fs.copyFileSync(t, ${JSON.stringify(join(dir, 'tab-at-logout'))}); }\n` +
+            `if (a[0] === 'daemon') { const fs = require('fs'); const t = ${JSON.stringify(join(state, 'agents', 'p1.json'))}; if (fs.existsSync(t)) fs.copyFileSync(t, ${JSON.stringify(join(dir, 'tab-at-logout'))}); }\n` +
             `if (a[0] === 'watch') { require('fs').appendFileSync(${JSON.stringify(join(dir, 'watches'))}, process.pid + '\\n'); print(${JSON.stringify(msgs)}); setInterval(() => {}, 1000); }\n`,
     );
     const env = {
@@ -192,18 +192,18 @@ test("Herdr's events start and end a run", () => {
     assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'handoffs', 'test-tab-1')));
     world.hook('pane.agent_detected', { pane_id: 'p1', agent: 'codex' });
     assert.equal(since(), first, 'detecting it again changes nothing');
-    const tabRecord = () => JSON.parse(readFileSync(join(world.env.KRONIK_STATE_DIR, 'tabs', 't1.json'), 'utf8'));
-    assert.ok(!tabRecord().exited);
+    const paneRecord = () => JSON.parse(readFileSync(join(world.env.KRONIK_STATE_DIR, 'agents', 'p1.json'), 'utf8'));
+    assert.ok(!paneRecord().exited);
     world.hook('pane.agent_detected', { pane_id: 'p1', released: true });
     assert.ok(!existsSync(world.runFile));
-    assert.equal(tabRecord().exited, true, 'and another tab may take its account');
+    assert.equal(paneRecord().exited, true, 'and another pane may take its account');
     world.setRun(1);
     world.hook('tab.closed', { tab_id: 't1' });
     assert.ok(!existsSync(world.runFile));
-    assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'tabs', 't1.json')), 'and frees its account');
+    assert.ok(!existsSync(join(world.env.KRONIK_STATE_DIR, 'agents', 'p1.json')), 'and frees its account');
 });
 
-test('an agent that exits is logged out, unless another tab has its account by then', () => {
+test('an agent that exits is logged out, unless another pane has its account by then', () => {
     const world = fakeWorld('logout', { delegates: [], unseen: [] });
     const at = (...path) => join(world.env.KRONIK_STATE_DIR, ...path);
     writeFileSync(at('relay.pid'), String(process.pid));
@@ -220,8 +220,8 @@ test('an agent that exits is logged out, unless another tab has its account by t
     const atLogout = JSON.parse(readFileSync(at('..', 'tab-at-logout'), 'utf8'));
     assert.equal(atLogout.exited, true, 'the exit is noted before the slow logout');
     const exit = showAfterExit();
-    rmSync(at('tabs', 't1.json'));
-    writeFileSync(at('tabs', 't2.json'), JSON.stringify({ account: 'test-tab-1', at: Date.now() }));
+    rmSync(at('agents', 'p1.json'));
+    writeFileSync(at('agents', 'p2.json'), JSON.stringify({ account: 'test-tab-1', at: Date.now() }));
     assert.equal(exit(), 'dnd');
 });
 

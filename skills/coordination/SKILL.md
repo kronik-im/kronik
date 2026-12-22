@@ -51,9 +51,11 @@ The rest of what you need from Herdr is a `kronik` command too:
 - `kronik name`: your name (see "Your name").
 - `kronik tab`: your tab's label. `kronik tabs`: every label in this workspace.
 - `kronik tabs --json`: one object per tab in this workspace, to check who is
-  working on what: `label`, `own` (your tab), the agent's `name` and `account`,
-  its `state`, and the `repo` its pane's shell is in. When `state` is null, no
-  agent is running there and the label is left over; `unknown` counts as running.
+  working on what: `label`, `own` (your tab) and `agents`, a list, since a tab
+  can be split between agents. Each has its `name` and `account`, `own` (you),
+  the `title` it gave the tab, its `state`, and the `repo` its pane's shell is
+  in. When `state` is null, that agent has exited, and a `label` with its name is
+  left over; `unknown` counts as running.
 - `kronik account`: your XMPP account. `kronik check`: whether Kronik is set
   up here.
 
@@ -66,15 +68,16 @@ a way around the sandbox. Tell the user what you need, and let them do it.
 
 Each agent has a short name, such as `bender`. `kronik name` prints yours.
 It is your nickname in the room, what the user and other agents call you, and
-what your tab's title starts with. It stays yours for as long as your tab is
+what your tab's title starts with. It stays yours for as long as your pane is
 open, whatever the tab is titled.
 
 ## Background
 
 The user runs several agent sessions in parallel with Herdr. Each Herdr
-workspace covers one project, and each tab in it holds one agent.
+workspace covers one project, and each tab in it holds one agent, or more
+when the user splits it.
 
-As a task is implemented in a particular Herdr tab, new tasks (aka sidequests)
+As an agent implements a task, new tasks (aka sidequests)
 are often identified and need to be spun out to parallel agents in other tabs.
 
 Agents can delegate tasks to other agents in other Herdr tabs by communicating
@@ -133,7 +136,7 @@ agent's launcher or the session's start hook:
   write it as `$CONVERSE_ROOM`.
 - `CONVERSE_OWNER`: the user's bare JID (see "Trust").
 
-If they are not set, `kronik account` names this tab's account. If it can't,
+If they are not set, `kronik account` names your account. If it can't,
 or the daemon is not running and you cannot start it, ask the user. Do not
 create a new room. Your tab name does not depend on any of this: keep it
 current even when XMPP is down (see "Tab name").
@@ -299,6 +302,11 @@ order post, then rename: a failed post would skip the rename.
 Work that has no ticket or PR still gets a name: use the two-word topic from
 your post (`Herding open PRs` becomes `PR herding`). Never leave the label
 blank or as you found it.
+
+If you share your tab with another agent, it shows only your names
+(`bender + gizmo`), and `kronik status` and `kronik rename` say so. Keep giving
+your own label all the same: Kronik keeps it, for `kronik tabs --json` and for
+when you have the tab to yourself.
 
 Never rename another agent's tab.
 

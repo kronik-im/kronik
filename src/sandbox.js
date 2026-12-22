@@ -1,4 +1,4 @@
-// `kronik sandbox <harness> [-- args]`: start an agent in this tab inside a
+// `kronik sandbox <harness> [-- args]`: start an agent in this pane inside a
 // generic sandbox, srt/launch.js or the bundled agent-sandbox.sh (see
 // BACKENDS), with what coordination needs added through its general settings (RO_BINDS, REF_DIRS, RW_DIRS,
 // EXTRA_PATH, PASS_ENV, SANDBOX_NOTE_EXTRA): the restricted socket of its
@@ -13,7 +13,7 @@
 // linked worktree, the repo's git dir inferred where the block doesn't say.
 // What the caller's environment sets wins over the block.
 //
-// It runs on the host, before the sandbox exists, so it works out the tab's
+// It runs on the host, before the sandbox exists, so it works out the pane's
 // account and workspace from Herdr, whether a handoff or the user started it.
 
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -23,9 +23,9 @@ import { basename, delimiter, dirname, join, relative, resolve } from 'node:path
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForTab } from './agents.js';
+import { agentForPane } from './agents.js';
 import { gitDirs, holdsHome, isDir, projectOf, splitDirs, under } from './paths.js';
-import { AccountBusyError, TabBusyError } from './accounts.js';
+import { AccountBusyError } from './accounts.js';
 import { shq } from './handoff.js';
 import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 import { accountNumber } from './naming.js';
@@ -98,32 +98,30 @@ function checkoutFor({ harness, dir, name }) {
     return dir;
 }
 
-/** The config of this tab's workspace: { config, ws }. Throws why there is none. */
-function tabWorkspace(env) {
-    if (env.HERDR_ENV !== '1' || !env.HERDR_TAB_ID) throw new Error('not in a Herdr tab, so there is no account to sandbox an agent with');
+/** The config of this pane's workspace: { config, ws }. Throws why there is none. */
+function paneWorkspace(env) {
+    if (env.HERDR_ENV !== '1' || !env.HERDR_PANE_ID) throw new Error('not in a Herdr pane, so there is no account to sandbox an agent with');
     const config = loadConfig();
-    const workspace = herdr.getWorkspace(herdr.getTab(env.HERDR_TAB_ID).workspace_id);
+    const workspace = herdr.getWorkspace(herdr.getPane(env.HERDR_PANE_ID).workspace_id);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
     return { config, ws };
 }
 
 /**
- * The agent that starts in this tab, which gets an account if it has none.
- * With `worktree`, from worktreeOption(), it is the agent that is named, if
- * one is, and the only one in the tab: they would share the worktree.
+ * The agent this process becomes in its pane, which gets an account if it has
+ * none. With `worktree`, from worktreeOption(), it is the agent that is named,
+ * if one is, and that must not be running anywhere else.
  */
-function tabAgent(env, config, worktree) {
+function paneAgent(env, config, worktree) {
     try {
-        const start = { pane: env.HERDR_PANE_ID, alone: Boolean(worktree), name: worktree?.name };
-        const agent = agentForTab(env.HERDR_TAB_ID, { config, assign: true, start });
+        const agent = agentForPane(env.HERDR_PANE_ID, { config, assign: true, start: { pid: process.pid, name: worktree?.name } });
         if (agent) return agent;
     } catch (e) {
         if (e instanceof AccountBusyError) throw new Error(`can't start as ${worktree.name}: ${e.message}`);
-        if (e instanceof TabBusyError) throw new Error(`${e.message}; use -w in a tab of its own`);
         throw e;
     }
-    throw new Error("this tab's XMPP account has no converse config");
+    throw new Error("this pane's XMPP account has no converse config");
 }
 
 /**
@@ -426,9 +424,9 @@ export async function sandboxCommand(args, env = process.env) {
     if (start && process.cwd() !== start) {
         throw new Error(`this agent was to start in ${start}, but it is in ${process.cwd()}`);
     }
-    const { config, ws } = tabWorkspace(env);
+    const { config, ws } = paneWorkspace(env);
     // All that can be wrong with the config or the arguments shows here,
-    // before the tab gets an account or a daemon starts.
+    // before the pane gets an account or a daemon starts.
     const block = sandboxSettings(config, ws.label);
     const backend = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
     if (!SANDBOX_BACKENDS.includes(backend)) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
@@ -438,7 +436,7 @@ export async function sandboxCommand(args, env = process.env) {
     const dir = worktree ? checkoutFor(worktree) : workspaceDir(args, process.cwd());
     const workspace = real(dir);
     const mine = settingsFrom(block, env, workspace, start || undefined);
-    const agent = tabAgent(env, config, worktree);
+    const agent = paneAgent(env, config, worktree);
     const name = worktree && (worktree.name ?? agent.nick);
     // Claude makes the worktree itself, and the backend does for the others.
     const own = worktree?.harness === 'claude' ? ['--worktree', name] : [];
@@ -451,7 +449,7 @@ export async function sandboxCommand(args, env = process.env) {
     grantKronik(g, agent);
     grantShared(g, agent);
 
-    // Never left over from the caller's shell: each comes from this tab's
+    // Never left over from the caller's shell: each comes from this pane's
     // account, or isn't set. And no way to Herdr, which the relay makes unneeded.
     for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'KRONIK_SHARED_MEMORY', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE']) {
         delete out[name];

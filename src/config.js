@@ -17,7 +17,7 @@
 // first time it sees it (in $XDG_STATE_HOME/kronik/workspaces/), so
 // renaming the workspace in Herdr afterwards keeps the entry. Its agents' XMPP
 // accounts are all those named <account_prefix>-tab-N; account_prefix defaults
-// to the label in lowercase (converse-tab-3). See accounts.js for which tab has
+// to the label in lowercase (converse-tab-3). See accounts.js for which pane has
 // which, and names.js for "names", which replaces Kronik's list of them.
 //
 // sandbox.backend is what enforces it: "srt" (the default) or "bwrap".

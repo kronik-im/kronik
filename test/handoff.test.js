@@ -94,7 +94,7 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
     ];
     const panes = tabs.map(({ tab_id: t }) => ({ tab_id: t, pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
     const idle = () => true;
-    const vacated = (tab) => tab.tab_id !== 't3';
+    const vacated = (pane) => pane !== 'pt3';
     assert.equal(findEmptyTab(tabs, panes, vacated, idle).tab.tab_id, 't2');
     assert.equal(findEmptyTab(tabs, panes, () => false, idle), null, "a bare number is the user's title like any other");
     assert.equal(findEmptyTab(tabs, panes, vacated, () => false), null);
@@ -103,26 +103,26 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
 
 test('a tab is vacated only when the agent Kronik started there exits, until its title changes', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
-    const { noteStarted, markVacated, isVacated, dropVacated } = await import('../src/agents.js');
-    const tab = (tab_id, label) => ({ tab_id, label });
+    const { noteStarted, markVacated, isVacated, forgetPanes } = await import('../src/agents.js');
+    const vacated = (pane, label) => isVacated(pane, { tab_id: 'wJ:t1', label });
     // An agent the user ran in tab 4 themselves.
-    markVacated('wJ:t4', 'My debugging');
-    assert.equal(isVacated(tab('wJ:t4', 'My debugging')), false);
-    noteStarted('wJ:t2');
-    noteStarted('wJ:t3');
-    assert.equal(isVacated(tab('wJ:t2', 'gizmo: PR 2')), false, 'still running');
-    markVacated('wJ:t2', 'gizmo: PR 2');
-    markVacated('wJ:t3', 'bender: PR 3');
-    assert.equal(isVacated(tab('wJ:t2', 'gizmo: PR 2')), true);
-    assert.equal(isVacated(tab('wJ:t2', 'mine now')), false);
+    markVacated('wJ:p4', 'My debugging');
+    assert.equal(vacated('wJ:p4', 'My debugging'), false);
+    noteStarted('wJ:p2');
+    noteStarted('wJ:p3');
+    assert.equal(vacated('wJ:p2', 'gizmo: PR 2'), false, 'still running');
+    markVacated('wJ:p2', 'gizmo: PR 2');
+    markVacated('wJ:p3', 'bender: PR 3');
+    assert.equal(vacated('wJ:p2', 'gizmo: PR 2'), true);
+    assert.equal(vacated('wJ:p2', 'mine now'), false);
     // The user's own agent in tab 2 doesn't free it a second time.
-    markVacated('wJ:t2', 'mine now');
-    assert.equal(isVacated(tab('wJ:t2', 'mine now')), false);
-    dropVacated((id) => id !== 'wJ:t2');
-    assert.equal(isVacated(tab('wJ:t2', 'gizmo: PR 2')), false);
+    markVacated('wJ:p2', 'mine now');
+    assert.equal(vacated('wJ:p2', 'mine now'), false);
+    forgetPanes(new Set(['wJ:p2']));
+    assert.equal(vacated('wJ:p2', 'gizmo: PR 2'), false);
     // A new handoff to tab 3 takes it again.
-    noteStarted('wJ:t3');
-    assert.equal(isVacated(tab('wJ:t3', 'bender: PR 3')), false);
+    noteStarted('wJ:p3');
+    assert.equal(vacated('wJ:p3', 'bender: PR 3'), false);
 });
 
 test('stoppedJobs: a stopped child, none, or unknown', async () => {

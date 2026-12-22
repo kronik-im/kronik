@@ -67,9 +67,9 @@ function world({ agents = [] } = {}) {
         return { ...r, argv: got?.argv, name: got?.shared.split('/').at(-1), worktreeName: got?.worktree };
     };
     const setTab = (tab, account, age = 0) => {
-        mkdirSync(at('state/tabs'), { recursive: true });
-        writeFileSync(at('state/tabs-seeded.json'), '{}');
-        writeFileSync(join(at('state/tabs'), `${encodeURIComponent(tab)}.json`), JSON.stringify({ account, at: Date.now() - age }));
+        mkdirSync(at('state/agents'), { recursive: true });
+        writeFileSync(at('state/agents-seeded.json'), '{}');
+        writeFileSync(join(at('state/agents'), `${encodeURIComponent(`${tab}a`)}.json`), JSON.stringify({ account, at: Date.now() - age }));
     };
     const stateFile = (key) => join(at('state'), `${key}.json`);
     const setState = (key, value) => {
@@ -177,16 +177,21 @@ test('an agent that has exited gives its name up to the tab that asks for it', (
     assert.equal(w.run('w1:t2', ['claude']).name, 'bender');
 });
 
-test('-w is refused with an agent in another pane of the tab, also one that is starting', () => {
-    const shown = world({ agents: ['w1:t1b'] });
-    shown.setTab('w1:t1', 'test-tab-1');
-    for (const args of [['claude', '-w'], ['claude', '-w', 'gizmo']]) assert.match(shown.run('w1:t1', args).stderr, /another pane of this tab/);
-    assert.equal(shown.run('w1:t1', ['claude']).status, 0);
-    const starting = world();
-    assert.equal(starting.run('w1:t1', ['claude', '-w'], { env: { HERDR_PANE_ID: 'w1:t1b' } }).status, 0);
-    assert.match(starting.run('w1:t1', ['claude', '-w', 'gizmo']).stderr, /another pane of this tab/);
+test('-w works in a split beside a running agent, as an agent of its own, but not as the one beside it', () => {
+    const w = world({ agents: ['w1:t1a'] });
+    w.setTab('w1:t1', 'test-tab-1', 3_600_000);
+    const split = { env: { HERDR_PANE_ID: 'w1:t1b' } };
+    assert.match(w.run('w1:t1', ['claude', '-w', 'bender'], split).stderr, /can't start as bender/);
+    const r = w.run('w1:t1', ['claude', '-w'], split);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([r.name, r.argv.at(-1)], ['gizmo', 'gizmo']);
     // The same pane again is a restart.
-    assert.equal(starting.run('w1:t1', ['claude', '-w'], { env: { HERDR_PANE_ID: 'w1:t1b' } }).status, 0);
+    assert.equal(w.run('w1:t1', ['claude', '-w'], split).name, 'gizmo');
+    assert.equal(w.run('w1:t1', ['claude', '-w', 'gizmo'], split).name, 'gizmo');
+    // Nor while the one beside it is starting, before Herdr shows it.
+    const starting = world();
+    assert.equal(starting.run('w1:t1', ['claude', '-w']).name, 'bender');
+    assert.match(starting.run('w1:t1', ['claude', '-w', 'bender'], split).stderr, /can't start as bender/);
 });
 
 test("a start leaves the account's run alone: it may be that of an agent in another pane", () => {
