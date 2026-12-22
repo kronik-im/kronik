@@ -48,6 +48,7 @@ const accounts = [
     ['test-tab-1', 'bender'],
     ['test-tab-2', 'marvin'],
     ['test-tab-3', 'gort'],
+    ['test-tab-4', 'gizmo'],
 ].map(([name, nick]) => {
     const config = join(root, `${name}.json`);
     writeFileSync(config, JSON.stringify({ nick, policy: { rooms: ['test@muc.example.org'] } }));
@@ -64,6 +65,7 @@ const pane = (id, tabId, rest) => ({ pane_id: id, tab_id: tabId, workspace_id: i
 const herdr = {
     'workspace list': { workspaces },
     'workspace get': { workspace: workspaces[0] },
+    'pane get': { pane: pane('w1:p1', 'w1:t1', { agent: 'claude' }) },
     'tab list': {
         tabs: [tab('w1:t1', 'bender: PR 39'), tab('w1:t2', 'tab-4: #21/PR 24'), tab('w1:t3', 'gort: PR 40'), tab('w1:t4', 'notes'), tab('w2:t1', 'Not here')],
     },
@@ -71,6 +73,7 @@ const herdr = {
     'pane list': {
         panes: [
             pane('w1:p1', 'w1:t1', { agent: 'claude', agent_status: 'working', cwd: worktree, foreground_cwd: wiki }),
+            pane('w1:p6', 'w1:t1', { agent: 'codex', agent_status: 'done', cwd: shop }), // A split, with an agent of its own.
             pane('w1:p2', 'w1:t2', { cwd: shop }),
             pane('w1:p3', 'w1:t2', { agent: 'codex', agent_status: 'idle', cwd: join(wiki, 'sub') }),
             pane('w1:p4', 'w1:t3', { agent_status: 'unknown', cwd: shop }), // Its agent exited.
@@ -88,15 +91,24 @@ herdrSays(herdr);
 
 mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
 writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
-writeState('tabs-seeded.json', { at: 1 });
-['w1:t1', 'w1:t2', 'w1:t3'].forEach((id, i) => writeState(recordFile('tabs', id), { account: `test-tab-${i + 1}`, at: 1 }));
+writeState('agents-seeded.json', { at: 1 });
+['w1:p1', 'w1:p3', 'w1:p4', 'w1:p6'].forEach((id, i) => writeState(recordFile('agents', id), { account: `test-tab-${i + 1}`, at: 1 }));
 
-const expected = [
-    { tab: 'w1:t1', label: 'bender: PR 39', own: true, name: 'bender', account: 'test-tab-1', state: 'working', repo: shop },
-    { tab: 'w1:t2', label: 'tab-4: #21/PR 24', own: false, name: 'marvin', account: 'test-tab-2', state: 'idle', repo: wiki },
-    { tab: 'w1:t3', label: 'gort: PR 40', own: false, name: 'gort', account: 'test-tab-3', state: null, repo: null },
-    { tab: 'w1:t4', label: 'notes', own: false, name: null, account: null, state: null, repo: null },
+writeState(recordFile('labels', 'w1:p6'), 'gizmo: PR 41');
+writeState(recordFile('labels', 'w1:p3'), 'zorp: PR 1'); // Of an agent that was there before.
+const agents = {
+    bender: { name: 'bender', account: 'test-tab-1', own: true, title: null, state: 'working', repo: shop },
+    marvin: { name: 'marvin', account: 'test-tab-2', own: false, title: null, state: 'idle', repo: wiki },
+    gort: { name: 'gort', account: 'test-tab-3', own: false, title: null, state: null, repo: null },
+    gizmo: { name: 'gizmo', account: 'test-tab-4', own: false, title: 'gizmo: PR 41', state: 'done', repo: shop },
+};
+const tabsWith = ({ bender, marvin, gort, gizmo }) => [
+    { tab: 'w1:t1', label: 'bender: PR 39', own: true, agents: [bender, gizmo] },
+    { tab: 'w1:t2', label: 'tab-4: #21/PR 24', own: false, agents: [marvin] },
+    { tab: 'w1:t3', label: 'gort: PR 40', own: false, agents: [gort] },
+    { tab: 'w1:t4', label: 'notes', own: false, agents: [] },
 ];
+const expected = tabsWith(agents);
 const labels = expected.map((t) => `${t.label}\n`).join('');
 
 const run = (args, env) =>
@@ -142,7 +154,7 @@ const env = {
     HERDR_BIN_PATH: join(bin, 'herdr'),
     KRONIK_CONVERSE_BIN: join(bin, 'converse'),
     HERDR_WORKSPACE_ID: 'w1',
-    HERDR_TAB_ID: 'w1:t1',
+    HERDR_PANE_ID: 'w1:p1',
 };
 
 test('kronik tabs --json gives the same without the relay', async () => {
@@ -153,19 +165,26 @@ test('kronik tabs --json gives the same without the relay', async () => {
     assert.equal((await run(['tabs', '--jsn'], env)).status, 2);
 });
 
+const deadPid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+
 test('an agent that is starting, or that Herdr cannot see, has the state unknown', async () => {
-    const gort = async () => lines((await run(['tabs', '--json'], env)).stdout)[2];
+    const gort = async () => lines((await run(['tabs', '--json'], env)).stdout)[2].agents[0];
     const runs = recordFile('runs', 'test-tab-3');
     const busy = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 2 }] } };
     try {
         writeState(runs, { since: Date.now(), pane: 'w1:p4', tab: 'w1:t3' });
-        assert.deepEqual(await gort(), { ...expected[2], state: 'unknown', repo: shop }, 'just launched');
+        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'just launched');
         writeState(runs, { since: 1, pane: 'w1:p4', tab: 'w1:t3' });
-        assert.deepEqual(await gort(), expected[2], 'back at the prompt');
+        assert.deepEqual(await gort(), agents.gort, 'back at the prompt');
         herdrSays({ ...herdr, 'pane process-info': busy });
-        assert.deepEqual(await gort(), { ...expected[2], state: 'unknown', repo: shop }, 'hidden by its launcher');
+        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'hidden by its launcher');
         rmSync(join(process.env.KRONIK_STATE_DIR, runs));
-        assert.deepEqual(await gort(), expected[2], 'the user runs something where an agent exited');
+        // Started by hand with kronik sandbox, which became the process that is the agent.
+        const record = recordFile('agents', 'w1:p4');
+        writeState(record, { account: 'test-tab-3', at: 1, pid: process.pid });
+        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'started by hand, and hidden');
+        writeState(record, { account: 'test-tab-3', at: 1, pid: deadPid });
+        assert.deepEqual(await gort(), agents.gort, 'the user runs something where an agent exited');
     } finally {
         rmSync(join(process.env.KRONIK_STATE_DIR, runs), { force: true });
         herdrSays(herdr);
@@ -177,7 +196,7 @@ test('account configs that cannot be read cost only the names', async () => {
     const denied = { ...env, CONVERSE_SOCKET: '/nonexistent', CONVERSE_ACCOUNT: 'test-tab-1', KRONIK_CONVERSE_BIN: join(bin, 'denied') };
     let r = await run(['tabs', '--json'], denied);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(lines(r.stdout), expected.map((t) => ({ ...t, name: null })));
+    assert.deepEqual(lines(r.stdout), expected.map((t) => ({ ...t, agents: t.agents.map((a) => ({ ...a, name: null, title: null })) })));
 
     const { config } = accounts[1];
     const good = readFileSync(config);
@@ -185,7 +204,7 @@ test('account configs that cannot be read cost only the names', async () => {
     try {
         r = await run(['tabs', '--json'], env);
         assert.equal(r.status, 0, r.stderr);
-        assert.deepEqual(lines(r.stdout), expected.map((t) => (t.name === 'marvin' ? { ...t, name: null } : t)));
+        assert.deepEqual(lines(r.stdout), tabsWith({ ...agents, marvin: { ...agents.marvin, name: null } }));
         assert.throws(() => accountConfig('test-tab-2', accounts), (e) => /not valid JSON/.test(e.message) && !e.message.includes('hunter'));
     } finally {
         writeFileSync(config, good);

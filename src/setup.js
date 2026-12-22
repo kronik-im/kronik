@@ -13,8 +13,8 @@ import { configDir, loadConfig, workspaceConfig, notSetUp, addWorkspaceSandbox }
 /** The config entry's key: the one named, else this Herdr workspace's. */
 function entryFor(name, config) {
     if (name !== undefined) return name; // addWorkspaceSandbox checks it.
-    const id = process.env.HERDR_WORKSPACE_ID;
-    if (!herdr.inHerdr() || !id) throw new Error('not in a Herdr workspace: name the workspace to set up');
+    const id = herdr.ownWorkspaceId();
+    if (!id) throw new Error('not in a Herdr workspace: name the workspace to set up');
     const workspace = herdr.getWorkspace(id);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(`${notSetUp(config, workspace)}; add it to ${join(configDir(), 'config.json')} first`);

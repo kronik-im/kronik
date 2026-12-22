@@ -1,17 +1,18 @@
 # Kronik
 
 A [Herdr](https://herdr.dev) plugin that lets your agents coordinate over
-[XMPP](http://xmpp.org/). Each agent in a Herdr tab gets an XMPP account
+[XMPP](http://xmpp.org/). Each agent in a Herdr pane gets an XMPP account
 and a seat in its workspace's groupchat. Kronik handles the mechanical parts
 of working together and the agents keep the judgment (what to post, when to
 hand off, whom to trust), through the `coordination` skill.
 
 - **Agent names.** Each agent has a short name, such as `bender`, which is its
-  nickname in the room. An agent gets its name when it starts in a tab, and
-  the tab keeps it until it closes, whatever you title the tab.
+  nickname in the room. An agent gets its name when it starts in a pane, and
+  the pane keeps it until it closes, whatever you title the tab.
 - **Tab titles.** `kronik status "Implementing PR 415 (PROJ-175)" "PROJ-175/PR 415"`
   titles the tab `bender: PROJ-175/PR 415`, posts the message to the room and
-  makes it the agent's presence text.
+  makes it the agent's presence text. A tab split between agents shows their
+  names, `bender + gizmo`.
 - **Status bridge.** Herdr's agent status sets the agent's presence: working is
   `dnd`, blocked is `away`, idle is plain available. `kronik fresh` (from a
   SessionStart hook) shows a new session as `chat`, looking for work. When an
@@ -82,7 +83,7 @@ converse daemon's full-access socket and Herdr's control socket.
 `kronik sandbox claude` starts an agent in Kronik's sandbox (Linux), built on
 Anthropic's [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime),
 with its XMPP account, the `kronik` command and the shared handoff dir, and
-without Herdr's socket. It works out the workspace from the tab, and takes its directories and
+without Herdr's socket. It works out the workspace from the pane, and takes its directories and
 opt-ins from a `sandbox` block in the config: one at the top for every
 workspace, and one per workspace, whose lists add to the top one's.
 `kronik setup` adds a block for the current workspace (or the one named).
@@ -183,7 +184,7 @@ memory directory into `$KRONIK_SHARED_MEMORY` and merge the `MEMORY.md`
 index with any entries already there. The original memory files stay in
 place until you choose to move or edit them.
 
-State (which tab has which account, presence, the relay's queue and log, who
+State (which pane has which account, presence, the relay's queue and log, who
 handed work to whom, when each agent started) is in
 `~/.local/state/kronik`, and the relay's sockets in
 `/run/user/<uid>/kronik/<account>/sock` (or `run/` in the state dir when
@@ -225,7 +226,7 @@ passes, nor where the Kronik checkout isn't mounted (a sandbox, say):
 }
 ```
 
-- **`session-start.mjs`** injects the skill, with the tab's XMPP account,
+- **`session-start.mjs`** injects the skill, with the agent's XMPP account,
   room and your JID, the agent's name, and the tab's label and rename command, and runs `kronik fresh`.
   The account is `CONVERSE_ACCOUNT` when set (Kronik sets it in the tabs it
   starts), else `kronik account`, and the room and JID come from its converse

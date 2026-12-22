@@ -66,8 +66,9 @@ note, so the details must be somewhere it can read them.
 For each task, check that no other agent has it:
 
 - a tab in this workspace (`kronik tabs --json`) names the ticket or PR in its
-  `label`, with an agent running (a null `state` means none is, and the label is
-  left over; `unknown` counts as running). For a PR or issue number, compare
+  `label`, or in the `title` of one of its `agents`, with that agent running (a
+  null `state` means it has exited, and the label is left over; `unknown` counts
+  as running). For a PR or issue number, compare
   `repo` with the task's: if it is another one or null, the number may belong to
   that repo, but the agent may also work elsewhere than its pane's shell, so
   look in the room or ask that agent. Or
@@ -80,7 +81,7 @@ where the code is, not in the issue's. So when a title or post matches only by
 such a number, ask that agent which repo's issue or PR it has before you skip
 the task.
 
-If one does, don't hand it off. Tell the user which agent has it: for a tab, its
+If one does, don't hand it off. Tell the user which agent has it, by its
 `name`, whatever the label starts with.
 
 ## Step 4: pick the options

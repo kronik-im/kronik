@@ -13,7 +13,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { allAgents, tabForAccount, tabsOf, labelsOf } from './agents.js';
+import { allAgents, paneForAccount, tabsOf, labelsOf } from './agents.js';
 import { assignRunning } from './accounts.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
 import { relayReason, formatForPane } from './relay-rules.js';
@@ -23,6 +23,7 @@ import { handoff, fromAgent, exitCodeFor } from './handoff.js';
 import { recordPresence, describe } from './status.js';
 import { breakoutsOf, closeBreakouts } from './breakout.js';
 import { composeLabel } from './naming.js';
+import { giveTitle, refreshShared } from './titles.js';
 import { parseRequest, listen, unlisten, socketAccounts, socketDirs, failure } from './relay-socket.js';
 
 const TICK_MS = 5_000;
@@ -153,24 +154,20 @@ export function claudeDraft(screen) {
     return typed.trim() !== '';
 }
 
-// What the relay does for each tab request from `agent`, the asker's own tab.
-// The title always starts with the asker's own name.
+// What the relay does for each tab request from `agent`, the asker, with its
+// own tab and pane. The title always has the asker's own name.
 const TAB_REQUESTS = {
-    rename: (agent, { label = '' }) => {
-        const newLabel = composeLabel(agent.nick, label);
-        herdr.renameTab(agent.tab.tab_id, newLabel);
-        return { label: newLabel };
-    },
+    rename: (agent, { label = '' }) => ({ label: giveTitle(agent, composeLabel(agent.nick, label)) }),
     tab: (agent) => describe(agent.tab, agent),
     tabs: (agent) => ({ tabs: labelsOf(agent.workspace.workspace_id) }),
-    tab_details: (agent) => ({ tabs: tabsOf(agent.workspace, agent.tab.tab_id) }),
+    tab_details: (agent) => ({ tabs: tabsOf(agent.workspace, agent.pane) }),
 };
 
 /** The relay's answer to a tab request from the agent running as `account`. */
-export function answerTabRequest(account, method, params, tabFor = tabForAccount) {
+export function answerTabRequest(account, method, params, paneFor = paneForAccount) {
     if (!Object.hasOwn(TAB_REQUESTS, method)) throw new Error(`"${method}" is not a tab request`);
-    const agent = tabFor(account);
-    if (!agent) throw new Error(`no tab has the account ${account}`);
+    const agent = paneFor(account);
+    if (!agent) throw new Error(`no pane has the account ${account}`);
     return TAB_REQUESTS[method](agent, params);
 }
 
@@ -204,7 +201,7 @@ export async function answerRequest(
 
 /**
  * Keep a socket for every account of every configured workspace, whether or
- * not its tab has an agent yet, since a launcher mounts its directory before
+ * not an agent runs as it yet, since a launcher mounts its directory before
  * the agent starts. `sockets` maps accounts to their servers (null while one
  * starts), and is updated; `onRequest(account, line, signal)` answers a
  * request. A socket that goes is removed, but never its directory.
@@ -269,7 +266,7 @@ export async function runRelay() {
     const ownIds = new Map(); // account -> Set
     const sockets = new Map(); // account -> server, or null while it starts
     const jids = new Map(); // account -> its JID
-    const refused = new Set(); // ids of the tabs told they get no account
+    const refused = new Set(); // ids of the panes told they get no account
     let handoffs = Promise.resolve();
     let syncing = Promise.resolve();
     let stopping = false;
@@ -410,9 +407,9 @@ export async function runRelay() {
                 .then(() => syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }))
                 .catch((e) => log(`sockets: ${e.message}`));
             for (const a of accounts) if (a.jid) jids.set(a.name, a.jid.toLowerCase());
-            for (const { tab, error } of assignRunning({ accounts })) {
-                if (!refused.has(tab.tab_id)) log(`tab "${tab.label}" (${tab.tab_id}) has an agent but no account: ${error.message}`);
-                refused.add(tab.tab_id);
+            for (const { pane, tab, error } of assignRunning({ accounts })) {
+                if (!refused.has(pane.pane_id)) log(`pane ${pane.pane_id} of tab "${tab.label}" has an agent but no account: ${error.message}`);
+                refused.add(pane.pane_id);
             }
             current = allAgents({ accounts });
             // Before any watch prints what an account missed.
@@ -435,6 +432,11 @@ export async function runRelay() {
             agents.delete(account);
             watchers.get(account)?.kill();
             log(`${account}: no agent any more, stopped watching`);
+        }
+        try {
+            refreshShared(); // Herdr says nothing of an agent it doesn't show.
+        } catch (e) {
+            log(`titles: ${e.message}`);
         }
         try {
             closeBreakouts(seen, { log });

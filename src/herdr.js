@@ -14,6 +14,20 @@ export const listWorkspaces = () => call('workspace', 'list').workspaces;
 export const getTab = (id) => call('tab', 'get', id).tab;
 export const getPane = (id) => call('pane', 'get', id).pane;
 
+/**
+ * The workspace this process's pane is in, or null. By the pane, since one
+ * moved to another workspace keeps its shell's old HERDR_WORKSPACE_ID.
+ */
+export function ownWorkspaceId() {
+    if (!inHerdr()) return null;
+    try {
+        if (process.env.HERDR_PANE_ID) return getPane(process.env.HERDR_PANE_ID).workspace_id;
+    } catch {
+        // The pane closed under this process.
+    }
+    return process.env.HERDR_WORKSPACE_ID || null;
+}
+
 export const listTabs = (workspaceId) =>
     call('tab', 'list').tabs.filter((t) => !workspaceId || t.workspace_id === workspaceId);
 
@@ -50,6 +64,9 @@ export function shellIdle(paneId, { stopped = false } = {}) {
     const jobs = stoppedJobs(p.shell_pid);
     return stopped === 'strict' ? jobs === false : jobs !== true;
 }
+
+/** The pid of a pane's shell. */
+export const shellPid = (paneId) => call('pane', 'process-info', '--pane', paneId).process_info.shell_pid;
 
 /** Whether a process has a stopped child, or null when that can't be seen. */
 export function stoppedJobs(pid, ps = () => spawnSync('ps', ['-A', '-o', 'pid=,ppid=,stat='], { encoding: 'utf8' })) {
@@ -88,6 +105,3 @@ export function serverUp() {
         return false;
     }
 }
-
-/** The pane in a tab that runs an agent, or undefined. */
-export const agentPane = (panes, tabId) => panes.find((p) => p.tab_id === tabId && p.agent);

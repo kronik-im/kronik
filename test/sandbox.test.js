@@ -15,7 +15,7 @@ const script = (path, body) => {
     chmodSync(path, 0o755);
 };
 
-// Herdr with one workspace, "Test", whose tab t2 is this one.
+// Herdr with one workspace, "Test", whose pane p2, in tab t2, is this one.
 const herdr = {
     'tab get w1:t2': { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: 'Something' } },
     'tab get w1:t3': { tab: { tab_id: 'w1:t3', workspace_id: 'w1', label: 'Notes' } },
@@ -23,6 +23,9 @@ const herdr = {
     'workspace get w1': { workspace: { workspace_id: 'w1', label: 'Test' } },
     'workspace get w2': { workspace: { workspace_id: 'w2', label: 'Other' } },
     'tab list': { tabs: [{ tab_id: 'w1:t2', workspace_id: 'w1', label: 'Something' }] },
+    'pane get w1:p2': { pane: { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1' } },
+    'pane get w1:p3': { pane: { pane_id: 'w1:p3', tab_id: 'w1:t3', workspace_id: 'w1' } },
+    'pane get w2:p1': { pane: { pane_id: 'w2:p1', tab_id: 'w2:t1', workspace_id: 'w2' } },
     'pane list': { panes: [] },
     'workspace list': { workspaces: [{ workspace_id: 'w1', label: 'Test' }, { workspace_id: 'w2', label: 'Other' }] },
 };
@@ -103,7 +106,7 @@ const run = (args, env = {}, cwd = undefined) => {
             KRONIK_SANDBOX_SCRIPT: standIn,
             HERDR_ENV: '1',
             HERDR_BIN_PATH: join(bin, 'herdr'),
-            HERDR_TAB_ID: 'w1:t2',
+            HERDR_PANE_ID: 'w1:p2',
             KRONIK_CONVERSE_BIN: join(bin, 'converse'),
             KRONIK_CONFIG_DIR: config,
             KRONIK_STATE_DIR: state,
@@ -244,7 +247,7 @@ test('nor when bwrap finds another directory there than the checks did', (t) => 
                 cwd: dir,
                 env: {
                     PATH: `${apps}:${bin}:${process.env.PATH}`, HOME: home, TMPDIR: root, XDG_STATE_HOME: xdgState, NO_NODE: '1', NO_PLAYWRIGHT: '1',
-                    HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_TAB_ID: 'w1:t2', KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+                    HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_PANE_ID: 'w1:p2', KRONIK_CONVERSE_BIN: join(bin, 'converse'),
                     KRONIK_CONFIG_DIR: cfg, KRONIK_STATE_DIR: state, KRONIK_RUNTIME_DIR: join(root, 'run'),
                     SANDBOX_BACKEND: backend, KRONIK_START_DIR: dir, BWRAP_BIN: wrapper,
                 },
@@ -311,7 +314,7 @@ test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
             XDG_STATE_HOME: xdgState,
             HERDR_ENV: '1',
             HERDR_BIN_PATH: join(bin, 'herdr'),
-            HERDR_TAB_ID: 'w1:t2',
+            HERDR_PANE_ID: 'w1:p2',
             KRONIK_CONVERSE_BIN: join(bin, 'converse'),
             KRONIK_CONFIG_DIR: config,
             KRONIK_STATE_DIR: state,
@@ -358,7 +361,7 @@ command -v converse
             XDG_STATE_HOME: xdgState,
             HERDR_ENV: '1',
             HERDR_BIN_PATH: join(bin, 'herdr'),
-            HERDR_TAB_ID: 'w1:t2',
+            HERDR_PANE_ID: 'w1:p2',
             HERDR_SOCKET_PATH: socket,
             HERDR: socket,
             PASS_ENV: 'HERDR',
@@ -388,7 +391,7 @@ test('the backend is the block\'s, the workspace\'s before the top one\'s, and t
             try { const c = await sandboxCommand(['codex']); console.log(c.argv.slice(0, -1).at(-1).split('/').at(-1), c.env.HERDR_AGENT); } catch (e) { console.log(e.message); }`], {
             encoding: 'utf8',
             env: {
-                PATH: `${bin}:/usr/bin:/bin`, HOME: home, XDG_STATE_HOME: xdgState, HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_TAB_ID: 'w1:t2',
+                PATH: `${bin}:/usr/bin:/bin`, HOME: home, XDG_STATE_HOME: xdgState, HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_PANE_ID: 'w1:p2',
                 KRONIK_CONVERSE_BIN: join(bin, 'converse'), KRONIK_CONFIG_DIR: newConfig(cfg), KRONIK_STATE_DIR: state, KRONIK_RUNTIME_DIR: join(root, 'run'), ...env,
             },
         });
@@ -405,8 +408,8 @@ test('the backend is the block\'s, the workspace\'s before the top one\'s, and t
 
 test('outside a Kronik workspace it says why and exits non-zero', () => {
     const cases = [
-        [{ HERDR_TAB_ID: 'w2:t1' }, /isn't set up for workspace "Other"/],
-        [{ HERDR_ENV: '' }, /not in a Herdr tab/],
+        [{ HERDR_PANE_ID: 'w2:p1' }, /isn't set up for workspace "Other"/],
+        [{ HERDR_ENV: '' }, /not in a Herdr pane/],
     ];
     for (const [env, why] of cases) {
         const { status, stderr } = run(['claude'], env);
@@ -578,7 +581,7 @@ printf '%s\n' "$KRONIK_SHARED_MEMORY"
         encoding: 'utf8',
         env: {
             PATH: `${apps}:${bin}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: xdgState,
-            HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_TAB_ID: 'w1:t2',
+            HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_PANE_ID: 'w1:p2',
             KRONIK_CONVERSE_BIN: join(bin, 'converse'), KRONIK_CONFIG_DIR: cfg, KRONIK_STATE_DIR: state,
             KRONIK_RUNTIME_DIR: join(root, 'run'), TMPDIR: root, NO_PLAYWRIGHT: '1', SANDBOX_BACKEND: backend,
         },

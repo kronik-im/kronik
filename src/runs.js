@@ -1,5 +1,5 @@
-// When the agent in each account's tab started, and who it handed work to
-// since. An account outlives the agents in its tab, so without this a new
+// When the agent running as each account started, and who it handed work to
+// since. An account outlives the agents in its pane, so without this a new
 // agent would get what was meant for an earlier one.
 //
 // One file per account, runs/<account>.json: { since, pane, tab }, with since
@@ -19,7 +19,7 @@ const runFile = (account) => recordFile(RUNS, account);
 const delegatesDir = (account) => join('handoffs', account);
 
 /**
- * A new agent starts in this account's tab: forget what was an earlier
+ * A new agent starts as this account: forget what was an earlier
  * agent's. A handoff calls this before it launches the agent, with the time
  * the handoff began, so that what is sent to the agent while it starts counts.
  */
@@ -38,6 +38,11 @@ export function ensureRuns(agents) {
     for (const { account, pane, tab } of agents) {
         if (!inRun(account, pane.pane_id)) beginRun(account, { pane: pane.pane_id, tab: tab.tab_id });
     }
+}
+
+/** A pane moved to another tab: so did the run in it. */
+export function moveRun(pane, tab) {
+    for (const [account, run] of readRecords(RUNS)) if (run?.pane === pane) writeState(runFile(account), { ...run, tab });
 }
 
 /** Is the account's current run that of the agent in this pane? */

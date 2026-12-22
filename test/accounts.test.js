@@ -46,13 +46,13 @@ script(
 script(
     process.env.KRONIK_CONVERSE_BIN,
     `const fs = require('fs'); const a = process.argv.slice(2);
-    if (a[0] === 'accounts' && fs.existsSync(${JSON.stringify(taking)})) fs.renameSync(${JSON.stringify(taking)}, ${JSON.stringify(join(state, 'tabs', 'w1%3At1.json'))});
+    if (a[0] === 'accounts' && fs.existsSync(${JSON.stringify(taking)})) fs.renameSync(${JSON.stringify(taking)}, ${JSON.stringify(join(state, 'agents', 'w1%3At1p.json'))});
     if (a[0] === 'accounts') for (const x of JSON.parse(fs.readFileSync(${JSON.stringify(listed)}, 'utf8'))) console.log(JSON.stringify(x));
     else fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { assignAccount, assignRunning, accountOfTab, freeTabs, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInTab } = await import('../src/accounts.js');
-const { allAgents, agentForTab, tabForAccount } = await import('../src/agents.js');
+const { assignAccount, assignRunning, accountOfPane, freePanes, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInPane } = await import('../src/accounts.js');
+const { allAgents, agentForPane, paneForAccount } = await import('../src/agents.js');
 const { writeState, recordFile, readRecords } = await import('../src/config.js');
 const { delegatesOf } = await import('../src/runs.js');
 const { nameList, planNames, agentNames } = await import('../src/names.js');
@@ -85,33 +85,33 @@ beforeEach(() => {
     mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
     writeFileSync(calls, '');
-    writeState('tabs-seeded.json', { at: 1 });
+    writeState('agents-seeded.json', { at: 1 });
     accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo', 'other-tab-1': 'marvin' });
 });
-const given = () => Object.fromEntries(readRecords('tabs').map(([id, r]) => [id, r.account]));
+const given = () => Object.fromEntries(readRecords('agents').map(([id, r]) => [id, r.account]));
 
 test('an agent in a tab with any title gets an account, which no title changes', () => {
     setWorld([['w1:t1', 'support', 'claude'], ['w2:t1', 'not set up', 'claude']]);
     assert.deepEqual(assignRunning(), []);
-    assert.deepEqual(given(), { 'w1:t1': 'test-tab-1' });
+    assert.deepEqual(given(), { 'w1:t1p': 'test-tab-1' });
     for (const label of ['2. gizmo', 'gizmo: x', '', '7']) {
         setWorld([['w1:t1', label, 'claude']]);
         assignRunning();
         const [agent] = allAgents();
         assert.deepEqual([agent.account, agent.nick], ['test-tab-1', 'bender'], label);
-        assert.equal(tabForAccount('test-tab-1').tab.tab_id, 'w1:t1');
-        assert.equal(tabForAccount('test-tab-2'), null);
+        assert.equal(paneForAccount('test-tab-1').tab.tab_id, 'w1:t1');
+        assert.equal(paneForAccount('test-tab-2'), null);
     }
 });
 
 test('a lookup gives no account, and only an agent that starts gets one', () => {
     setWorld([['w1:t1', 'shell']]);
-    assert.equal(agentForTab('w1:t1'), null);
+    assert.equal(agentForPane('w1:t1p'), null);
     assert.deepEqual(given(), {});
-    assert.equal(agentForTab('w1:t1', { assign: true }).nick, 'bender');
-    assert.equal(agentForTab('w1:t1').nick, 'bender');
+    assert.equal(agentForPane('w1:t1p', { assign: true }).nick, 'bender');
+    assert.equal(agentForPane('w1:t1p').nick, 'bender');
     setWorld([['w2:t1', 'x']]);
-    assert.equal(agentForTab('w2:t1', { assign: true }), null);
+    assert.equal(agentForPane('w2:t1p', { assign: true }), null);
 });
 
 test('agents that start at the same time get different accounts', async () => {
@@ -120,7 +120,7 @@ test('agents that start at the same time get different accounts', async () => {
     setWorld(Array.from({ length: n }, (_, i) => [`w1:t${i}`, 'x']));
     const run = (i) =>
         new Promise((resolve, reject) => {
-            const child = spawn(process.execPath, [kronik, 'account'], { env: { ...process.env, HERDR_TAB_ID: `w1:t${i}` }, stdio: ['ignore', 'pipe', 'inherit'] });
+            const child = spawn(process.execPath, [kronik, 'account'], { env: { ...process.env, HERDR_PANE_ID: `w1:t${i}p` }, stdio: ['ignore', 'pipe', 'inherit'] });
             let out = '';
             child.stdout.on('data', (d) => (out += d));
             child.on('close', (code) => (code ? reject(new Error(`exit ${code}`)) : resolve(out.trim())));
@@ -140,12 +140,12 @@ test('the lock of a process that died is taken over, and a live one is waited fo
 
 test('an account stays with its tab when the agent restarts, and is free once the tab closes', () => {
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
-    assert.equal(assignAccount('w1:t1', { ws, accounts }), 'test-tab-1');
-    assert.equal(assignAccount('w1:t2', { ws, accounts }), 'test-tab-2');
-    assert.equal(assignAccount('w1:t1', { ws, accounts }), 'test-tab-1');
-    freeTabs((id) => id !== 'w1:t1');
-    assert.equal(accountOfTab('w1:t1', 'test'), null);
-    assert.equal(assignAccount('w1:t3', { ws, accounts }), 'test-tab-1');
+    assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-tab-1');
+    assert.equal(assignAccount('w1:t2p', { ws, accounts }), 'test-tab-2');
+    assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-tab-1');
+    freePanes(new Set(['w1:t1p']));
+    assert.equal(accountOfPane('w1:t1p', 'test'), null);
+    assert.equal(assignAccount('w1:t3p', { ws, accounts }), 'test-tab-1');
 });
 
 test('with none free, the account of the tab longest without an agent is taken, never one in use', () => {
@@ -153,85 +153,83 @@ test('with none free, the account of the tab longest without an agent is taken, 
     const later = now + GRACE_MS + 10;
     const world = [['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']];
     setWorld(world);
-    assignAccount('w1:t1', { ws, accounts, now: now + 5 });
-    assignAccount('w1:t2', { ws, accounts, now });
-    assert.throws(() => assignAccount('w1:t3', { ws, accounts, now }), NoAccountError, 'both agents may still be starting');
-    writeState(recordFile('panes', 'w1:t2p'), { account: 'test-tab-2', tab: 'w1:t2' });
-    assert.equal(assignAccount('w1:t3', { ws, accounts, now: later }), 'test-tab-2');
-    assert.deepEqual(given(), { 'w1:t1': 'test-tab-1', 'w1:t3': 'test-tab-2' });
-    assert.deepEqual(readRecords('panes'), [], "the old tab's closing won't log the account out");
+    assignAccount('w1:t1p', { ws, accounts, now: now + 5 });
+    assignAccount('w1:t2p', { ws, accounts, now });
+    assert.throws(() => assignAccount('w1:t3p', { ws, accounts, now }), NoAccountError, 'both agents may still be starting');
+    assert.equal(assignAccount('w1:t3p', { ws, accounts, now: later }), 'test-tab-2');
+    assert.deepEqual(given(), { 'w1:t1p': 'test-tab-1', 'w1:t3p': 'test-tab-2' });
 
     setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'b'], ['w1:t3', 'c', 'codex']]);
-    assert.throws(() => assignAccount('w1:t2', { ws, accounts, now: later * 2 }), /each of the 2 XMPP accounts of "Test" has a running agent/);
+    assert.throws(() => assignAccount('w1:t2p', { ws, accounts, now: later * 2 }), /each of the 2 XMPP accounts of "Test" has a running agent/);
     // An agent its launcher hides from Herdr: its run goes on, and its pane is busy.
     setWorld(world, ['w1:t1p']);
     writeState(recordFile('runs', 'test-tab-1'), { since: 1, pane: 'w1:t1p', tab: 'w1:t1' });
-    assert.equal(assignAccount('w1:t2', { ws, accounts, now: later * 2 }), 'test-tab-2');
+    assert.equal(assignAccount('w1:t2p', { ws, accounts, now: later * 2 }), 'test-tab-2');
 });
 
 test('the account of an agent that exited is free at once, and that of one that starts there again is kept', () => {
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
-    assignAccount('w1:t1', { ws, accounts });
-    assignAccount('w1:t2', { ws, accounts });
-    noteExited('w1:t2');
-    assert.deepEqual(pickAccount('w1:t3', { ws, accounts }), { account: 'test-tab-2', from: 'w1:t2' });
+    assignAccount('w1:t1p', { ws, accounts });
+    assignAccount('w1:t2p', { ws, accounts });
+    noteExited('w1:t2p');
+    assert.deepEqual(pickAccount('w1:t3p', { ws, accounts }), { account: 'test-tab-2', from: 'w1:t2p' });
     // The user starts an agent there, which asks for its account before Herdr shows it.
-    assert.equal(agentForTab('w1:t2').account, 'test-tab-2');
-    assert.equal(pickAccount('w1:t3', { ws, accounts }).from, 'w1:t2', 'a lookup starts nothing');
-    assert.equal(agentForTab('w1:t2', { assign: true }).account, 'test-tab-2');
-    assert.throws(() => pickAccount('w1:t3', { ws, accounts }), NoAccountError);
-    noteExited('w1:t2');
-    assert.equal(assignAccount('w1:t3', { ws, accounts }), 'test-tab-2');
-    assert.throws(() => pickAccount('w1:t2', { ws, accounts }), NoAccountError, 'the new agent is starting');
+    assert.equal(agentForPane('w1:t2p').account, 'test-tab-2');
+    assert.equal(pickAccount('w1:t3p', { ws, accounts }).from, 'w1:t2p', 'a lookup starts nothing');
+    assert.equal(agentForPane('w1:t2p', { assign: true }).account, 'test-tab-2');
+    assert.throws(() => pickAccount('w1:t3p', { ws, accounts }), NoAccountError);
+    noteExited('w1:t2p');
+    assert.equal(assignAccount('w1:t3p', { ws, accounts }), 'test-tab-2');
+    assert.throws(() => pickAccount('w1:t2p', { ws, accounts }), NoAccountError, 'the new agent is starting');
 });
 
 test('a tab that lost its account to another gets a new one, and a late release leaves a later start alone', () => {
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
     const now = Date.now();
-    assignAccount('w1:t1', { ws, accounts, now });
-    noteExited('w1:t1', { startedAt: now - 1 });
-    assert.ok(holdAccount('w1:t1', 'test-tab-1'));
-    assert.equal(readRecords('tabs')[0][1].exited, undefined);
-    noteExited('w1:t1', { startedAt: now });
-    assert.equal(readRecords('tabs')[0][1].exited, true);
+    assignAccount('w1:t1p', { ws, accounts, now });
+    noteExited('w1:t1p', { startedAt: now - 1 });
+    assert.ok(holdAccount('w1:t1p', 'test-tab-1'));
+    assert.equal(readRecords('agents')[0][1].exited, undefined);
+    noteExited('w1:t1p', { startedAt: now });
+    assert.equal(readRecords('agents')[0][1].exited, true);
     // Taken between an agent's look at its account and its hold on it.
-    writeState(recordFile('tabs', 'w1:t1'), { account: 'test-tab-2', at: now });
-    assert.equal(holdAccount('w1:t1', 'test-tab-1'), false);
-    writeState(recordFile('tabs', 'w1:t1'), { account: 'test-tab-1', at: 1, exited: true });
-    writeState(recordFile('tabs', 'w1:t2'), { account: 'test-tab-1', at: now });
+    writeState(recordFile('agents', 'w1:t1p'), { account: 'test-tab-2', at: now });
+    assert.equal(holdAccount('w1:t1p', 'test-tab-1'), false);
+    writeState(recordFile('agents', 'w1:t1p'), { account: 'test-tab-1', at: 1, exited: true });
+    writeState(recordFile('agents', 'w1:t2p'), { account: 'test-tab-1', at: now });
     writeFileSync(taking, 'null');
-    assert.equal(agentForTab('w1:t1', { assign: true }).account, 'test-tab-2', 'not the one tab 2 has now');
+    assert.equal(agentForPane('w1:t1p', { assign: true }).account, 'test-tab-2', 'not the one tab 2 has now');
     // An old record is held again when an agent starts there.
-    writeState(recordFile('tabs', 'w1:t1'), { account: 'test-tab-2', at: 1 });
-    agentForTab('w1:t1', { assign: true });
-    assert.ok(readRecords('tabs')[0][1].at >= now);
+    writeState(recordFile('agents', 'w1:t1p'), { account: 'test-tab-2', at: 1 });
+    agentForPane('w1:t1p', { assign: true });
+    assert.ok(readRecords('agents')[0][1].at >= now);
 });
 
 test('the account of a tab that closed is free at once, though Herdr sent no event, and goes first', () => {
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
     const now = Date.now();
-    assignAccount('w1:t1', { ws, accounts, now: 1 });
-    assignAccount('w1:t2', { ws, accounts, now });
+    assignAccount('w1:t1p', { ws, accounts, now: 1 });
+    assignAccount('w1:t2p', { ws, accounts, now });
     setWorld([['w1:t1', 'a'], ['w1:t3', 'c']]);
-    assert.equal(assignAccount('w1:t3', { ws, accounts, now }), 'test-tab-2', "not that of an open tab, though it's unused longer");
-    assert.deepEqual(given(), { 'w1:t1': 'test-tab-1', 'w1:t3': 'test-tab-2' });
+    assert.equal(assignAccount('w1:t3p', { ws, accounts, now }), 'test-tab-2', "not that of an open tab, though it's unused longer");
+    assert.deepEqual(given(), { 'w1:t1p': 'test-tab-1', 'w1:t3p': 'test-tab-2' });
 });
 
 test('with none free, the error says when an agent is only starting', () => {
     const now = Date.now();
     setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'gizmo: PR 2'], ['w1:t3', 'c']]);
-    assignAccount('w1:t1', { ws, accounts, now });
+    assignAccount('w1:t1p', { ws, accounts, now });
     const held = reserveAccount({ ws, accounts });
     const refused = () => {
         try {
-            return pickAccount('w1:t3', { ws, accounts, now });
+            return pickAccount('w1:t3p', { ws, accounts, now });
         } catch (e) {
             assert.ok(e instanceof NoAccountError);
             return e.message;
         }
     };
     assert.equal(refused(), 'no XMPP account of "Test" is free: an agent just started in a new tab; try again in two minutes');
-    held.give('w1:t2');
+    held.give('w1:t2p');
     assert.equal(refused(), 'no XMPP account of "Test" is free: an agent just started in "gizmo: PR 2"; try again in two minutes');
     // Once Herdr shows it, waiting won't help, however recent its start.
     setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'gizmo: PR 2', 'claude'], ['w1:t3', 'c']]);
@@ -243,25 +241,25 @@ test('an account is held for a tab that is about to open', () => {
     const first = reserveAccount({ ws, accounts });
     const second = reserveAccount({ ws, accounts });
     assert.notEqual(first.account, second.account);
-    freeTabs((id) => id === 'w1:t1');
-    first.give('w1:t5');
+    freePanes(new Set());
+    first.give('w1:t5p');
     second.release();
-    assert.deepEqual(given(), { 'w1:t5': first.account });
+    assert.deepEqual(given(), { 'w1:t5p': first.account });
 });
 
 test('the tabs open at the changeover keep the accounts their numbers gave them, once', () => {
-    rmSync(join(state, 'tabs-seeded.json'));
-    writeState(recordFile('vacated', 'test-tab-1'), { tab: 'w1:t9', label: '1. Done' });
+    rmSync(join(state, 'agents-seeded.json'));
+    writeState(recordFile('vacated', 'test-tab-1'), { tab: 'w1:t1', label: '1. Done' });
     writeState(recordFile('handoffs/test-tab-2', 'tab-1'), true);
     setWorld([['w1:t1', '2. Old'], ['w1:t2', '2. PR 3', 'claude'], ['w1:t3', 'support', 'claude'], ['w2:t1', '1. x', 'claude']]);
     assert.deepEqual(assignRunning(), []);
-    assert.deepEqual(given(), { 'w1:t2': 'test-tab-2', 'w1:t3': 'test-tab-1' });
-    assert.deepEqual(readRecords('vacated'), [['w1:t9', { label: '1. Done' }]]);
+    assert.deepEqual(given(), { 'w1:t2p': 'test-tab-2', 'w1:t3p': 'test-tab-1' });
+    assert.deepEqual(readRecords('vacated'), [['w1:t1p', { label: '1. Done' }]]);
     assert.deepEqual([...delegatesOf('test-tab-2')], ['test-tab-1']);
-    freeTabs(() => false);
+    freePanes(new Set(Object.keys(given())));
     setWorld([['w1:t4', '2. Later', 'claude']]);
     assignRunning();
-    assert.deepEqual(given(), { 'w1:t4': 'test-tab-1' }, 'a number means nothing any more');
+    assert.deepEqual(given(), { 'w1:t4p': 'test-tab-1' }, 'a number means nothing any more');
 });
 
 test("kronik's own names keep the rules, and others must", () => {
@@ -312,7 +310,7 @@ test('names are written to the converse configs only with assign, leaving the re
 
 test('kronik rename and name use the agent name, whatever the title was', () => {
     setWorld([['w1:t1', '4. old', 'claude']]);
-    const run = (...args) => execFileSync(process.execPath, [kronik, ...args], { env: { ...process.env, HERDR_TAB_ID: 'w1:t1' }, encoding: 'utf8' }).trim();
+    const run = (...args) => execFileSync(process.execPath, [kronik, ...args], { env: { ...process.env, HERDR_PANE_ID: 'w1:t1p' }, encoding: 'utf8' }).trim();
     assert.equal(run('name'), 'bender');
     assert.equal(run('rename', 'PR 7'), 'Renamed tab to "bender: PR 7"');
     assert.equal(run('rename', 'PR 8'), 'Renamed tab to "bender: PR 8"');
@@ -325,42 +323,31 @@ test('one account can be asked for, and is refused while an agent uses it', () =
     const now = Date.now();
     const later = now + 2 * GRACE_MS;
     setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
-    assert.equal(assignAccount('w1:t2', { ws, accounts, only, now }), only, 'not the lowest free one');
-    assert.throws(() => assignAccount('w1:t3', { ws, accounts, only, now }), AccountBusyError);
-    assert.equal(assignAccount('w1:t3', { ws, accounts, only, now: later }), only, 'the agent in tab 2 has gone');
-    assert.equal(accountOfTab('w1:t2', 'test'), null);
+    assert.equal(assignAccount('w1:t2p', { ws, accounts, only, now }), only, 'not the lowest free one');
+    assert.throws(() => assignAccount('w1:t3p', { ws, accounts, only, now }), AccountBusyError);
+    assert.equal(assignAccount('w1:t3p', { ws, accounts, only, now: later }), only, 'the agent in tab 2 has gone');
+    assert.equal(accountOfPane('w1:t2p', 'test'), null);
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c', 'claude']]);
-    assert.throws(() => assignAccount('w1:t2', { ws, accounts, only, now: later * 2 }), AccountBusyError);
+    assert.throws(() => assignAccount('w1:t2p', { ws, accounts, only, now: later * 2 }), AccountBusyError);
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
-    assert.equal(assignAccount('w1:t3', { ws, accounts, only }), only);
-    assert.throws(() => assignAccount('w1:t2', { ws, accounts, only }), AccountBusyError, 'an agent is starting there');
-    noteExited('w1:t3');
-    assert.equal(assignAccount('w1:t2', { ws, accounts, only }), only, 'free as soon as it exits');
+    assert.equal(assignAccount('w1:t3p', { ws, accounts, only }), only);
+    assert.throws(() => assignAccount('w1:t2p', { ws, accounts, only }), AccountBusyError, 'an agent is starting there');
+    noteExited('w1:t3p');
+    assert.equal(assignAccount('w1:t2p', { ws, accounts, only }), only, 'free as soon as it exits');
 });
 
 test("a start in a pane a handoff launched keeps the handoff's time, so it can say that it failed", () => {
     const accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo' });
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
     const startedAt = Date.now() - 5000;
-    const only = assignAccount('w1:t1', { ws, accounts, now: startedAt });
+    const only = assignAccount('w1:t1p', { ws, accounts, now: startedAt });
     writeState(recordFile('runs', only), { since: startedAt, pane: 'w1:t1p', tab: 'w1:t1' });
-    startInTab('w1:t1', { ws, accounts, pane: 'w1:t1p' });
-    noteExited('w1:t1', { startedAt });
+    startInPane('w1:t1p', { ws, accounts, pid: process.pid });
+    noteExited('w1:t1p', { startedAt });
     writeState(recordFile('runs', only), null);
-    assert.equal(assignAccount('w1:t2', { ws, accounts, only }), only);
+    assert.equal(assignAccount('w1:t2p', { ws, accounts, only }), only);
     // By hand, the start is now.
-    startInTab('w1:t2', { ws, accounts, pane: 'w1:t2p' });
-    noteExited('w1:t2', { startedAt });
-    assert.throws(() => assignAccount('w1:t1', { ws, accounts, only }), AccountBusyError);
-});
-
-test('a tab that becomes another agent leaves no pane record of the one before', () => {
-    const accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo' });
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
-    assignAccount('w1:t1', { ws, accounts });
-    writeState(recordFile('panes', 'w1:t1p'), { account: 'test-tab-1', tab: 'w1:t1' });
-    assignAccount('w1:t1', { ws, accounts });
-    assert.equal(readRecords('panes').length, 1, 'the same agent again');
-    assignAccount('w1:t1', { ws, accounts, only: 'test-tab-2' });
-    assert.deepEqual(readRecords('panes'), []);
+    startInPane('w1:t2p', { ws, accounts, pid: process.pid });
+    noteExited('w1:t2p', { startedAt });
+    assert.throws(() => assignAccount('w1:t1p', { ws, accounts, only }), AccountBusyError);
 });

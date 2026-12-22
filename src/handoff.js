@@ -16,11 +16,12 @@ import * as converse from './converse.js';
 import { run } from './exec.js';
 import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
-import { accountNamed, agentForTab, agentForAccount, isVacated, noteStarted } from './agents.js';
-import { NoAccountError, accountOfTab, assignAccount, noteExited, pickAccount, reserveAccount } from './accounts.js';
+import { accountNamed, agentForAccount, ownPaneAgent, isVacated, noteStarted, titleOf } from './agents.js';
+import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { accountNumber, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openBreakout } from './breakout.js';
+import { giveTitle, noteTitle } from './titles.js';
 
 export class UsageError extends Error {}
 
@@ -339,14 +340,14 @@ function makeWorktree(repo, name) {
 /**
  * The first tab a handoff may use again: { tab, pane }, or null. An agent that
  * Kronik started there exited, its title is still as that agent left it
- * (`vacated`), and it has no agent, and an unfocused pane at a bare shell
- * prompt that shows the agent gone, not suspended.
+ * (`vacated`), and the tab has no agent, and that pane is unfocused, at a bare
+ * shell prompt that shows the agent gone, not suspended.
  */
 export function findEmptyTab(tabs, panes, vacated = isVacated, idle = (id) => herdr.shellIdle(id, { stopped: 'strict' })) {
     for (const tab of tabs) {
         const own = panes.filter((p) => p.tab_id === tab.tab_id);
-        if (own.some((p) => p.agent) || !vacated(tab)) continue;
-        for (const p of own.filter((p) => !p.focused)) {
+        if (own.some((p) => p.agent || hasUnseenAgent(p))) continue;
+        for (const p of own.filter((p) => !p.focused && vacated(p.pane_id, tab))) {
             try {
                 if (idle(p.pane_id)) return { tab, pane: p.pane_id };
             } catch {
@@ -361,13 +362,14 @@ export function findEmptyTab(tabs, panes, vacated = isVacated, idle = (id) => he
 export const exitCodeFor = (e) => (e instanceof UsageError ? 2 : e instanceof NoAccountError ? 3 : 1);
 
 /**
- * Where a handoff is asked from, when it's this process's own tab: its
+ * Where a handoff is asked from, when it's this process's own pane: its
  * workspace, the asking agent (or null) and the checkout to start from.
  */
 function fromHere() {
-    if (!herdr.inHerdr() || !process.env.HERDR_WORKSPACE_ID) throw new Error('not in a Herdr workspace');
+    const workspaceId = herdr.ownWorkspaceId();
+    if (!workspaceId) throw new Error('not in a Herdr workspace');
     const config = loadConfig();
-    const workspace = herdr.getWorkspace(process.env.HERDR_WORKSPACE_ID);
+    const workspace = herdr.getWorkspace(workspaceId);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
     const accounts = converse.visibleAccounts();
@@ -376,13 +378,13 @@ function fromHere() {
             "no converse accounts can be read here: none are set up yet, or this agent has only its daemon's socket",
         );
     }
-    const asker = process.env.HERDR_TAB_ID ? agentForTab(process.env.HERDR_TAB_ID, { config, accounts }) : null;
+    const asker = process.env.HERDR_PANE_ID ? ownPaneAgent({ config, accounts }) : null;
     return { config, workspace, ws, accounts, asker, cwd: process.cwd() };
 }
 
 /**
  * Where a handoff is asked from, when the relay asks for the agent on an
- * account's socket: that agent's tab, and the directory of its pane's shell
+ * account's socket: that agent, and the directory of its pane's shell
  * as Herdr reports it (`cwd`, not the agent's own `foreground_cwd`), which the
  * agent can't change. The new agent always runs under the workspace's
  * launcher. The asker may be sandboxed and able to write to that
@@ -393,7 +395,7 @@ export function fromAgent(account) {
     const config = loadConfig();
     const accounts = converse.listAccounts();
     const asker = agentForAccount(account, { config, accounts });
-    if (!asker) throw new Error(`no agent is running in the tab for ${account}`);
+    if (!asker) throw new Error(`no agent is running as ${account}`);
     // The asker may be sandboxed: what it starts must be too.
     if (!asker.ws.launcher) {
         throw new Error(`workspace "${asker.ws.label}" has no sandbox or launcher in Kronik's config, so the relay won't start an agent, which would run unsandboxed`);
@@ -432,7 +434,7 @@ export async function agentStarted(paneId, { harness, min = 2500, max = 30_000, 
 /**
  * Start an agent for a task. `from` says where the handoff is asked from
  * ({ config, workspace, ws, accounts, asker, cwd, untrusted }), or is a function that
- * returns it; by default it's this process's own tab. Returns what it did:
+ * returns it; by default it's this process's own pane. Returns what it did:
  * { tab, tabId, pane, nick, output }.
  */
 export async function handoff(opts, from = fromHere) {
@@ -464,9 +466,10 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         checkSession(resume, cwd, bundled ? { ...sandboxSettings(config, ws.label)?.env, ...process.env } : { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, { sandboxed: bundled });
     }
     const only = resume ? worktreeAccount(cwd, { ws, accounts }) : null;
-    // A tab has one account, so one given another isn't used again here.
-    const reuse = findEmptyTab(only ? tabs.filter((t) => accountOfTab(t.tab_id, ws.account_prefix) === only) : tabs, panes);
-    const claim = claimAccount(reuse?.tab.tab_id ?? null, { ws, accounts, dryRun, only });
+    // A pane keeps its account, so one that has another isn't used again here.
+    const usable = (id, tab) => isVacated(id, tab) && (!only || accountOfPane(id, ws.account_prefix) === only);
+    const reuse = findEmptyTab(tabs, panes, usable);
+    const claim = claimAccount(reuse?.pane ?? null, { ws, accounts, dryRun, only });
     try {
         return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since });
     } catch (e) {
@@ -480,12 +483,12 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
 }
 
 /**
- * The new agent's account: { account, give, release }. `give(tabId)`, just
- * before the launch, makes it a new tab's, and `release()` frees it if that
+ * The new agent's account: { account, give, release }. `give(paneId)`, just
+ * before the launch, makes it a new pane's, and `release()` frees it if that
  * never came. A dry run takes none. `only` is the one account it may be, if set.
  */
-function claimAccount(tabId, { ws, accounts, dryRun, only }) {
-    if (!dryRun && !tabId) {
+function claimAccount(paneId, { ws, accounts, dryRun, only }) {
+    if (!dryRun && !paneId) {
         const r = reserveAccount({ ws, accounts, only });
         let given = false;
         return {
@@ -497,17 +500,17 @@ function claimAccount(tabId, { ws, accounts, dryRun, only }) {
             release: () => given || r.release(),
         };
     }
-    if (dryRun) return { account: pickAccount(tabId, { ws, accounts, only }).account, give: () => {}, release: () => {} };
+    if (dryRun) return { account: pickAccount(paneId, { ws, accounts, only }).account, give: () => {}, release: () => {} };
     const startedAt = Date.now();
-    const account = assignAccount(tabId, { ws, accounts, only, now: startedAt });
+    const account = assignAccount(paneId, { ws, accounts, only, now: startedAt });
     let given = false;
     return {
         account,
         give: () => {
             given = true;
         },
-        // Unless another handoff has taken the tab since.
-        release: () => given || noteExited(tabId, { startedAt }),
+        // Unless another handoff has taken the pane since.
+        release: () => given || noteExited(paneId, { startedAt }),
     };
 }
 
@@ -555,7 +558,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const title = opts.ref && parseRef(opts.ref).title;
     const label = title && title.length <= MAX_LABEL_TEXT ? composeLabel(nick, title) : nick;
     // On the command, not in a new tab's env: the tab's shell outlives the
-    // agent, and the account may be another tab's by then.
+    // agent, and the account may be another pane's by then.
     const commandLine = ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
 
     if (dryRun) {
@@ -588,7 +591,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const nothingRuns = () => {
         try {
             endRuns((run) => run.pane !== pane.pane_id);
-            noteExited(tab.tab_id);
+            noteExited(pane.pane_id);
         } catch (e) {
             console.error(`kronik: couldn't note that no agent runs in the tab: ${e.message}`);
         }
@@ -596,6 +599,8 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     // Before the agent is launched, so that Herdr detecting it doesn't start
     // a later run, which would leave out what is sent to it until then.
     const launch = (command) => {
+        // Not after: the agent may have renamed its tab by then.
+        noteTitle(pane.pane_id, label);
         try {
             beginRun(account, { pane: pane.pane_id, tab: tab.tab_id, since });
         } catch (e) {
@@ -611,7 +616,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     if (reuse) {
         tab = reuse.tab;
         pane = { pane_id: reuse.pane };
-        give(tab.tab_id);
+        give(pane.pane_id);
         // Another handoff may have taken the tab since it was picked.
         if (!herdr.shellIdle(pane.pane_id) || herdr.getPane(pane.pane_id).agent) {
             throw new Error(`tab "${tab.label}" was taken while this handoff started; try again`);
@@ -626,7 +631,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         launch(`cd ${shq(repo)} && ${commandLine}`);
     } else {
         ({ tab, root_pane: pane } = herdr.createTab({ workspaceId: workspace.workspace_id, cwd: repo, label }));
-        give(tab.tab_id);
+        give(pane.pane_id);
         launch(commandLine);
     }
     const started = await agentStarted(pane.pane_id, { harness: usesBundledSandbox(ws) ? harness : undefined });
@@ -641,13 +646,14 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     // retry would start a second one.
     try {
         // A tab an agent exited from still shows that agent's task.
-        if (tab.label !== label) tab = herdr.renameTab(tab.tab_id, label) ?? { ...tab, label };
+        // Unless the agent has another title by now, or shares the tab.
+        if (reuse) tab = { ...tab, label: giveTitle({ tab, pane, ws, nick }, titleOf(pane.pane_id, nick) ?? label) };
     } catch (e) {
         console.error(`kronik: the handoff worked, but the tab couldn't be renamed: ${e.message}`);
     }
     try {
         recordDelegate(asker?.account, account);
-        noteStarted(tab.tab_id);
+        noteStarted(pane.pane_id);
     } catch (e) {
         console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${e.message}`);
     }

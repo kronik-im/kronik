@@ -25,6 +25,10 @@ on = "pane.closed"
 command = ["node", "bin/kronik.js", "hook"]
 
 [[events]]
+on = "pane.moved"
+command = ["node", "bin/kronik.js", "hook"]
+
+[[events]]
 on = "tab.closed"
 command = ["node", "bin/kronik.js", "hook"]
 

@@ -20,7 +20,8 @@ Agent coordination over XMPP, in Herdr.
 
 Commands:
   status <message> <label>
-                    Title this tab "<name>: <label>", with this agent's name,
+                    Title this tab "<name>: <label>", with this agent's name
+                    (a tab with more agents shows only their names),
                     post <message> to the workspace room and make it the
                     presence text
   rename <label>    Title this tab "<name>: <label>"
@@ -28,11 +29,14 @@ Commands:
   tab               Print this tab's label
   tabs [--json]     Print the labels of this workspace's tabs, one a line.
                     With --json, one object a line: tab (its id), label, own
-                    (whether it's this tab), name and account (its agent's, or
-                    null), state (Herdr's status of the agent, "unknown" while
-                    it starts or if Herdr can't see it, or null when none is
-                    running, so the label is left over) and repo (the main
-                    checkout of the repo its pane's shell is in, or null)
+                    (whether it's this tab) and agents, a list with one for
+                    each pane that has or had an agent: name, account, own
+                    (whether it's this agent), title (the one it gave the tab,
+                    which a tab with more agents doesn't show, or null), state
+                    (Herdr's status of the agent, "unknown" while it starts or
+                    if Herdr can't see it, or null when it has exited) and repo
+                    (the main checkout of the repo its pane's shell is in, or
+                    null)
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
                     Start an agent in a new tab and give it <ref>: a ticket key
@@ -55,12 +59,12 @@ Commands:
                                          with --repo, --model and --dry-run
                       --dry-run          print what would be started
   sandbox <harness> [-w [<name>]] [-- args]
-                    Start an agent in this tab inside Kronik's sandbox,
+                    Start an agent in this pane inside Kronik's sandbox,
                     with its XMPP account and Kronik's relay, set up by the
                     workspace's sandbox block in Kronik's config. With -w
                     (--worktree), in the git worktree named after the agent,
-                    made if it isn't there. With an agent's name, the tab
-                    becomes that agent, unless it runs in another tab. Any
+                    made if it isn't there. With an agent's name, the pane
+                    becomes that agent, unless it runs in another one. Any
                     other name is just the worktree's. Kronik reads
                     options up to a --, and the rest is the harness's,
                     which starts in the worktree (relative paths too)
@@ -71,7 +75,7 @@ Commands:
                     write one to the converse config of each account without,
                     and restart its daemon
   check             Exit 0 if Kronik is set up for this Herdr workspace
-  account           Print this tab's XMPP account, or exit 1 if it has none
+  account           Print this agent's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
                     Manage the relay, which types room messages into panes
                     and acts for agents on their sockets (KRONIK_SOCKET)
@@ -198,11 +202,11 @@ try {
         case 'check': {
             if (process.env.KRONIK_SOCKET) {
                 // The relay answers only for the accounts of configured workspaces.
-                if (!(await ownTab()).account) fail("Kronik isn't set up for this tab", 1);
+                if (!(await ownTab()).account) fail("Kronik isn't set up for this pane", 1);
                 break;
             }
-            const id = process.env.HERDR_WORKSPACE_ID;
-            const workspace = herdr.inHerdr() && id ? herdr.getWorkspace(id) : null;
+            const id = herdr.ownWorkspaceId();
+            const workspace = id ? herdr.getWorkspace(id) : null;
             const config = loadConfig();
             const ws = workspaceConfig(config, workspace);
             if (!ws) fail(notSetUp(config, workspace), 1);
@@ -231,9 +235,9 @@ try {
             } catch (e) {
                 // Through the relay, its answer says why.
                 if (process.env.KRONIK_SOCKET) throw e;
-                // Not in a Herdr tab.
+                // Not in a Herdr pane.
             }
-            if (!tab.account) fail('no XMPP account for this tab', 1);
+            if (!tab.account) fail('no XMPP account for this pane', 1);
             console.log(cmd === 'name' ? tab.nick : tab.account);
             break;
         }
