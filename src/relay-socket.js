@@ -60,6 +60,7 @@ const PARAMS = {
         repo: 'string',
         resume: 'string',
         breakout: 'boolean',
+        split: 'string',
         dryRun: 'boolean',
     },
     presence: { show: 'string', text: 'string' },

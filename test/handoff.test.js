@@ -47,6 +47,8 @@ test('bad refs and options are refused', () => {
     assert.throws(() => validate({ ref: 'PROJ-1', run: 'x' }));
     assert.throws(() => validate({ ref: 'PR 1', auto: true }));
     assert.throws(() => validate({ note: 'a\nb' }));
+    for (const split of ['left', '', 'right; ls']) assert.throws(() => validate({ ref: 'PR 1', split }), UsageError, split);
+    validate({ ref: 'PR 1', split: 'down' });
     assert.throws(() => validate({ ref: 'PR 1', run: '../x' }));
     assert.throws(() => validate({ ref: 'PR 1', run: 'a\nb' }));
     validate({ ref: 'PR 1', run: 'pr-followup' });
@@ -209,6 +211,7 @@ const SESSION = '0b1c2d3e-4f50-4617-8899-aabbccddeeff';
 
 test('--resume takes a UUID, only for claude, and few other options', () => {
     validate({ resume: SESSION });
+    validate({ resume: SESSION, split: 'right' });
     validate({ resume: SESSION, repo: '/src/b', model: 'opus', harness: 'claude', worktree: false, dryRun: true });
     const bad = ['', 'latest', SESSION.slice(1), `${SESSION}0`, `${SESSION}\n`, `${SESSION}; ls`, `$(ls)${SESSION}`, SESSION.toUpperCase(), '--help'];
     for (const resume of bad) assert.throws(() => validate({ resume }), UsageError, JSON.stringify(resume));

@@ -45,6 +45,10 @@ export function createTab({ workspaceId, cwd, label, env = {} }) {
     return call(...args);
 }
 
+/** A new pane beside another one ("right" or "down" of it), not focused. Returns it. */
+export const splitPane = (paneId, { direction, cwd }) =>
+    call('pane', 'split', '--pane', paneId, '--direction', direction, '--cwd', cwd, '--no-focus').pane;
+
 /** Press keys in a pane, such as "ctrl+c". */
 export const sendKeys = (paneId, ...keys) => run(bin(), ['pane', 'send-keys', paneId, ...keys]);
 

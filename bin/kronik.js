@@ -39,7 +39,8 @@ Commands:
                     null)
   fresh             Show this agent as looking for work (for a SessionStart hook)
   handoff [options] <ref>
-                    Start an agent in a new tab and give it <ref>: a ticket key
+                    Start an agent in a tab of its own, or with --split in
+                    a pane of this one, and give it <ref>: a ticket key
                     (PROJ-180), a PR ("PR 415"), or a GitHub issue ("#17" in
                     the repo it starts in, or "owner/repo#17"). Quote the last
                     two: a shell takes a bare #17 as a comment. Options:
@@ -53,10 +54,15 @@ Commands:
                       --no-worktree      start in the checkout, not a worktree
                       --breakout         talk with it in a room of your own,
                                          not the workspace room
+                      --split right|down start it in this tab: in a pane an
+                                         earlier --split opened, if its agent
+                                         has exited, else in a new pane to the
+                                         right of this one or below it
                       --resume <id>      in place of a <ref>: resume that Claude
                                          session, in the directory it ran in:
                                          give a worktree with --repo. Goes only
-                                         with --repo, --model and --dry-run
+                                         with --repo, --model, --split and
+                                         --dry-run
                       --dry-run          print what would be started
   sandbox <harness> [-w [<name>]] [-- args]
                     Start an agent in this pane inside Kronik's sandbox,
@@ -131,6 +137,7 @@ try {
                     repo: { type: 'string' },
                     resume: { type: 'string' },
                     breakout: { type: 'boolean' },
+                    split: { type: 'string' },
                     'dry-run': { type: 'boolean' },
                 },
             });
@@ -147,6 +154,7 @@ try {
                 repo: values.repo === undefined ? undefined : resolve(values.repo.replace(/^~(?=\/|$)/, homedir())),
                 resume: values.resume,
                 breakout: values.breakout,
+                split: values.split,
                 dryRun: values['dry-run'],
             };
             const socket = process.env.KRONIK_SOCKET;
