@@ -12,6 +12,7 @@ import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
 import * as herdr from '../src/herdr.js';
 import { sandboxCommand } from '../src/sandbox.js';
 import { setupSandbox } from '../src/setup.js';
+import { sandboxLines, setupWorkspace } from '../src/setup-workspace.js';
 import { agentNames } from '../src/names.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
@@ -71,6 +72,24 @@ Commands:
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
                     in Kronik's config, so its agents start sandboxed
+  setup [<workspace>] --room <jid> --tabs <n> [options]
+                    Also list the workspace in that config, write a converse
+                    config for each of <n> agent accounts, and create the
+                    room, members only, or repair it. Run it yourself, not
+                    through an agent. Run again, it adds only what is missing.
+                    It doesn't register the accounts yet. Options:
+                      --as <account>     your own converse account, which owns
+                                         the room (default: the one that isn't
+                                         an agent's)
+                      --owner <jid>      your JID, whom the agents obey
+                                         (default: the one agents' accounts
+                                         there have, or else yours)
+                      --domain <domain>  the agents' server (default: yours)
+                      --websocket-url <url>
+                                         that server's websocket URL (default:
+                                         your account's, on the same domain)
+                      --prefix <prefix>  accounts are named <prefix>-tab-N
+                                         (default: the label in lowercase)
   names [--assign]  List the agents' names, in every workspace. With --assign,
                     write one to the converse config of each account without,
                     and restart its daemon
@@ -186,17 +205,23 @@ try {
             break;
         }
         case 'setup': {
-            if (args.length > 1) fail('usage: kronik setup [<workspace>]', 2);
-            const r = setupSandbox(args[0]);
-            console.log(
-                r.added
-                    ? `Gave "${r.workspace}" a sandbox block in ${r.file}: its handed off agents start with \`kronik sandbox\`. Add its directories and opt-ins there.`
-                    : `"${r.workspace}" has a sandbox block in ${r.file} already.`,
-            );
-            if (r.skillDirs.length) {
-                console.log(`Its skill_dirs are where your skill links lead. Check them, since agents can read all of each:\n${r.skillDirs.map((d) => `  ${d}`).join('\n')}`);
+            const { values, positionals } = parseArgs({
+                args,
+                allowPositionals: true,
+                options: Object.fromEntries(
+                    ['room', 'tabs', 'as', 'owner', 'domain', 'websocket-url', 'prefix'].map((o) => [o, { type: 'string' }]),
+                ),
+            });
+            if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --tabs <n> [options]]', 2);
+            if (!Object.keys(values).length) {
+                for (const line of sandboxLines(setupSandbox(positionals[0]))) console.log(line);
+                break;
             }
-            if (r.launcher) console.log(`Its launcher, ${r.launcher}, still goes first: remove it from the entry to use the sandbox.`);
+            const { 'websocket-url': websocketUrl, ...rest } = values;
+            const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, ...rest });
+            for (const line of lines) console.log(line);
+            for (const p of problems) console.error(`kronik: ${p}`);
+            if (!ok) process.exitCode = 1;
             break;
         }
         case 'check': {

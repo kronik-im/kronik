@@ -49,8 +49,23 @@ missing.
 
 ## Setup
 
-Kronik does nothing until a workspace is listed in
-`~/.config/kronik/config.json`, by its Herdr label:
+First set up your own converse account, which will own the room. Then, in a
+shell of your own (not through an agent), name the workspace by its Herdr
+label, with a room and as many accounts as you'll run agents at once:
+
+```sh
+kronik setup "Webshop" --room webshop-agents@conference.example.org --tabs 10
+```
+
+This lists the workspace in `~/.config/kronik/config.json`, writes a converse
+config for each agent account (`webshop-tab-1` and up), and creates the room,
+members only. It then lists the accounts to register, with
+`converse accounts register`. Run it again to repair a setup, or with a higher
+`--tabs` to add accounts: it keeps your own values, and reports those that
+conflict. If the agents' accounts are on another server than yours, give
+`--domain` and `--websocket-url`. `kronik help` lists the other options.
+
+The config can also be written by hand:
 
 ```json
 {
@@ -61,18 +76,11 @@ Kronik does nothing until a workspace is listed in
 }
 ```
 
-A workspace's agents use the converse accounts named `<account_prefix>-tab-N`,
-with `N` from 1 (the prefix defaults to the label in lowercase), so create
-those with `converse` first: as many as you'll run agents at once. Then give
-them names with `kronik names --assign`, which writes a `nick` to each
-account's converse config and restarts its daemon. To use names of your own,
-list them under `"names"` in Kronik's config (3 to 8 letters, a to z), or set
-an account's `nick` yourself. Each account's config names the room (the first in
-`policy.rooms` that isn't a pattern) and the owner, and needs `"policy": { "presence": true }` for the
-status bridge. For breakout rooms, `policy.rooms` also lists
-`<room>-*@<service>` (such as `kronik-*@conference.example.org`), which needs
-a converse that takes such a pattern and has `rooms invite` and
-`rooms destroy`.
+A workspace's agents use the converse accounts named `<account_prefix>-tab-N`
+(the prefix defaults to the label in lowercase). An agent's name is the `nick`
+in its account's converse config, 3 to 8 letters, a to z. To have names of your
+own given out, list them under `"names"` in Kronik's config.
+`kronik names --assign` names accounts you made yourself.
 
 ### Sandbox
 
@@ -86,7 +94,8 @@ with its XMPP account, the `kronik` command and the shared handoff dir, and
 without Herdr's socket. It works out the workspace from the pane, and takes its directories and
 opt-ins from a `sandbox` block in the config: one at the top for every
 workspace, and one per workspace, whose lists add to the top one's.
-`kronik setup` adds a block for the current workspace (or the one named).
+`kronik setup` with no options adds a block for the current workspace (or the
+one named).
 
 `kronik sandbox claude -w` (or with another harness) starts it in the git
 worktree named after the agent, as a handoff does, so each agent's worktree
