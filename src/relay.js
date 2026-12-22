@@ -16,7 +16,8 @@ import * as converse from './converse.js';
 import { allAgents, paneForAccount, tabsOf, labelsOf } from './agents.js';
 import { assignRunning } from './accounts.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
-import { relayReason, formatForPane } from './relay-rules.js';
+import { relayReason, candidate, senderGone, formatForPane } from './relay-rules.js';
+import { createHold } from './hold.js';
 import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
 import { enqueue, flush, pending } from './queue.js';
 import { handoff, fromAgent, exitCodeFor } from './handoff.js';
@@ -28,7 +29,6 @@ import { parseRequest, listen, unlisten, socketAccounts, socketDirs, failure } f
 
 const TICK_MS = 5_000;
 const RECONCILE_MS = 15_000;
-const OCCUPANTS_TTL_MS = 60_000;
 const WATCH_RESTART_MS = 5_000;
 const SEEN_IDS_KEPT = 500;
 
@@ -262,7 +262,6 @@ export async function runRelay() {
 
     const agents = new Map(); // account -> agent
     const watchers = new Map(); // account -> child
-    const occupants = new Map(); // "account room" -> { at, map }
     const ownIds = new Map(); // account -> Set
     const sockets = new Map(); // account -> server, or null while it starts
     const jids = new Map(); // account -> its JID
@@ -272,30 +271,12 @@ export async function runRelay() {
     let stopping = false;
     let herdrDown = 0;
 
-    const occupantsFor = (agent, room, nick) => {
-        const key = `${agent.account} ${room}`;
-        let c = occupants.get(key);
-        if (!c || Date.now() - c.at > OCCUPANTS_TTL_MS || (nick && !c.map.has(nick))) {
-            try {
-                c = { at: Date.now(), map: converse.occupants(agent.account, room) };
-                occupants.set(key, c);
-            } catch (e) {
-                log(`${agent.account}: occupants: ${e.message}`);
-                return c?.map ?? new Map();
-            }
-        }
-        return c.map;
-    };
-
+    // Throws when the history can't be read, so that the message is held.
     const ownIdsFor = (agent, replyTo) => {
         let ids = ownIds.get(agent.account);
         if (replyTo && !ids?.has(replyTo)) {
-            try {
-                ids = converse.ownMessageIds(agent.account, agent.room);
-                ownIds.set(agent.account, ids);
-            } catch (e) {
-                log(`${agent.account}: history: ${e.message}`);
-            }
+            ids = converse.ownMessageIds(agent.account, agent.room);
+            ownIds.set(agent.account, ids);
         }
         return ids ?? new Set();
     };
@@ -304,35 +285,53 @@ export async function runRelay() {
     // print a message again after its daemon reconnects, and by then the
     // rules may say otherwise (a new delegate, say), so each message is
     // judged once. Kept in a file, so a restarted relay remembers too.
-    const judged = (account, id) => {
-        const file = `judged/${account}.json`;
-        const ids = readState(file, []);
-        if (ids.includes(id)) return true;
-        ids.push(id);
-        writeState(file, ids.slice(-SEEN_IDS_KEPT));
-        return false;
+    const judgedFile = (account) => `judged/${account}.json`;
+    const judged = (account, id) => readState(judgedFile(account), []).includes(id);
+    const setJudged = (account, id) =>
+        writeState(judgedFile(account), [...readState(judgedFile(account), []), id].slice(-SEEN_IDS_KEPT));
+
+    const baseCtx = (agent) => ({
+        nick: agent.nick,
+        room: agent.room,
+        owner: agent.owner,
+        breakouts: breakoutsOf(agent.account),
+        since: runSince(agent.account),
+    });
+
+    const judge = (account, msg, occupants) => {
+        const agent = agents.get(account);
+        // Judged, but still held as the relay stopped.
+        if (judged(account, msg.id)) return;
+        const ctx = baseCtx(agent);
+        if (candidate(msg, ctx) === 'room') {
+            ctx.occupants = occupants;
+            ctx.ownIds = ownIdsFor(agent, msg.reply_to);
+            ctx.delegates = new Set([...delegatesOf(account)].map((a) => jids.get(a)).filter(Boolean));
+        }
+        const why = relayReason(msg, ctx);
+        if (why) enqueue(account, msg.id, formatForPane(msg, ctx), { postedAt: why === 'dm' ? undefined : msg.time });
+        setJudged(account, msg.id);
+        if (why) {
+            log(`${account}: queued ${msg.id} (${why})`);
+            tryDeliver(agent);
+        } else if (senderGone(msg, ctx)) {
+            log(`${account}: dropped ${msg.id} from ${msg.nick ?? msg.from}, who has left ${msg.conversation}: sender not verified`);
+        }
     };
+
+    const hold = createHold({
+        lookup: converse.occupants,
+        judge,
+        drop: (account, msg) => setJudged(account, msg.id),
+        active: (account) => !stopping && agents.has(account),
+        log,
+    });
 
     const onMessage = (account, msg) => {
         const agent = agents.get(account);
-        if (!agent || !msg.id || judged(account, msg.id)) return;
-        const breakouts = breakoutsOf(account);
-        const conversation = (msg.conversation ?? '').toLowerCase();
-        const ctx = {
-            nick: agent.nick,
-            room: agent.room,
-            owner: agent.owner,
-            breakouts,
-            occupants: occupantsFor(agent, breakouts.has(conversation) ? conversation : agent.room, msg.nick),
-            ownIds: ownIdsFor(agent, msg.reply_to),
-            delegates: new Set([...delegatesOf(account)].map((a) => jids.get(a)).filter(Boolean)),
-            since: runSince(account),
-        };
-        const why = relayReason(msg, ctx);
-        if (!why) return;
-        enqueue(account, msg.id, formatForPane(msg, ctx), { postedAt: why === 'dm' ? undefined : msg.time });
-        log(`${account}: queued ${msg.id} (${why})`);
-        tryDeliver(agent);
+        if (!agent || !msg.id || judged(account, msg.id) || hold.has(account, msg.id)) return;
+        if (candidate(msg, baseCtx(agent)) === 'room') hold.add(account, msg);
+        else judge(account, msg);
     };
 
     const tryDeliver = (agent) => {
@@ -347,6 +346,7 @@ export async function runRelay() {
     const startWatch = (account) => {
         const child = converse.watch(account);
         watchers.set(account, child);
+        hold.resume(account);
         createInterface({ input: child.stdout }).on('line', (line) => {
             let ev;
             try {
@@ -359,6 +359,7 @@ export async function runRelay() {
         child.stderr.on('data', () => {}); // The "watching ..." notice.
         child.on('exit', (code) => {
             if (watchers.get(account) === child) watchers.delete(account);
+            hold.forget(account);
             if (stopping || !agents.has(account)) return;
             log(`${account}: watch exited (${code})`);
             // Not for an agent that has gone, whose run the hook ended before

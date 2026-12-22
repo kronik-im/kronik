@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run, jsonLines } from './exec.js';
+import { run, runAsync, jsonLines } from './exec.js';
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';
 
@@ -143,9 +143,13 @@ export async function restrictedEndpoint(account, cli) {
 /** The converse command, as Kronik runs it. */
 export const converseBin = bin;
 
-/** Map of nick to { jid, affiliation, role, presence, status }. */
-export function occupants(account, room) {
-    const list = jsonLines(call(account, 'rooms', 'occupants', room, '--json'));
+/**
+ * Map of nick to { jid, affiliation, role, presence, status }. Rejects while
+ * the daemon isn't in the room (exit 3), and may take long to while it logs in.
+ */
+export async function occupants(account, room) {
+    const args = ['rooms', 'occupants', room, '--json', '--account', account];
+    const list = jsonLines(await runAsync(bin(), args, { env: envFor(account) }));
     return new Map(list.map((o) => [o.nick, o]));
 }
 
