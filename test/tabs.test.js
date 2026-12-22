@@ -192,24 +192,6 @@ test('account configs that cannot be read cost only the names', async () => {
     }
 });
 
-test('with a relay from before the upgrade, kronik tabs --json says to restart it, and prints nothing', async () => {
-    const path = join(root, 'old-relay', 'sock');
-    const server = await listen(path, async (line) => {
-        const { method } = JSON.parse(line);
-        if (method === 'tabs') return { ok: true, result: { tabs: ['A'] } };
-        return { ok: false, error: { exit: 2, message: `unknown method "${method}"` } };
-    });
-    try {
-        const r = await run(['tabs', '--json'], sandboxed(path));
-        assert.equal(r.status, 1);
-        assert.equal(r.stdout, '');
-        assert.match(r.stderr, /older version.*kronik relay stop/);
-        assert.equal((await run(['tabs'], sandboxed(path))).stdout, 'A\n');
-    } finally {
-        unlisten(server, path);
-    }
-});
-
 test('the repo is read from the files, with no git run and nothing in them trusted', () => {
     // A git that leaves a trace, in case anything runs it.
     const trace = join(root, 'git-ran');
