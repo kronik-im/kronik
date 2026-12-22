@@ -1,7 +1,8 @@
 // Which XMPP account each Herdr tab has: one record per tab,
-// tabs/<tab id>.json: { account, at, exited }, with `at` when an agent last
-// started or exited there, in ms, and `exited` true if it was an exit. Herdr
-// keeps a tab's id across its own restarts.
+// tabs/<tab id>.json: { account, at, exited, pane }, with `at` when an agent
+// last started or exited there, in ms, `exited` true if it was an exit, and
+// `pane` where it started, if `kronik sandbox` started it. Herdr keeps a tab's
+// id across its own restarts.
 //
 // A tab gets an account when an agent starts in it, and keeps it until it
 // closes, so that an agent started there again has the same name. When no
@@ -23,6 +24,9 @@ export class NoAccountError extends Error {}
 
 /** The one account asked for has a running agent. */
 export class AccountBusyError extends Error {}
+
+/** Another pane of the tab has an agent, running or starting. */
+export class TabBusyError extends Error {}
 
 const TABS = 'tabs';
 const SEEDED = 'tabs-seeded.json';
@@ -95,7 +99,7 @@ export function withLock(fn, { wait = 15_000 } = {}) {
 }
 
 const records = () => readRecords(TABS).filter(([, r]) => typeof r?.account === 'string');
-const write = (tabId, account, at, exited) => writeState(recordFile(TABS, tabId), { account, at, ...(exited && { exited }) });
+const write = (tabId, account, at, { exited, pane } = {}) => writeState(recordFile(TABS, tabId), { account, at, ...(exited && { exited }), ...(pane && { pane }) });
 const isReservation = (tabId) => tabId.startsWith('reserved-');
 
 /** The account recorded for a tab, or null. `prefix` is that of the tab's workspace, which it must be one of. */
@@ -188,15 +192,48 @@ export function pickAccount(tabId, { ws, accounts, only, now = Date.now() }) {
 export function assignAccount(tabId, { ws, accounts, only, now = Date.now() }) {
     return withLock(() => {
         seed({ accounts });
-        const { account, from } = pickAccount(tabId, { ws, accounts, only, now });
-        if (from) {
-            removeRecord(TABS, from);
-            // Or that tab closing later would log the account out.
-            for (const [pane, p] of readRecords('panes')) if (p?.tab === from) removeRecord('panes', pane);
+        return assign(tabId, { ws, accounts, only, now });
+    });
+}
+
+/**
+ * The same for an agent that is starting in the tab's pane `pane` right now,
+ * which is noted for GRACE_MS, as Herdr doesn't show it yet. Not as a run (see
+ * runs.js): another pane may have the account's running agent, and nothing
+ * would end the run of one that fails to start. With `alone`, throws
+ * TabBusyError when another pane of the tab has an agent, whose account this
+ * one would share or replace.
+ */
+export function startInTab(tabId, { ws, accounts, only, pane, alone, now = Date.now() }) {
+    return withLock(() => {
+        seed({ accounts });
+        const own = accountOfTab(tabId, ws.account_prefix);
+        const last = readState(recordFile(TABS, tabId), null);
+        const starting = (p) => p.pane_id === last?.pane && now - last.at < GRACE_MS;
+        const others = herdr.listPanes().filter((p) => p.tab_id === tabId && p.pane_id !== pane);
+        if (alone && (others.some((p) => p.agent || starting(p)) || (own && unseenAgentPane(own, others, { now })))) {
+            throw new TabBusyError('another pane of this tab has an agent running, or one that just started');
         }
-        write(tabId, account, now);
+        const account = assign(tabId, { ws, accounts, only, pane, now });
+        // A handoff that launched this in the pane knows its start by `at`, and
+        // frees the account at once if the agent fails to start (see noteExited).
+        const run = readState(recordFile('runs', account), null);
+        const launched = last?.account === account && !last.exited && now - last.at < GRACE_MS && pane && run?.pane === pane;
+        if (launched) write(tabId, account, last.at, { pane });
         return account;
     });
+}
+
+/** Call it with the lock. */
+function assign(tabId, { ws, accounts, only, pane, now }) {
+    const { account, from } = pickAccount(tabId, { ws, accounts, only, now });
+    const was = readState(recordFile(TABS, tabId), null)?.account;
+    if (from) removeRecord(TABS, from);
+    // Or a tab closing later would log out an account it no longer has.
+    const left = [from, was && was !== account && tabId].filter(Boolean);
+    for (const [pane, p] of readRecords('panes')) if (left.includes(p?.tab)) removeRecord('panes', pane);
+    write(tabId, account, now, { pane });
+    return account;
 }
 
 let reservations = 0;
@@ -228,7 +265,7 @@ export function reserveAccount(opts) {
 export function noteExited(tabId, { startedAt } = {}) {
     withLock(() => {
         const r = readState(recordFile(TABS, tabId), null);
-        if (r && (startedAt === undefined || r.at === startedAt)) write(tabId, r.account, Date.now(), true);
+        if (r && (startedAt === undefined || r.at === startedAt)) write(tabId, r.account, Date.now(), { exited: true });
     });
 }
 

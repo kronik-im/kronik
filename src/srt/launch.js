@@ -22,6 +22,7 @@ import { HARNESSES, findHarness, grantSkills } from './harness.js';
 import { grantDocker, grantGpg, grantGui, grantSsh, grantToolchain, makeTmp, onPath, protectGit, warnOfOpenX } from './host.js';
 
 const USAGE = 'usage: kronik sandbox <claude|codex|opencode|crush> [workspace-dir] [--] [agent args...]';
+const WORKTREE_SCRIPT = new URL('../../sandbox/worktree.sh', import.meta.url);
 const PROVIDER_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY'];
 // Settings of agent-sandbox.sh that this one has no answer to.
 const ONLY_BWRAP = ['GUI_X11', 'GUI_GPU', 'GUI_PROFILE', 'GUI_PROFILE_COPY', 'GUI_DBUS', 'ALLOW_HERDR'];
@@ -272,7 +273,8 @@ export async function launch(argv, env) {
     const childEnv = agentEnv({ ...ctx, harness });
     // Herdr reads which agent a pane runs from this, on the host's side of it.
     if (env.NO_HERDR_HINT !== '1' && harness !== 'crush') childEnv.HERDR_AGENT = harness;
-    const command = await wrap(SRT, ctx, writeStart(ctx, [program.file, ...agentArgs]));
+    const inWorktree = env.SANDBOX_WORKTREE ? ['/bin/sh', '-c', readFileSync(WORKTREE_SCRIPT, 'utf8'), 'sh', env.SANDBOX_WORKTREE] : [];
+    const command = await wrap(SRT, ctx, writeStart(ctx, [...inWorktree, program.file, ...agentArgs]));
     try {
         return await runSandboxed(command, childEnv);
     } finally {

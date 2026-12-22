@@ -87,6 +87,11 @@ opt-ins from a `sandbox` block in the config: one at the top for every
 workspace, and one per workspace, whose lists add to the top one's.
 `kronik setup` adds a block for the current workspace (or the one named).
 
+`kronik sandbox claude -w` (or with another harness) starts it in the git
+worktree named after the agent, as a handoff does, so each agent's worktree
+stays set up between sessions. To go back to a particular one, name its agent:
+`kronik sandbox claude -w gizmo`.
+
 ```json
 {
   "sandbox": { "allow": ["gui", "ssh"], "ref_dirs": ["~/bin"] },

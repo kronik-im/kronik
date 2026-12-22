@@ -54,10 +54,16 @@ Commands:
                                          give a worktree with --repo. Goes only
                                          with --repo, --model and --dry-run
                       --dry-run          print what would be started
-  sandbox <harness> [-- args]
+  sandbox <harness> [-w [<name>]] [-- args]
                     Start an agent in this tab inside Kronik's sandbox,
                     with its XMPP account and Kronik's relay, set up by the
-                    workspace's sandbox block in Kronik's config
+                    workspace's sandbox block in Kronik's config. With -w
+                    (--worktree), in the git worktree named after the agent,
+                    made if it isn't there. With an agent's name, the tab
+                    becomes that agent, unless it runs in another tab. Any
+                    other name is just the worktree's. Kronik reads
+                    options up to a --, and the rest is the harness's,
+                    which starts in the worktree (relative paths too)
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
                     in Kronik's config, so its agents start sandboxed
@@ -169,9 +175,9 @@ try {
             break;
         }
         case 'sandbox': {
-            if (!args.length) fail('usage: kronik sandbox <harness> [-- args]', 2);
-            const { file, argv, env, warnings } = await sandboxCommand(args);
-            for (const w of warnings) console.error(`kronik sandbox: ${w}`);
+            if (!args.length) fail('usage: kronik sandbox <harness> [-w [<name>]] [-- args]', 2);
+            const { file, argv, env, warnings, notice } = await sandboxCommand(args);
+            for (const w of [...warnings, notice].filter(Boolean)) console.error(`kronik sandbox: ${w}`);
             process.execve(file, argv, env);
             break;
         }

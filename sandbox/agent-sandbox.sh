@@ -70,6 +70,9 @@
 #                         two concurrent instances at the same writable dir.
 #                         REF_DIRS and RW_DIRS with a line break in them are
 #                         split at those only, for dirs with spaces: RW_DIRS=$'/a b\n'
+#   SANDBOX_WORKTREE=name start the agent in the workspace's git worktree
+#                         .claude/worktrees/<name>, made in the sandbox if it
+#                         isn't there. The workspace must be a main checkout.
 #   RO_BINDS="p1:p2"      colon-separated files or dirs to mount read-only at
 #                         their own path, without pointing the agent at them as
 #                         REF_DIRS does: sockets' dirs, a tool's code. An exact
@@ -1570,6 +1573,11 @@ if [[ -n "${SANDBOX_PINNED:-}" ]]; then
     exec "$@"' sh "$(( ${#_pins[@]} / 3 ))" "${_pins[@]}" )
 fi
 
+in_worktree=()
+if [[ -n "${SANDBOX_WORKTREE:-}" ]]; then
+  in_worktree=( /bin/sh -c "$(cat "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/worktree.sh")" sh "$SANDBOX_WORKTREE" )
+fi
+
 exec "$BWRAP_COMMAND" \
   --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup \
   --hostname agent-sandbox \
@@ -1592,4 +1600,4 @@ exec "$BWRAP_COMMAND" \
   "${herdr_env[@]}" \
   --chdir "$WORKSPACE" \
   "${binds[@]}" \
-  "${mount_check[@]}" "$AGENT_BIN" "${agent_args[@]}"
+  "${mount_check[@]}" "${in_worktree[@]}" "$AGENT_BIN" "${agent_args[@]}"

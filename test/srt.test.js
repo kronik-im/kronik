@@ -120,6 +120,25 @@ real('grants nest to any depth, each with the mode it asked for', async () => {
     assert.equal(writes(inRoot), '---WW--', inRoot.stderr);
 });
 
+real('SANDBOX_WORKTREE is made in the sandbox, where the hooks, filters and links of the repo can do no harm', async () => {
+    const f = fixture();
+    // As an agent could leave them: a filter that writes outside, and a link.
+    const outside = join(f.home, 'src/other/ran');
+    f.git('config', 'filter.x.smudge', `sh -c 'echo x > ${outside}; cat'`);
+    write(join(f.repo, '.git/info/attributes'), 'file filter=x\n');
+    const options = { harness: 'codex', cwd: f.repo };
+    const r = await run(f, 'pwd; git branch --show-current; echo new > added; git add added && git commit -qm two && echo done', { ...options, env: { SANDBOX_WORKTREE: 'gizmo' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.lines.slice(0, 3), [join(f.repo, '.claude/worktrees/gizmo'), 'worktree-gizmo', 'done']);
+    assert.ok(existsSync(join(f.repo, '.claude/worktrees/gizmo/added')));
+    assert.ok(!existsSync(outside), 'the filter wrote to the host');
+    const target = join(f.home, 'src/empty');
+    mkdirSync(target);
+    symlinkSync(target, join(f.repo, '.claude/worktrees/marvin'));
+    await run(f, 'true', { ...options, env: { SANDBOX_WORKTREE: 'marvin' } });
+    assert.deepEqual(readdirSync(target), [], 'the checkout went through the link');
+});
+
 real("git works in a worktree, with nothing of SRT's in it", async () => {
     const f = fixture();
     const r = await run(

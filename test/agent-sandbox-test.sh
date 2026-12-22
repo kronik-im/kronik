@@ -104,6 +104,17 @@ test_claude_adapter() {
   assert_line "$output" "opus"
 }
 
+test_worktree_is_made_in_the_sandbox() {
+  local state="$TEST_TMP/codex-worktree-state" output
+  mkdir -p "$state"
+  output="$(CODEX_SANDBOX_HOME="$state" SANDBOX_WORKTREE=gizmo run_agent codex "$TEST_TMP/workspace")"
+  assert_sequence "$output" sh gizmo "$TEST_TMP/bin/codex"
+  assert_line "$output" 'cd "$dir" || exit 1'
+  [[ ! -e "$TEST_TMP/workspace/.claude/worktrees" ]] || fail "the worktree was made on the host"
+  output="$(CODEX_SANDBOX_HOME="$state" run_agent codex "$TEST_TMP/workspace")"
+  assert_not_line "$output" 'cd "$dir" || exit 1'
+}
+
 test_codex_adapter() {
   local state="$TEST_TMP/codex-state" output
   mkdir -p "$state"
@@ -1116,6 +1127,7 @@ test_codex_fork_and_review() {
 
 test_claude_adapter
 test_codex_adapter
+test_worktree_is_made_in_the_sandbox
 test_opencode_adapter
 test_crush_adapter
 test_mounts_and_no_skip
