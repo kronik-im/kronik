@@ -16,7 +16,7 @@ import * as converse from './converse.js';
 import { allAgents, paneForAccount, tabsOf, labelsOf } from './agents.js';
 import { assignRunning } from './accounts.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath } from './config.js';
-import { relayReason, candidate, senderGone, formatForPane } from './relay-rules.js';
+import { relayReason, candidate, senderGone, senderNoMember, formatForPane } from './relay-rules.js';
 import { createHold } from './hold.js';
 import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
 import { enqueue, flush, pending } from './queue.js';
@@ -308,6 +308,7 @@ export async function runRelay() {
             ctx.delegates = new Set([...delegatesOf(account)].map((a) => jids.get(a)).filter(Boolean));
         }
         const why = relayReason(msg, ctx);
+        const stranger = senderNoMember(msg, ctx);
         if (why) enqueue(account, msg.id, formatForPane(msg, ctx), { postedAt: why === 'dm' ? undefined : msg.time });
         setJudged(account, msg.id);
         if (why) {
@@ -315,6 +316,9 @@ export async function runRelay() {
             tryDeliver(agent);
         } else if (senderGone(msg, ctx)) {
             log(`${account}: dropped ${msg.id} from ${msg.nick ?? msg.from}, who has left ${msg.conversation}: sender not verified`);
+        } else if (stranger) {
+            const who = `${msg.nick ?? msg.from}${stranger.jid ? ` (${stranger.jid})` : ''}`;
+            log(`${account}: dropped ${msg.id} from ${who} in ${msg.conversation}: not a member (affiliation ${stranger.affiliation ?? 'unknown'})`);
         }
     };
 

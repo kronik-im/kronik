@@ -206,6 +206,7 @@ test('what was posted while the daemon was down waits until it has joined the ro
     assert.deepEqual(await world.relay('m4]'), inOrder);
     assert.equal(world.lookups(), 2, 'one lookup for all of them, each time');
     assert.match(world.log(), /dropped m1 from left, who has left/);
+    assert.match(world.log(), /dropped m2 from guest \(guest@example\.org\) in \S+: not a member \(affiliation none\)/);
 });
 
 test('a relay that restarts goes on with the messages it held, once each', async () => {
