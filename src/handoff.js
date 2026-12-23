@@ -578,7 +578,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         if (!jid) throw new Error(`the converse accounts don't say what ${account}'s JID is, so it can't join a breakout room`);
         let opened;
         try {
-            opened = await openBreakout({ room: cfg.room, asker, agent: { account, nick, jid }, owner: cfg.owner, about: opts.ref });
+            opened = await openBreakout({ jid: breakout, asker, agent: { account, nick, jid }, owner: cfg.owner, about: opts.ref });
         } catch (e) {
             throw new Error(`couldn't open the breakout room ${breakout}: ${e.message}`);
         }

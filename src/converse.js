@@ -175,15 +175,19 @@ const BREAKOUT_SETTINGS = ['membersonly=true', 'whois=anyone', 'persistentroom=t
 
 /**
  * Create a breakout room, owned by the account and joined as nick, with these
- * JIDs as members. A room that exists already is left as it is. Creating a
- * room takes full access, so this works only outside a sandbox.
+ * JIDs as members. A room that exists already is left as it is, whoever owns
+ * it: { created: false }. Creating a room takes full access, so this works
+ * only outside a sandbox.
  */
 export const createRoom = (account, room, { nick, members = [] }) =>
-    call(
-        account,
-        'rooms', 'create', room, '--nick', nick,
-        ...BREAKOUT_SETTINGS.flatMap((s) => ['--set', s]),
-        ...members.flatMap((jid) => ['--member', jid]),
+    JSON.parse(
+        call(
+            account,
+            'rooms', 'create', room, '--nick', nick,
+            ...BREAKOUT_SETTINGS.flatMap((s) => ['--set', s]),
+            ...members.flatMap((jid) => ['--member', jid]),
+            '--json',
+        ),
     );
 
 /**

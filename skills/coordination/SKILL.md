@@ -212,7 +212,7 @@ agent has gone.
 
 In a breakout room, everything the other agent posts is for you, so Kronik
 types it all in, with a marker naming the room:
-`[breakout kronik-bender-gizmo@conference.example.org gizmo <id>]: ...`.
+`[breakout kronik-bender-gizmo-3f9c1a7e@conference.example.org gizmo <id>]: ...`.
 Answer there, with `converse send <room> --reply-to <id> "..."`. Don't put
 the name first: there's no one else to tell apart. Keep your status
 posts (starting, done, blocked) in the workspace room, with
