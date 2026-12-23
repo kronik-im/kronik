@@ -8,24 +8,49 @@
 // keeps a file for each room it opened, breakouts/<jid>.json, and closes one
 // once either of its agents has gone.
 
-import { randomBytes } from 'node:crypto';
+import { activity } from './activity.js';
 import * as converse from './converse.js';
-import { writeState, recordFile, readRecords, removeRecordIfSame } from './config.js';
+import { readState, writeState, recordFile, readRecords, removeRecordIfSame } from './config.js';
 import { runSince } from './runs.js';
 
 const DIR = 'breakouts';
 // An agent that was just handed work isn't running yet: leave its room alone
 // for a while, rather than close it before the agent starts.
 export const GRACE_MS = 5 * 60_000;
+// How many names to try for a new room.
+const TRIES = 3;
+
+class RoomExists extends Error {}
 
 /**
- * A JID for a breakout room for two agents of a workspace room, a new one each
- * time. Once a room is destroyed, a client that rejoins it makes it again,
- * owned by its user and open to anyone, so an address is never used twice.
+ * A JID for a breakout room for two agents of a workspace room, a random one
+ * each time. Once a room is destroyed, a client that rejoins it makes it
+ * again, owned by its user and open to anyone, so a room that exists is never
+ * used: openNewBreakout tries another name.
  */
 export function breakoutRoom(room, askerNick, nick) {
     const at = room.lastIndexOf('@');
-    return `${room.slice(0, at)}-${askerNick}-${nick}-${randomBytes(4).toString('hex')}@${room.slice(at + 1)}`.toLowerCase();
+    return `${room.slice(0, at)}-${askerNick}-${nick}-${activity()}@${room.slice(at + 1)}`.toLowerCase();
+}
+
+/**
+ * Open a breakout room beside the workspace room `room`, as openBreakout does,
+ * under a name that is free. `newName` gives a JID to try. Returns
+ * { jid, inviteError }.
+ */
+export async function openNewBreakout({
+    room,
+    newName = () => breakoutRoom(room, opts.asker.nick, opts.agent.nick),
+    ...opts
+}) {
+    for (let left = TRIES - 1; ; left--) {
+        const jid = newName();
+        try {
+            return { jid, ...(await openBreakout({ ...opts, jid })) };
+        } catch (e) {
+            if (!(e instanceof RoomExists) || !left) throw new Error(`${jid}: ${e.message}`, { cause: e });
+        }
+    }
 }
 
 /**
@@ -36,6 +61,8 @@ export function breakoutRoom(room, askerNick, nick) {
  * room working, so it doesn't fail the rest. Throws if the room exists already.
  */
 export async function openBreakout({ jid, asker, agent, owner, about, now = Date.now() }) {
+    // The relay still has to close that one, and goes by its record.
+    if (readState(recordFile(DIR, jid), null)) throw new RoomExists('an earlier breakout room has that name');
     // Noted first, so that the relay closes the room if the join fails.
     const record = { owner: asker.account, members: [agent.account], at: now };
     writeState(recordFile(DIR, jid), record);
@@ -63,7 +90,7 @@ export async function openBreakout({ jid, asker, agent, owner, about, now = Date
         // Whoever made it may not have made the agents members, and the relay
         // would drop what they write there.
         removeRecordIfSame(DIR, jid, record);
-        throw new Error('it exists already, and Kronik did not set it up');
+        throw new RoomExists('it exists already, and Kronik did not set it up');
     }
     // The agent is a new one, so rooms its account was in were an earlier
     // agent's. The relay can't tell, since the account is live.

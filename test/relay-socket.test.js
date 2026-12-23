@@ -462,12 +462,14 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     writeFileSync(
         join(bin, 'converse'),
         `#!/usr/bin/env node\nconst a = process.argv.slice(2).join(' ');\n` +
-            `if (a.startsWith('rooms create')) console.log(JSON.stringify({ created: true }));\n` +
+            // The first name is taken.
+            `const taken = ${JSON.stringify(join(root, 'taken'))}, fs = require('fs');\n` +
+            `if (a.startsWith('rooms create')) { console.log(JSON.stringify({ created: fs.existsSync(taken) })); fs.writeFileSync(taken, ''); }\n` +
             `else if (a.startsWith('accounts')) for (const x of ${JSON.stringify(accounts)}) console.log(JSON.stringify(x));\n`,
     );
     const asked = Date.now();
     const { output } = await handoff({ ref: 'PR 2', breakout: true }, () => fromAgent('test-tab-1'));
-    const [, breakout] = output.match(/breakout room (test-tab-1-gizmo-[0-9a-f]{8}@muc\.example\.org)$/);
+    const [, breakout] = output.match(/breakout room (test-tab-1-gizmo-[a-z]+-[a-z]+-[a-z]+@muc\.example\.org)$/);
     assert.ok(runSince('test-tab-2') >= asked && runSince('test-tab-2') < asked + 2000, 'its run starts with the handoff, not once it is up');
     assert.equal(delegatesOf('test-tab-2').size, 0);
     assert.deepEqual(pending('test-tab-2'), []);

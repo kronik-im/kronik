@@ -19,7 +19,9 @@ writeFileSync(
 chmodSync(bin, 0o755);
 process.env.KRONIK_CONVERSE_BIN = bin;
 
-const { breakoutRoom, openBreakout, breakoutsOf, closeBreakouts, GRACE_MS } = await import('../src/breakout.js');
+const { breakoutRoom, openBreakout, openNewBreakout, breakoutsOf, closeBreakouts, GRACE_MS } = await import('../src/breakout.js');
+const { VERBS, NOUNS, ADVERBS } = await import('../src/activity.js');
+const { nameList } = await import('../src/names.js');
 const { beginRun, endRuns } = await import('../src/runs.js');
 const { readState, writeState, recordFile, readRecords, removeRecord } = await import('../src/config.js');
 const record = (jid) => readState(recordFile('breakouts', jid), null);
@@ -29,10 +31,19 @@ const takeCalls = () => {
     return out;
 };
 
-test('a breakout room is named after the workspace room and both agents, and no name is used twice', () => {
+test('a breakout room is named after the workspace room, both agents and an activity', () => {
     const name = () => breakoutRoom('Kronik@conference.example.org', 'tab-1', 'tab-3');
-    assert.match(name(), /^kronik-tab-1-tab-3-[0-9a-f]{8}@conference\.example\.org$/);
-    assert.notEqual(name(), name());
+    assert.match(name(), /^kronik-tab-1-tab-3-[a-z]+ing-[a-z]+s-[a-z]+ly@conference\.example\.org$/);
+    assert.ok(new Set(Array.from({ length: 20 }, name)).size > 1);
+});
+
+test('the words of an activity are plain, and no agent is called one', () => {
+    const agents = new Set(nameList({}));
+    for (const [words, form] of [[VERBS, /^[a-z]+ing$/], [NOUNS, /^[a-z]+s$/], [ADVERBS, /^[a-z]+ly$/]]) {
+        assert.equal(new Set(words).size, words.length, 'none twice');
+        assert.ok(words.length >= 60);
+        for (const w of words) assert.ok(form.test(w) && !agents.has(w), w);
+    }
 });
 
 test('opening one creates it as the asker, with the other agent and the user as members, and joins the other', async () => {
@@ -233,6 +244,63 @@ test("a room that exists already fails the handoff, and isn't touched or noted",
     }
     assert.equal(takeCalls().length, 1, 'only the create');
     assert.equal(record('ws-a-b@c.org'), null);
+});
+
+test('another name is tried when a room exists, a few times, and not for any other failure', async () => {
+    const stub = readFileSync(bin, 'utf8');
+    const once = join(dir, 'created-once');
+    const open = () =>
+        openNewBreakout({ room: 'n@c.org', asker: { account: 'acc-n', nick: 'a' }, agent: { account: 'acc-m', nick: 'b', jid: 'acc-m@c.org' } });
+    const onCreate = (then) => writeFileSync(bin, `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in "rooms create"*) ${then};; esac\n`);
+    const creates = () => takeCalls().filter((c) => c.startsWith('rooms create')).map((c) => c.split(' ')[2]);
+    writeFileSync(calls, '');
+    try {
+        onCreate(`if [ -e ${once} ]; then echo '{"created":true}'; else touch ${once}; echo '{"created":false}'; fi`);
+        const { jid } = await open();
+        const tried = creates();
+        assert.equal(tried.length, 2);
+        assert.equal(tried[1], jid);
+        assert.deepEqual(breakoutsOf('acc-m'), new Set([jid]), 'the room that existed is not noted');
+        onCreate(`echo '{"created":false}'`);
+        await assert.rejects(open(), /^Error: n-a-b-\S+@c\.org: it exists already/);
+        assert.equal(creates().length, 3);
+        onCreate('echo refused >&2; exit 1');
+        await assert.rejects(open(), /refused/);
+        assert.equal(creates().length, 1);
+    } finally {
+        writeFileSync(bin, stub);
+        for (const jid of breakoutsOf('acc-m')) removeRecord('breakouts', jid);
+    }
+});
+
+test('the name of a room that is still to be closed is not used, and its record kept', async () => {
+    const old = { owner: 'acc-x', members: ['acc-y'], at: 1 };
+    writeState(recordFile('breakouts', 'ws-old@c.org'), old);
+    writeFileSync(calls, '');
+    await assert.rejects(openFor('ws-old@c.org', 'acc-b'), /an earlier breakout room has that name/);
+    assert.equal(readFileSync(calls, 'utf8'), '');
+    assert.deepEqual(record('ws-old@c.org'), old);
+    removeRecord('breakouts', 'ws-old@c.org');
+});
+
+test('another name is tried when a room that is still to be closed has the first', async () => {
+    const old = { owner: 'acc-x', members: ['acc-y'], at: 1 };
+    writeState(recordFile('breakouts', 'n-old@c.org'), old);
+    writeFileSync(calls, '');
+    const names = ['n-old@c.org', 'n-new@c.org'];
+    try {
+        const { jid } = await openNewBreakout({
+            newName: () => names.shift(),
+            asker: { account: 'acc-n', nick: 'a' },
+            agent: { account: 'acc-m', nick: 'b', jid: 'acc-m@c.org' },
+        });
+        assert.equal(jid, 'n-new@c.org');
+        assert.deepEqual(takeCalls().filter((c) => c.startsWith('rooms create')).map((c) => c.split(' ')[2]), ['n-new@c.org']);
+        assert.deepEqual(record('n-old@c.org'), old);
+        assert.deepEqual(breakoutsOf('acc-m'), new Set(['n-new@c.org']));
+    } finally {
+        for (const jid of ['n-old@c.org', 'n-new@c.org']) removeRecord('breakouts', jid);
+    }
 });
 
 test("the relay closes the rooms of an account's earlier agent once a new one has it", async () => {
