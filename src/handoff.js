@@ -17,9 +17,10 @@ import { run } from './exec.js';
 import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
 import { accountNamed, agentForAccount, ownPaneAgent, isVacated, noteStarted, titleOf } from './agents.js';
+import { nextAccount, withAccount } from './new-accounts.js';
 import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
-import { accountNumber, composeLabel, nickFor, MAX_LABEL_TEXT } from './naming.js';
+import { agentName, composeLabel, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openBreakout } from './breakout.js';
 import { giveTitle, noteTitle } from './titles.js';
 
@@ -466,10 +467,15 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
         checkSession(resume, cwd, bundled ? { ...sandboxSettings(config, ws.label)?.env, ...process.env } : { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, { sandboxed: bundled });
     }
     const only = resume ? worktreeAccount(cwd, { ws, accounts }) : null;
-    // A pane keeps its account, so one that has another isn't used again here.
-    const usable = (id, tab) => isVacated(id, tab) && (!only || accountOfPane(id, ws.account_prefix) === only);
+    // A pane keeps its account, so one that has another isn't used again here,
+    // nor one whose account's config can't be read.
+    const usable = (id, tab) => {
+        const own = accountOfPane(id, ws.account_prefix);
+        return isVacated(id, tab) && (!only || own === only) && !(own && converse.accountRole(ws.account_prefix, own, accounts) === 'unreadable');
+    };
     const reuse = findEmptyTab(tabs, panes, usable);
-    const claim = claimAccount(reuse?.pane ?? null, { ws, accounts, dryRun, only });
+    let claim;
+    ({ result: claim, accounts } = await claimAccount(reuse?.pane ?? null, { config, ws, accounts, dryRun, only }));
     try {
         return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, reuse, since });
     } catch (e) {
@@ -483,11 +489,24 @@ async function start(opts, { config, workspace, ws, accounts, asker, cwd, untrus
 }
 
 /**
- * The new agent's account: { account, give, release }. `give(paneId)`, just
+ * The new agent's account, made if none is free: { result: { account, give,
+ * release }, accounts }, with the accounts there are by then. `give(paneId)`, just
  * before the launch, makes it a new pane's, and `release()` frees it if that
  * never came. A dry run takes none. `only` is the one account it may be, if set.
  */
-function claimAccount(paneId, { ws, accounts, dryRun, only }) {
+async function claimAccount(paneId, { config, ws, accounts, dryRun, only }) {
+    const claim = (accounts) => claimFrom(accounts, paneId, { ws, dryRun, only });
+    if (!dryRun) return withAccount(claim, { config, ws, accounts });
+    try {
+        return { result: claim(accounts), accounts };
+    } catch (e) {
+        const name = e instanceof NoAccountError ? nextAccount({ config, ws, accounts }) : null;
+        if (!name) throw e;
+        throw new NoAccountError(`no XMPP account of "${ws.label}" is free, so this would first make ${name}`);
+    }
+}
+
+function claimFrom(accounts, paneId, { ws, dryRun, only }) {
     if (!dryRun && !paneId) {
         const r = reserveAccount({ ws, accounts, only });
         let given = false;
@@ -518,7 +537,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const { harness = 'claude', worktree = true, dryRun } = opts;
     const sender = asker?.nick ?? 'another agent';
     const cfg = converse.accountConfig(account, accounts);
-    const nick = nickFor(accountNumber(ws.account_prefix, account), cfg.nick);
+    const nick = agentName(ws.account_prefix, account, cfg.nick);
     if (opts.breakout && !(asker && cfg.room)) {
         throw new UsageError(
             asker ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',

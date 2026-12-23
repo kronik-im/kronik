@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run, runAsync, jsonLines } from './exec.js';
+import { accountNumber, inOrder, nameInAccount } from './naming.js';
+import { onPath, run, runAsync, jsonLines } from './exec.js';
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';
 
@@ -22,6 +23,8 @@ function envFor(account) {
 }
 const call = (account, ...args) =>
     run(bin(), account ? [...args, '--account', account] : args, { env: envFor(account) });
+
+const callAsync = (account, args, opts) => runAsync(bin(), [...args, '--account', account], { env: envFor(account), ...opts });
 
 /** The configured accounts: [{ name, config, jid }]. */
 export const listAccounts = () => jsonLines(run(bin(), ['accounts', '--json'], { env: envFor('-') }));
@@ -80,6 +83,7 @@ export function accountConfig(account, accounts = visibleAccounts()) {
     return {
         name: a.name,
         jid: a.jid,
+        mode: cfg.mode ?? null,
         nick: (typeof cfg.nick === 'string' ? cfg.nick.trim() : null) || fallback,
         owner: cfg.owner ?? null,
         // Not a pattern, such as the one that lets it into breakout rooms.
@@ -87,6 +91,29 @@ export function accountConfig(account, accounts = visibleAccounts()) {
         restrictedDir: cfg.restricted_dir ?? null,
     };
 }
+
+/**
+ * What the account `name` is to a workspace: 'agent', its agent's; 'unset',
+ * named like one, but its "mode" isn't "bot" or its "nick" isn't that name;
+ * 'unreadable', named like one, and its config can't be read; or null, none
+ * of its agents'. The user's own "kronik-admin" is told by its mode.
+ */
+export function accountRole(prefix, name, accounts) {
+    if (accountNumber(prefix, name) !== null) return 'agent';
+    const agent = nameInAccount(prefix, name);
+    if (!agent) return null;
+    try {
+        const cfg = accountConfig(name, accounts);
+        if (!cfg || cfg.mode === 'as_user') return null;
+        return cfg.mode === 'bot' && cfg.nick === agent ? 'agent' : 'unset';
+    } catch {
+        return 'unreadable';
+    }
+}
+
+/** The names of a workspace's agent accounts among `accounts`, in the order they are given out. */
+export const agentAccounts = (prefix, accounts) =>
+    inOrder(prefix, accounts.map((a) => a.name).filter((name) => accountRole(prefix, name, accounts) === 'agent'));
 
 export const send = (account, to, text) => call(account, 'send', to, text);
 
@@ -101,20 +128,88 @@ export const startDaemon = (account) => call(account, 'daemon', 'start');
 export const runningDaemons = () =>
     new Map(jsonLines(run(bin(), ['daemon', 'status', '--all', '--json'], { env: envFor('-') })).map((d) => [d.account, Date.parse(d.started)]));
 
+/** An account's daemon runs, but can't log in. */
+export class LoginError extends Error {}
+
 /** Start an account's daemon if need be, and wait until it has logged in. */
 export async function connected(account, { wait = 20_000, every = 500 } = {}) {
     for (const end = Date.now() + wait; ; await new Promise((r) => setTimeout(r, every))) {
-        const s = JSON.parse(call(account, 'daemon', 'start', '--json'));
+        const s = JSON.parse(await callAsync(account, ['daemon', 'start', '--json']));
         if (s.connected && s.authenticated !== false) return;
-        if (Date.now() >= end) throw new Error(`the converse account "${account}" can't log in; see: converse daemon status --account ${account}`);
+        if (Date.now() >= end) throw new LoginError(`the converse account "${account}" can't log in; see: converse daemon status --account ${account}`);
+    }
+}
+
+export const stop = (account) => callAsync(account, ['daemon', 'stop']);
+
+/** The config file of an account. */
+export function configOf(account) {
+    const a = listAccounts().find((x) => x.name === account);
+    if (!a) throw new Error(`there is no converse account "${account}"`);
+    return a.config;
+}
+
+/** Why the server refused, as converse names it with --json ("conflict"), or null. */
+export function conditionOf(e) {
+    try {
+        return JSON.parse(e.stdout).error.condition ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/** An invite, as its token, to register the account `username` on the server of `account`, which must let it. */
+export const createInvite = async (account, username) =>
+    JSON.parse(await callAsync(account, ['invites', 'create', username, '--json'])).token;
+
+/** Register a configured account. Its password is made up, and kept in the keyring, unless it has one. */
+export const registerAccount = (account, token) => callAsync(account, ['accounts', 'register', '--token', token, '--json'], { timeout: 60_000 });
+
+/** Make a JID a member of a room the account owns, and change nothing else there. False when it is banned. */
+export async function addMember(account, room, jid) {
+    const input = JSON.stringify({ affiliations: { member: [jid] } });
+    const { kept = [] } = JSON.parse(await callAsync(account, ['rooms', 'config', 'set', room, '--file', '-', '--json'], { input }));
+    return !kept.some((k) => k.affiliation === 'outcast');
+}
+
+/** converse's own client module, next to the command at `cli`. */
+const clientPath = (cli) => createRequire(realpathSync(cli)).resolve('@converse/daemon/client');
+const clientModule = (cli) => import(pathToFileURL(clientPath(cli)).href);
+const cliPath = () => onPath(bin(), process.env.PATH) ?? bin();
+
+/** Throw when {@link approveContact} would find no client module, as beside a wrapper script or a version manager's shim. */
+export function checkClient() {
+    try {
+        clientPath(cliPath());
+    } catch {
+        throw new Error(`${cliPath()} isn't in converse's own package, so it may be a wrapper; set KRONIK_CONVERSE_BIN to the path of the converse command that it runs`);
+    }
+}
+
+/**
+ * Put a JID on an agent account's roster, and accept its subscription request
+ * before it comes. The command would connect with the restricted access an
+ * agent has, which may not do this.
+ */
+export async function approveContact(account, jid, { timeout = 30_000 } = {}) {
+    const { connect } = await clientModule(cliPath());
+    const client = await connect({ access: 'full', env: { ...envFor(account), CONVERSE_ACCOUNT: account } });
+    let timer;
+    const late = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer in ${timeout / 1000}s`)), timeout);
+    });
+    try {
+        await Promise.race([client.request('contacts.add', { jid, approve: true }), late]);
+    } finally {
+        clearTimeout(timer);
+        client.close();
     }
 }
 
 /** Start the daemon as needed and verify its restricted endpoint with the installed Converse client. */
 export async function restrictedEndpoint(account, cli) {
     const env = { ...envFor(account), CONVERSE_ACCOUNT: account };
-    const module = createRequire(realpathSync(cli)).resolve('@converse/daemon/client');
-    const { connect, loadConfig } = await import(pathToFileURL(module).href);
+    const { connect, loadConfig } = await clientModule(cli);
     const config = loadConfig(env);
     // Leave time for the bundled launcher to start the harness before handoff's deadline.
     let timer;

@@ -52,15 +52,17 @@ script(
 );
 
 const { assignAccount, assignRunning, accountOfPane, freePanes, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInPane } = await import('../src/accounts.js');
-const { allAgents, agentForPane, paneForAccount } = await import('../src/agents.js');
+const { accountNamed, allAgents, agentForPane, paneForAccount } = await import('../src/agents.js');
 const { writeState, recordFile, readRecords } = await import('../src/config.js');
 const { delegatesOf } = await import('../src/runs.js');
-const { nameList, planNames, agentNames } = await import('../src/names.js');
+const { nameList, planNames } = await import('../src/names.js');
+const { agentAccounts } = await import('../src/converse.js');
+const { userAccount } = await import('../src/account-files.js');
 
 const setAccounts = (nicks) => {
     const list = Object.entries(nicks).map(([name, nick]) => {
         const config = join(root, `${name}.json`);
-        writeFileSync(config, JSON.stringify({ jid: `${name}@x.org`, nick, password: 'kept', policy: { rooms: ['r@c.x.org'] } }), { mode: 0o600 });
+        writeFileSync(config, JSON.stringify({ jid: `${name}@x.org`, nick, mode: 'bot', password: 'kept', policy: { rooms: ['r@c.x.org'] } }), { mode: 0o600 });
         return { name, config, jid: `${name}@x.org` };
     });
     writeFileSync(listed, JSON.stringify(list));
@@ -282,30 +284,74 @@ test("kronik's own names keep the rules, and others must", () => {
     assert.throws(() => nameList({ names: 'gizmo' }), /must be a list/);
 });
 
-test('every agent account gets a name no other has, and keeps the one it has', () => {
-    const config = { workspaces: { A: {}, B: { account_prefix: 'b' } }, names: ['bender', 'gizmo', 'jeeves', 'marvin'] };
-    const nicks = { jc: 'jeeves', 'a-tab-1': 'bender', 'a-tab-2': 'tab-2', 'b-tab-1': 'bender', 'c-tab-1': 'tab-1' };
-    const all = Object.keys(nicks).map((name) => ({ name }));
-    assert.deepEqual(planNames(config, all, (a) => nicks[a]), [
-        { account: 'a-tab-1', name: 'bender' },
-        { account: 'a-tab-2', name: 'gizmo', was: 'tab-2' },
-        { account: 'b-tab-1', name: 'marvin', was: 'bender' },
-    ]);
-    assert.throws(() => planNames({ ...config, names: ['gizmo'] }, all, (a) => nicks[a]), /more agent accounts than names/);
+test('an account has the name in its own; one with a number has its nick, if no other has that', () => {
+    const config = { workspaces: { A: {}, B: { account_prefix: 'b' } }, names: ['bender', 'gizmo', 'yoda', 'marvin', 'kitt', 'groot', 'sagan', 'hawking'] };
+    const nicks = { jc: 'yoda', 'a-tab-1': 'bender', 'a-tab-2': 'tab-2', 'b-tab-1': 'bender', 'b-tab-2': 'kitt', 'c-tab-1': 'tab-1' };
+    accounts = setAccounts({ 'a-kitt': 'kitt', 'a-groot': 'other' });
+    const all = [...accounts, ...Object.keys(nicks).map((name) => ({ name }))];
+    const nickOf = (a) => nicks[a] ?? null;
+    assert.deepEqual(planNames(config, all, nickOf), {
+        agents: [
+            { account: 'a-tab-1', name: 'bender' },
+            { account: 'a-tab-2', name: 'gizmo', was: 'tab-2' },
+            { account: 'a-kitt', name: 'kitt' },
+            { account: 'b-tab-1', name: 'marvin', was: 'bender' },
+            { account: 'b-tab-2', name: 'sagan', was: 'kitt' },
+        ],
+        free: ['hawking'],
+    });
 });
 
-test('names are written to the converse configs only with assign, leaving the rest', () => {
-    accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'tab-2', 'other-tab-1': 'tab-1' });
-    const file = accounts[1].config;
-    const before = readFileSync(file, 'utf8');
-    assert.deepEqual(agentNames().plan.map((p) => p.name), ['bender', 'gizmo']);
-    assert.equal(readFileSync(file, 'utf8'), before);
-    agentNames({ assign: true });
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...JSON.parse(before), nick: 'gizmo' });
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(JSON.parse(readFileSync(accounts[2].config, 'utf8')).nick, 'tab-1', 'a workspace not configured');
-    assert.equal(readFileSync(calls, 'utf8'), 'daemon stop --account test-tab-2\n');
-    assert.deepEqual(agentNames({ assign: true }).plan, [{ account: 'test-tab-1', name: 'bender' }, { account: 'test-tab-2', name: 'gizmo' }]);
+test("an account of the user's own that is named like an agent's is not one", () => {
+    accounts = setAccounts({ 'test-admin': 'admin', 'test-yoda': 'yoda', 'test-kitt': 'other', 'test-tab-2': 'gizmo', 'test-groot': 'groot' });
+    const mode = (i, mode) => writeFileSync(accounts[i].config, JSON.stringify({ ...JSON.parse(readFileSync(accounts[i].config, 'utf8')), mode }));
+    mode(0, 'as_user');
+    writeFileSync(accounts[4].config, 'not json');
+    assert.deepEqual(agentAccounts('test', accounts), ['test-tab-2', 'test-yoda']);
+
+    // Nor is it ever given out, found by name, or taken for an agent's when it is the user's.
+    setWorld([['w1:t1', 'x', 'claude'], ['w1:t2', 'x', 'claude'], ['w1:t3', 'x', 'claude']]);
+    const ws = { label: 'Test', account_prefix: 'test' };
+    assert.deepEqual([1, 2].map((n) => assignAccount(`w1:t${n}p`, { ws, accounts })), ['test-tab-2', 'test-yoda']);
+    assert.throws(() => assignAccount('w1:t3p', { ws, accounts }), NoAccountError);
+    assert.deepEqual(['yoda', 'gizmo', 'admin', 'kitt', 'nobody'].map((name) => accountNamed(name, { ws, accounts })), ['test-yoda', 'test-tab-2', null, null, null]);
+    assert.throws(() => accountNamed('groot', { ws, accounts }), /test-groot is not valid JSON/);
+    assert.equal(userAccount('test-admin', accounts, ['test']).name, 'test-admin');
+    assert.throws(() => userAccount('test-yoda', accounts, ['test']), /is an agent's account/);
+});
+
+test("a pane's agent gets no other name while its account's config can't be read", () => {
+    accounts = setAccounts({ 'test-kitt': 'kitt', 'test-yoda': 'yoda' });
+    setWorld([['w1:t1', 'x']]);
+    const ws = { label: 'Test', account_prefix: 'test' };
+    assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-kitt');
+    const good = readFileSync(accounts[0].config, 'utf8');
+    writeFileSync(accounts[0].config, '{');
+    assert.throws(() => assignAccount('w1:t1p', { ws, accounts }), /config of test-kitt is not valid JSON/);
+    // Another one asked for by name is no matter of that.
+    assert.equal(pickAccount('w1:t1p', { ws, accounts, only: 'test-yoda' }).account, 'test-yoda');
+    writeFileSync(accounts[0].config, good);
+    assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-kitt');
+});
+
+test("no new account gets the JID of one of the user's, and a name two accounts have is noticed", () => {
+    const config = { workspaces: { A: {}, B: {} }, names: ['bender', 'gizmo', 'kitt', 'yoda', 'groot'] };
+    accounts = setAccounts({ me: 'groot', 'a-kitt': 'kitt', 'b-kitt': 'kitt', 'b-groot': 'groot', 'b-yoda': 'yoda' });
+    accounts[0].jid = 'A-Bender@example.org';
+    const { agents, free } = planNames(config, accounts, (a) => (a === 'me' ? 'groot' : null));
+    assert.deepEqual(free, ['gizmo']);
+    assert.deepEqual(agents.filter((a) => a.shared).map((a) => a.account), ['a-kitt', 'b-groot', 'b-kitt']);
+    // A numbered account's own JID doesn't take its nick from it.
+    const numbered = [{ name: 'a-tab-1', jid: 'a-bender@example.org' }];
+    assert.deepEqual(planNames(config, numbered, () => 'bender').agents, [{ account: 'a-tab-1', name: 'bender' }]);
+});
+
+test('kronik names lists the names, and what an account without one needs', () => {
+    accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'tab-2', 'test-yoda': 'yoda', 'test-kitt': 'kitt', 'other-tab-1': 'kitt' });
+    const out = execFileSync(process.execPath, [kronik, 'names'], { encoding: 'utf8' }).trim().split('\n');
+    assert.equal(out[0], 'test-tab-1  bender');
+    assert.match(out[1], /^test-tab-2  none, since its nick "tab-2" .*: set "nick" .* to "gizmo"$/);
+    assert.deepEqual(out.slice(2), ['test-kitt  kitt (another account has that name too)', 'test-yoda  yoda']);
 });
 
 test('kronik rename and name use the agent name, whatever the title was', () => {

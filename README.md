@@ -54,16 +54,23 @@ shell of your own (not through an agent), name the workspace by its Herdr
 label, with a room and as many accounts as you'll run agents at once:
 
 ```sh
-kronik setup "Webshop" --room webshop-agents@conference.example.org --tabs 10
+kronik setup "Webshop" --room webshop-agents@conference.example.org --agents 10
 ```
 
 This lists the workspace in `~/.config/kronik/config.json`, writes a converse
-config for each agent account (`webshop-tab-1` and up), and creates the room,
-members only. It then lists the accounts to register, with
-`converse accounts register`. Run it again to repair a setup, or with a higher
-`--tabs` to add accounts: it keeps your own values, and reports those that
-conflict. If the agents' accounts are on another server than yours, give
-`--domain` and `--websocket-url`. `kronik help` lists the other options.
+config for each agent account, named after the agent (`webshop-bender`), creates
+the room, members only, and registers the accounts. Run it again to repair a
+setup, or with a higher `--agents` to add accounts: it keeps your own values,
+and reports those that conflict. `kronik help` lists the other options.
+
+When an agent starts with `kronik sandbox` or `kronik handoff` and no account
+is free, Kronik makes one more, up to `"max_agents"` in the workspace's entry
+(default 10).
+
+Registering takes a server that gives your account invites (XEP-0401). If the
+agents' accounts are on another server than yours, give `--domain`,
+`--websocket-url`, and an account of yours there with `--invites-as`. Without
+invites, Kronik says how to register the accounts by hand.
 
 The config can also be written by hand:
 
@@ -76,11 +83,11 @@ The config can also be written by hand:
 }
 ```
 
-A workspace's agents use the converse accounts named `<account_prefix>-tab-N`
-(the prefix defaults to the label in lowercase). An agent's name is the `nick`
-in its account's converse config, 3 to 8 letters, a to z. To have names of your
-own given out, list them under `"names"` in Kronik's config.
-`kronik names --assign` names accounts you made yourself.
+A workspace's agents use the converse accounts named `<account_prefix>-<name>`
+(the prefix defaults to the label in lowercase), in `bot` mode and with that
+name as their `nick`. A name is 3 to 8 letters, a to z. To have names of your
+own given out, list them under `"names"` in Kronik's config. `kronik names`
+lists those in use.
 
 ### Sandbox
 

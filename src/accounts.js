@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, stateDir, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
-import { accountNumber, accountsOf } from './naming.js';
+import { accountNumber, looksLikeAgents } from './naming.js';
 
 /** Every account of the workspace has an agent, running or starting, or there are none. */
 export class NoAccountError extends Error {}
@@ -29,11 +29,13 @@ export class AccountBusyError extends Error {}
 
 const AGENTS = 'agents';
 const SEEDED = 'agents-seeded.json';
+/** The records of accounts that aren't finished, which no agent gets (see new-accounts.js). */
+export const UNFINISHED = 'unfinished';
 // An agent takes a while to start before Herdr shows it, so an account just
 // given isn't taken back, nor a reservation dropped, for this long.
 export const GRACE_MS = 2 * 60_000;
 
-const alive = (pid) => {
+export const processAlive = (pid) => {
     try {
         process.kill(pid, 0);
         return true;
@@ -77,7 +79,7 @@ export function withLock(fn, { wait = 15_000 } = {}) {
         const pid = holder(lock);
         // One process at a time removes a dead one's lock, and looks again
         // first: another may have done so, and have the lock itself by now.
-        if (pid && !alive(pid) && claim(breaking)) {
+        if (pid && !processAlive(pid) && claim(breaking)) {
             try {
                 if (holder(lock) === pid) rmSync(lock, { force: true });
             } finally {
@@ -97,11 +99,17 @@ export function withLock(fn, { wait = 15_000 } = {}) {
     }
 }
 
+// An agent that was started without Kronik runs already, too late to give it one.
+const MAKES = 'start the agent with `kronik sandbox` or `kronik handoff`, which make an account';
+
 const isReservation = (id) => id.startsWith('reserved-');
 const recordOf = (paneId) => readState(recordFile(AGENTS, paneId), null);
 const records = () => readRecords(AGENTS).filter(([, r]) => typeof r?.account === 'string');
 const write = (paneId, { account, at, exited, pid }) =>
     writeState(recordFile(AGENTS, paneId), { account, at, ...(exited && { exited }), ...(pid && { pid }) });
+
+/** The accounts that aren't finished, by name, with their marks. */
+export const unfinishedAccounts = () => new Map(readRecords(UNFINISHED));
 
 /** The panes that have an account: [[pane id, { account }]]. */
 export const panesWithAccounts = () => records().filter(([id]) => !isReservation(id));
@@ -109,7 +117,7 @@ export const panesWithAccounts = () => records().filter(([id]) => !isReservation
 /** The account recorded for a pane, or null. `prefix` is that of the pane's workspace, which it must be one of. */
 export function accountOfPane(paneId, prefix) {
     const account = recordOf(paneId)?.account;
-    return accountNumber(prefix, account) === null ? null : account;
+    return looksLikeAgents(prefix, account) ? account : null;
 }
 
 /** The id of the pane that has an account, or null. */
@@ -152,10 +160,10 @@ export function hasUnseenAgent(pane, { now = Date.now() } = {}) {
 }
 
 /** The pid of a record, if that process still runs. */
-const livePid = (r) => (r?.pid && alive(r.pid) ? r.pid : undefined);
+const livePid = (r) => (r?.pid && processAlive(r.pid) ? r.pid : undefined);
 
 /**
- * The account to give a pane: its own, else the lowest free one, else that of
+ * The account to give a pane: its own, else the first free one, else that of
  * a pane that closed, else of the pane with no agent that has been unused the
  * longest. Changes nothing:
  * { account, from }, where `from` is the pane it's taken from, if any. With
@@ -164,16 +172,22 @@ const livePid = (r) => (r?.pid && alive(r.pid) ? r.pid : undefined);
 export function pickAccount(paneId, { ws, accounts, only, now = Date.now() }) {
     const prefix = ws.account_prefix;
     const own = paneId && accountOfPane(paneId, prefix);
-    const all = accountsOf(prefix, accounts.map((a) => a.name));
+    // Throws, saying why, rather than give the pane's agent another name.
+    if (own && (!only || only === own) && converse.accountRole(prefix, own, accounts) === 'unreadable') converse.accountConfig(own, accounts);
+    const unfinished = unfinishedAccounts();
+    const every = converse.agentAccounts(prefix, accounts);
+    const all = every.filter((a) => !unfinished.has(a));
     if (own && all.includes(own) && (!only || own === only)) return { account: own, from: null };
     if (only) {
+        if (unfinished.has(only)) throw new Error(`the XMPP account ${only} isn't registered yet; run kronik setup again to finish it`);
         const record = records().find(([, r]) => r.account === only);
         if (record && ['running', 'starting'].includes(accountUse(now)(record))) {
             throw new AccountBusyError(`${only}, whose worktree that is, has an agent running, or one that started in the last ${GRACE_MS / 60_000} minutes`);
         }
         return { account: only, from: record?.[0] ?? null };
     }
-    if (!all.length) throw new NoAccountError(`there is no converse account ${prefix}-tab-N for workspace "${ws.label}"`);
+    if (every.length && !all.length) throw new NoAccountError(`no XMPP account of "${ws.label}" is registered yet; ${MAKES}`);
+    if (!all.length) throw new NoAccountError(`there is no converse account ${prefix}-<name> for an agent of workspace "${ws.label}"; set it up with: kronik setup "${ws.label}" --room <jid> --agents <n>`);
     const taken = records().filter(([, r]) => all.includes(r.account));
     const free = all.find((a) => !taken.some(([, r]) => r.account === a));
     if (free) return { account: free, from: null };
@@ -187,7 +201,7 @@ export function pickAccount(paneId, { ws, accounts, only, now = Date.now() }) {
             `no XMPP account of "${ws.label}" is free: an agent just started in ${tab ? `"${tab.label}"` : 'a new tab'}; try again in two minutes`,
         );
     }
-    throw new NoAccountError(`each of the ${all.length} XMPP accounts of "${ws.label}" has a running agent; close one, or add an account`);
+    throw new NoAccountError(`each of the ${all.length} XMPP accounts of "${ws.label}" has a running agent; close one, or ${MAKES}`);
 }
 
 /**
@@ -266,7 +280,7 @@ export function noteExited(paneId, { startedAt } = {}) {
  * the account for it, until Herdr shows the agent. False if the pane has lost it.
  */
 export function holdAccount(paneId, account, { now = Date.now() } = {}) {
-    const holds = (r) => r?.account === account && !r.exited && now - r.at < GRACE_MS && (!r.pid || alive(r.pid));
+    const holds = (r) => r?.account === account && !r.exited && now - r.at < GRACE_MS && (!r.pid || processAlive(r.pid));
     if (holds(recordOf(paneId))) return true;
     return withLock(() => {
         const r = recordOf(paneId);
