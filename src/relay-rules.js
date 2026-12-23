@@ -62,6 +62,20 @@ export const senderGone = (msg, ctx) =>
     !ctx.occupants?.has(senderNick(msg)) &&
     Boolean(addressed(msg, ctx) || ctx.delegates?.size);
 
+// Whose messages may be relayed: a member's, and the user's.
+const trusted = (occupant, ctx) =>
+    MEMBER_AFFILIATIONS.has(occupant?.affiliation) || Boolean(ctx.owner && occupant && bare(occupant.jid) === bare(ctx.owner));
+
+/**
+ * The occupant who sent a message that is kept from the agent only because
+ * they aren't a member of the room, or null.
+ */
+export function senderNoMember(msg, ctx) {
+    if (candidate(msg, ctx) !== 'room') return null;
+    const occupant = ctx.occupants?.get(senderNick(msg));
+    return occupant && !trusted(occupant, ctx) && addressed(msg, ctx) ? occupant : null;
+}
+
 /**
  * Why a message is relayed to the agent, or null if it isn't.
  *
@@ -80,10 +94,8 @@ export const senderGone = (msg, ctx) =>
 export function relayReason(msg, ctx) {
     const kind = candidate(msg, ctx);
     if (kind !== 'room') return kind;
-    const owner = bare(ctx.owner);
     const occupant = ctx.occupants?.get(senderNick(msg));
-    const fromOwner = owner && occupant && bare(occupant.jid) === owner;
-    if (!fromOwner && !MEMBER_AFFILIATIONS.has(occupant?.affiliation)) return null;
+    if (!trusted(occupant, ctx)) return null;
     return addressed(msg, ctx) ?? (ctx.delegates?.has(bare(occupant.jid)) ? 'delegate' : null);
 }
 

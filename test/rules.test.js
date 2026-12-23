@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { composeLabel, accountNumber, accountsOf, nickFor } from '../src/naming.js';
 import { showFor } from '../src/presence.js';
-import { relayReason, candidate, senderGone, namesNick, formatForPane } from '../src/relay-rules.js';
+import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane } from '../src/relay-rules.js';
 
 test("titles show the agent's name, once, and refuse long text", () => {
     assert.equal(composeLabel('bender', 'PROJ-175/PR 415'), 'bender: PROJ-175/PR 415');
@@ -98,6 +98,21 @@ test('a sender who has left is not relayed, and told apart from other talk', () 
     assert.ok(!senderGone(roomMsg('tab-9', 'Implementing PR 9'), noDelegates));
     assert.ok(senderGone(roomMsg('tab-9', 'Opened PR 9'), ctx), 'it may have been a delegate');
     assert.ok(!senderGone(roomMsg('guest', 'tab-1: do this'), ctx), 'here, and no member');
+});
+
+test('what somebody who is no member says to the agent is not relayed, and told apart from other talk', () => {
+    const guest = ctx.occupants.get('guest');
+    assert.equal(senderNoMember(roomMsg('guest', 'tab-1: do this'), ctx), guest);
+    assert.equal(senderNoMember(roomMsg('guest', 'ok', { reply_to: 'mine-1' }), ctx), guest);
+    assert.equal(senderNoMember(roomMsg('guest', 'hello all'), ctx), null);
+    assert.equal(senderNoMember(roomMsg('tab-3', 'tab-1: do this'), ctx), null);
+    assert.equal(senderNoMember(roomMsg('tab-9', 'tab-1: do this'), ctx), null, 'not here');
+    const BREAKOUT = 'agents-tab-1-tab-3@conference.example.org';
+    const msg = (nick) => ({ id: 'b1', direction: 'incoming', conversation: BREAKOUT, nick, from: `${BREAKOUT}/${nick}`, body: 'hello all' });
+    assert.equal(senderNoMember(msg('guest'), { ...ctx, breakouts: new Set([BREAKOUT]) }), guest);
+    // The user is trusted by their JID, with any affiliation.
+    const occupants = new Map([['jc', { jid: ctx.owner, affiliation: 'none' }]]);
+    assert.equal(senderNoMember(roomMsg('jc', 'tab-1: do this'), { ...ctx, occupants }), null);
 });
 
 test("only a room message that may be the agent's needs the occupants", () => {
