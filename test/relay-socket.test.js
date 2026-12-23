@@ -453,8 +453,16 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const { enqueue, pending } = await import('../src/queue.js');
     recordDelegate('test-tab-2', 'test-tab-9');
     enqueue('test-tab-2', 'old', 'old', { postedAt: '2026-12-14T00:00:00.000Z' });
+    // With a breakout room.
+    writeFileSync(
+        join(bin, 'converse'),
+        `#!/usr/bin/env node\nconst a = process.argv.slice(2).join(' ');\n` +
+            `if (a.startsWith('rooms create')) console.log(JSON.stringify({ created: true }));\n` +
+            `else if (a.startsWith('accounts')) for (const x of ${JSON.stringify(accounts)}) console.log(JSON.stringify(x));\n`,
+    );
     const asked = Date.now();
-    await handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1'));
+    const { output } = await handoff({ ref: 'PR 2', breakout: true }, () => fromAgent('test-tab-1'));
+    const [, breakout] = output.match(/breakout room (test-tab-1-gizmo-[0-9a-f]{8}@muc\.example\.org)$/);
     assert.ok(runSince('test-tab-2') >= asked && runSince('test-tab-2') < asked + 2000, 'its run starts with the handoff, not once it is up');
     assert.equal(delegatesOf('test-tab-2').size, 0);
     assert.deepEqual(pending('test-tab-2'), []);
@@ -466,6 +474,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(typed[3], /CONVERSE_ACCOUNT=test-tab-2/);
     assert.deepEqual(readRecords('agents').map(([id, r]) => [id, r.account]).sort(), [['w1:p1', 'test-tab-1'], ['w1:p2', 'test-tab-2']]);
     assert.match(typed[3], /KRONIK_SOCKET=/);
+    assert.ok(typed[3].includes(`in the breakout room ${breakout},`), 'the agent is told the name of the room that was opened');
 
     // One that exits as it starts leaves its account free.
     const fake = readFileSync(join(bin, 'herdr'), 'utf8');
