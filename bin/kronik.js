@@ -72,15 +72,22 @@ Commands:
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
                     in Kronik's config, so its agents start sandboxed
-  setup [<workspace>] --room <jid> --tabs <n> [options]
+  setup [<workspace>] --room <jid> --agents <n> [options]
                     Also list the workspace in that config, write a converse
                     config for each of <n> agent accounts, and create the
                     room, members only, or repair it. Run it yourself, not
                     through an agent. Run again, it adds only what is missing.
-                    It doesn't register the accounts yet. Options:
+                    It registers the accounts too, if your server gives your
+                    account invites. Later, an agent that starts when none is
+                    free gets a new one, up to "max_agents" in the workspace's
+                    entry in that config (default: 10). Options:
                       --as <account>     your own converse account, which owns
                                          the room (default: the one that isn't
                                          an agent's)
+                      --invites-as <account>
+                                         your converse account on the agents'
+                                         server, to ask for invites as
+                                         (default: the one of --as)
                       --owner <jid>      your JID, whom the agents obey
                                          (default: the one agents' accounts
                                          there have, or else yours)
@@ -88,11 +95,10 @@ Commands:
                       --websocket-url <url>
                                          that server's websocket URL (default:
                                          your account's, on the same domain)
-                      --prefix <prefix>  accounts are named <prefix>-tab-N
-                                         (default: the label in lowercase)
-  names [--assign]  List the agents' names, in every workspace. With --assign,
-                    write one to the converse config of each account without,
-                    and restart its daemon
+                      --prefix <prefix>  accounts are named <prefix>-<name>,
+                                         after the agent (default: the label
+                                         in lowercase)
+  names             List the agents' accounts and names, in every workspace
   check             Exit 0 if Kronik is set up for this Herdr workspace
   account           Print this agent's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
@@ -209,16 +215,16 @@ try {
                 args,
                 allowPositionals: true,
                 options: Object.fromEntries(
-                    ['room', 'tabs', 'as', 'owner', 'domain', 'websocket-url', 'prefix'].map((o) => [o, { type: 'string' }]),
+                    ['room', 'agents', 'tabs', 'as', 'invites-as', 'owner', 'domain', 'websocket-url', 'prefix'].map((o) => [o, { type: 'string' }]),
                 ),
             });
-            if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --tabs <n> [options]]', 2);
+            if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --agents <n> [options]]', 2);
             if (!Object.keys(values).length) {
                 for (const line of sandboxLines(setupSandbox(positionals[0]))) console.log(line);
                 break;
             }
-            const { 'websocket-url': websocketUrl, ...rest } = values;
-            const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, ...rest });
+            const { 'websocket-url': websocketUrl, 'invites-as': invitesAs, tabs, agents = tabs, ...rest } = values; // --tabs is its old name.
+            const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, invitesAs, agents, ...rest });
             for (const line of lines) console.log(line);
             for (const p of problems) console.error(`kronik: ${p}`);
             if (!ok) process.exitCode = 1;
@@ -241,15 +247,11 @@ try {
             break;
         }
         case 'names': {
-            if (args.length > 1 || (args[0] && args[0] !== '--assign')) fail('usage: kronik names [--assign]', 2);
-            const assign = args[0] === '--assign';
-            const { plan, problems } = agentNames({ assign });
-            for (const p of plan) {
-                const was = p.was ? `, was ${JSON.stringify(p.was)}` : '';
-                console.log(`${p.account}  ${'was' in p ? (assign ? `${p.name} (new${was})` : `none yet (would be ${p.name}${was})`) : p.name}`);
+            if (args.length) fail('usage: kronik names', 2);
+            for (const { account, name, was, shared } of agentNames()) {
+                if (was === undefined) console.log(`${account}  ${name}${shared ? ' (another account has that name too)' : ''}`);
+                else console.log(`${account}  none${was === null ? '' : `, since its nick ${JSON.stringify(was)} is taken or can't be one`}: set "nick" in its converse config, such as to ${JSON.stringify(name)}`);
             }
-            for (const p of problems) console.error(`kronik: ${p}`);
-            if (!assign && plan.some((p) => 'was' in p)) console.log('Give out the new names with: kronik names --assign');
             break;
         }
         case 'name':

@@ -3,11 +3,11 @@
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
-import { accountNumber, accountsOf, nickFor } from './naming.js';
+import { accountNumber, agentName, nameInAccount } from './naming.js';
 import { accountOfPane, assignAccount, freePanes, hasUnseenAgent, holdAccount, movedWithAgent, paneOfAccount, panesWithAccounts, startInPane } from './accounts.js';
 import { repoOf } from './paths.js';
 
-const nameOf = (ws, account, cfg) => nickFor(accountNumber(ws.account_prefix, account), cfg?.nick);
+const nameOf = (ws, account, cfg) => agentName(ws.account_prefix, account, cfg?.nick);
 
 /**
  * The agent for a pane, or null when Kronik doesn't apply: the workspace isn't
@@ -86,9 +86,11 @@ function stillHeld(paneId, account) {
  */
 export function accountNamed(name, { ws, accounts }) {
     let unread = null;
-    for (const a of accountsOf(ws.account_prefix, accounts.map((a) => a.name))) {
+    const prefix = ws.account_prefix;
+    for (const { name: a } of accounts.filter((a) => accountNumber(prefix, a.name) !== null || nameInAccount(prefix, a.name) === name)) {
         try {
-            if (nameOf(ws, a, converse.accountConfig(a, accounts)) === name) return a;
+            const cfg = converse.accountConfig(a, accounts);
+            if (converse.accountRole(prefix, a, accounts) === 'agent' && nameOf(ws, a, cfg) === name) return a;
         } catch (e) {
             unread ??= e;
         }

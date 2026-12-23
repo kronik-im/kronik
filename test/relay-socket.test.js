@@ -47,7 +47,7 @@ test('requests are checked: method, params and their types', () => {
 
 test('the sockets are for every agent account of each configured prefix', () => {
     const config = { workspaces: { Kronik: {}, Webshop: { account_prefix: 'shop' } } };
-    assert.deepEqual(socketAccounts(config, ['kronik-tab-1', 'kronik-tab-4', 'shop-tab-3', 'webshop-tab-1', 'jc', 'kronik-tab-0']), [
+    assert.deepEqual(socketAccounts(config, ['kronik-tab-1', 'kronik-tab-4', 'shop-tab-3', 'webshop-tab-1', 'jc', 'kronik-tab-0'].map((name) => ({ name }))), [
         'kronik-tab-1',
         'kronik-tab-4',
         'shop-tab-3',
@@ -128,28 +128,53 @@ test('a socket is in a 0700 directory, answers one line, and drops an endless on
 test('the relay keeps a socket per configured account, and removes those of accounts gone', async () => {
     const run = process.env.KRONIK_RUNTIME_DIR;
     mkdirSync(join(run, 'old-tab-1'), { recursive: true });
-    mkdirSync(join(run, 'not-an-account'), { recursive: true });
-    writeFileSync(join(run, 'not-an-account', 'sock'), '');
+    mkdirSync(join(run, 'other'), { recursive: true });
+    writeFileSync(join(run, 'other', 'sock'), '');
+    mkdirSync(join(run, 'old-kitt'), { recursive: true });
+    writeFileSync(join(run, 'old-kitt', 'sock'), '');
     writeFileSync(join(run, 'old-tab-1', 'sock'), ''); // Left by a relay that died.
     const sockets = new Map();
     const config = { workspaces: { Sync: {} } };
     const onRequest = async (account) => ({ ok: true, result: { account } });
-    await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2', 'other-tab-1'], onRequest, { config });
+    await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2', 'other-tab-1'].map((name) => ({ name })), onRequest, { config });
     try {
         assert.deepEqual([...sockets.keys()].sort(), ['sync-tab-1', 'sync-tab-2']);
-        assert.ok(!existsSync(join(run, 'old-tab-1', 'sock')));
+        for (const old of ['old-tab-1', 'old-kitt']) assert.ok(!existsSync(join(run, old, 'sock')), old);
         assert.ok(existsSync(join(run, 'old-tab-1')), 'directories stay, for sandboxes that have them mounted');
-        assert.ok(existsSync(join(run, 'not-an-account', 'sock')), 'what is not named like an account is left alone');
+        assert.ok(existsSync(join(run, 'other', 'sock')), 'what is not named like an account is left alone');
         assert.deepEqual((await request(socketPath('sync-tab-2'), 'presence', { show: 'chat' })).result, { account: 'sync-tab-2' });
 
         rmSync(socketPath('sync-tab-1')); // Something cleaned the runtime dir.
-        await syncSockets(sockets, ['sync-tab-1'], onRequest, { config });
+        await syncSockets(sockets, [{ name: 'sync-tab-1' }], onRequest, { config });
         assert.ok(existsSync(socketPath('sync-tab-1')), 'a socket file that went is made again');
         assert.deepEqual([...sockets.keys()], ['sync-tab-1']);
         assert.ok(!existsSync(socketPath('sync-tab-2')));
         assert.ok(existsSync(join(run, 'sync-tab-2')));
     } finally {
         for (const [account, server] of sockets) unlisten(server, socketPath(account));
+    }
+});
+
+test("an account named after its agent has a socket, also while its config can't be read; the user's own has none", async () => {
+    const account = (name, cfg) => {
+        const config = join(root, `${name}.json`);
+        writeFileSync(config, JSON.stringify(cfg));
+        return { name, config };
+    };
+    const accounts = [account('sync-yoda', { mode: 'bot', nick: 'yoda' }), account('sync-admin', { mode: 'as_user', nick: 'admin' })];
+    const sockets = new Map();
+    const sync = () => syncSockets(sockets, accounts, async () => ({ ok: true }), { config: { workspaces: { Sync: {} } } });
+    try {
+        await sync();
+        assert.deepEqual([...sockets.keys()], ['sync-yoda']);
+        writeFileSync(accounts[0].config, '{');
+        await sync();
+        assert.ok(existsSync(socketPath('sync-yoda')));
+        writeFileSync(accounts[0].config, JSON.stringify({ mode: 'as_user' }));
+        await sync();
+        assert.equal(existsSync(socketPath('sync-yoda')), false);
+    } finally {
+        for (const [name, server] of sockets) unlisten(server, socketPath(name));
     }
 });
 

@@ -18,8 +18,11 @@
 import { createConnection, createServer } from 'node:net';
 import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { accountNumber } from './naming.js';
+import { accountPrefixes } from './config.js';
+import { accountRole, agentAccounts } from './converse.js';
 
+/** How often the relay looks for accounts that are new, to listen for. */
+export const RECONCILE_MS = 15_000;
 export const MAX_LINE = 64 * 1024;
 // A client gets this long to send its request line, and a socket this many
 // connections at once, so that one agent can't use up the relay's files.
@@ -180,7 +183,7 @@ export function unlisten(server, path) {
 export function socketDirs(root) {
     try {
         return readdirSync(root, { withFileTypes: true })
-            .filter((d) => d.isDirectory() && /^.+-tab-\d+$/.test(d.name))
+            .filter((d) => d.isDirectory() && /^.+-(tab-\d+|[a-z]{3,8})$/.test(d.name))
             .map((d) => d.name);
     } catch {
         return [];
@@ -188,10 +191,10 @@ export function socketDirs(root) {
 }
 
 /** The accounts that get a socket: every agent account of the configured workspaces. */
-export function socketAccounts(config, accountNames) {
-    const prefixes = Object.entries(config.workspaces).map(([k, ws]) => ws?.account_prefix ?? k.toLowerCase());
-    return accountNames.filter((name) => prefixes.some((p) => accountNumber(p, name) !== null));
-}
+export const socketAccounts = (config, accounts) => accountPrefixes(config).flatMap((p) => agentAccounts(p, accounts));
+
+/** Whether an account may be an agent's, but its config can't be read now, as while it is edited. */
+export const isUnsure = (config, name, accounts) => accountPrefixes(config).some((p) => accountRole(p, name, accounts) === 'unreadable');
 
 /** The answer for a request that failed, with the command's exit code. */
 export const failure = (exit, message) => ({ ok: false, error: { exit, message } });

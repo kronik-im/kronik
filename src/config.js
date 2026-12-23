@@ -7,7 +7,7 @@
 //     "sandbox": { "allow": ["ssh"], "ref_dirs": ["~/bin"] },
 //     "workspaces": {
 //       "Converse": { "account_prefix": "converse", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
-//       "Webshop": { "account_prefix": "webshop", "launcher": "~/bin/webshop.sh" }
+//       "Webshop": { "account_prefix": "webshop", "launcher": "~/bin/webshop.sh", "max_agents": 20 }
 //     },
 //     "names": ["bender", "gizmo"]
 //   }
@@ -16,9 +16,16 @@
 // that aren't listed. Kronik pins each workspace's Herdr id to its entry the
 // first time it sees it (in $XDG_STATE_HOME/kronik/workspaces/), so
 // renaming the workspace in Herdr afterwards keeps the entry. Its agents' XMPP
-// accounts are all those named <account_prefix>-tab-N; account_prefix defaults
-// to the label in lowercase (converse-tab-3). See accounts.js for which pane has
+// accounts are those named <account_prefix>-<name>, after the agent, with that
+// name as their nick (or <account_prefix>-tab-N, from before); account_prefix
+// defaults to the label in lowercase (converse-bender). See accounts.js for which pane has
 // which, and names.js for "names", which replaces Kronik's list of them.
+//
+// max_agents (10) is how many accounts a workspace may have before Kronik stops
+// making one when none is free. It makes them as the user's converse account
+// owner_account, which owns the room, and gets the invites to register them from
+// invite_account, which must be on the agents' server. By default both are the
+// user's one account (see new-accounts.js).
 //
 // sandbox.backend is what enforces it: "srt" (the default) or "bwrap".
 //
@@ -137,6 +144,17 @@ export function addWorkspace(key, entry) {
     const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
     mkdirSync(join(file, '..'), { recursive: true });
     writeJson(file, { ...raw, workspaces: { ...raw.workspaces, [key]: entry } });
+}
+
+/** What the agents' accounts of each configured workspace start with. */
+export const accountPrefixes = (config) => Object.entries(config.workspaces).map(([key, ws]) => ws?.account_prefix ?? key.toLowerCase());
+
+/** Add settings to the config entry `key`, which must exist. */
+export function addToWorkspace(key, settings) {
+    const file = realpathSync(configFile());
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    raw.workspaces[key] = { ...raw.workspaces[key], ...settings };
+    writeJson(file, raw);
 }
 
 /**
@@ -266,11 +284,11 @@ export function readState(name, fallback) {
 }
 
 /** Write a state file whole, so a reader never sees half of it. */
-export function writeState(name, value) {
+export function writeState(name, value, { mode } = {}) {
     const path = join(stateDir(), name);
     mkdirSync(join(path, '..'), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value, null, 2));
+    writeFileSync(tmp, JSON.stringify(value, null, 2), { mode });
     renameSync(tmp, path);
 }
 

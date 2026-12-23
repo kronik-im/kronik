@@ -42,7 +42,7 @@ mkdirSync(restricted, { recursive: true });
 script(
     join(bin, 'converse'),
     `#!/bin/sh\ncase "$1 $2" in\n` +
-        `  "accounts --json") echo '${JSON.stringify({ name: 'test-tab-2', config: accountCfg, jid: 'test-tab-2@example.org' })}' ;;\n` +
+        `  "accounts --json") echo '${JSON.stringify({ name: 'test-tab-2', config: accountCfg, jid: 'test-tab-2@example.org' })}'; echo "$MORE_ACCOUNTS" ;;\n` +
         `  *) exit 1 ;;\nesac\n`,
 );
 const daemonModule = join(bin, 'node_modules/@converse/daemon');
@@ -70,7 +70,7 @@ writeFileSync(join(daemonModule, 'client.js'), `
 `);
 // Daemon logs: this tab's, a teammate's, and another workspace's.
 const xdgState = join(root, 'xdg-state');
-for (const name of ['test-tab-2', 'test-tab-3', 'other-tab-1']) {
+for (const name of ['test-tab-2', 'test-tab-3', 'other-tab-1', 'test-yoda', 'test-admin']) {
     mkdirSync(join(xdgState, 'converse/accounts', name), { recursive: true });
     writeFileSync(join(xdgState, 'converse/accounts', name, 'daemon.log'), '');
 }
@@ -117,6 +117,19 @@ const run = (args, env = {}, cwd = undefined) => {
     const got = r.status === 0 ? JSON.parse(readFileSync(record, 'utf8')) : null;
     return { ...r, got };
 };
+
+test("an agent can read the log of a teammate, not that of the user's own account", () => {
+    const account = (name, cfg) => {
+        const file = join(root, `${name}.json`);
+        writeFileSync(file, JSON.stringify(cfg));
+        return JSON.stringify({ name, config: file, jid: `${name}@example.org` });
+    };
+    const more = [account('test-yoda', { mode: 'bot', nick: 'yoda' }), account('test-admin', { mode: 'as_user', nick: 'admin' })];
+    const { status, stderr, got } = run(['claude'], { MORE_ACCOUNTS: more.join('\n') });
+    assert.equal(status, 0, stderr);
+    assert.ok(got.env.RO_BINDS.includes('accounts/test-yoda/daemon.log'));
+    assert.ok(!got.env.RO_BINDS.includes('test-admin'));
+});
 
 test('kronik sandbox starts the agent with its account, the relay and the shared dir, never Herdr', () => {
     const { status, stderr, got } = run(['claude', '--', '--resume'], {
@@ -419,7 +432,7 @@ test('outside a Kronik workspace it says why and exits non-zero', () => {
     // No converse account for the tab.
     const { status, stderr } = run(['claude'], { KRONIK_CONFIG_DIR: newConfig({ workspaces: { Test: { account_prefix: 'nope' } } }) });
     assert.equal(status, 3);
-    assert.match(stderr, /no converse account nope-tab-N for workspace "Test"/);
+    assert.match(stderr, /no converse account nope-<name> for an agent of workspace "Test"/);
     assert.equal(run([]).status, 2);
 });
 

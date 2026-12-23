@@ -25,10 +25,9 @@ import { recordPresence, describe } from './status.js';
 import { breakoutsOf, closeBreakouts } from './breakout.js';
 import { composeLabel } from './naming.js';
 import { giveTitle, refreshShared } from './titles.js';
-import { parseRequest, listen, unlisten, socketAccounts, socketDirs, failure } from './relay-socket.js';
+import { RECONCILE_MS, parseRequest, listen, unlisten, isUnsure, socketAccounts, socketDirs, failure } from './relay-socket.js';
 
 const TICK_MS = 5_000;
-const RECONCILE_MS = 15_000;
 const WATCH_RESTART_MS = 5_000;
 const SEEN_IDS_KEPT = 500;
 
@@ -206,8 +205,8 @@ export async function answerRequest(
  * starts), and is updated; `onRequest(account, line, signal)` answers a
  * request. A socket that goes is removed, but never its directory.
  */
-export async function syncSockets(sockets, accountNames, onRequest, { config = loadConfig(), log = () => {} } = {}) {
-    const wanted = new Set(socketAccounts(config, accountNames));
+export async function syncSockets(sockets, accounts, onRequest, { config = loadConfig(), log = () => {} } = {}) {
+    const wanted = new Set(socketAccounts(config, accounts));
     for (const account of wanted) {
         const server = sockets.get(account);
         // A socket file something else removed, such as a cleaner of the
@@ -228,14 +227,14 @@ export async function syncSockets(sockets, accountNames, onRequest, { config = l
         }
     }
     for (const [account, server] of sockets) {
-        if (wanted.has(account) || server === null) continue;
+        if (wanted.has(account) || server === null || isUnsure(config, account, accounts)) continue;
         unlisten(server, socketPath(account));
         sockets.delete(account);
         log(`${account}: no longer configured, socket removed`);
     }
     // Those a relay that stopped left behind.
     for (const dir of socketDirs(runtimeDir())) {
-        if (!wanted.has(dir)) unlisten(null, socketPath(dir));
+        if (!wanted.has(dir) && !sockets.has(dir)) unlisten(null, socketPath(dir));
     }
 }
 
@@ -405,7 +404,7 @@ export async function runRelay() {
             const accounts = converse.listAccounts();
             // Chained, so that a slow sync can't undo a newer one.
             syncing = syncing
-                .then(() => syncSockets(sockets, accounts.map((a) => a.name), onRequest, { log }))
+                .then(() => syncSockets(sockets, accounts, onRequest, { log }))
                 .catch((e) => log(`sockets: ${e.message}`));
             for (const a of accounts) if (a.jid) jids.set(a.name, a.jid.toLowerCase());
             for (const { pane, tab, error } of assignRunning({ accounts })) {

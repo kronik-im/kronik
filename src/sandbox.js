@@ -16,19 +16,21 @@
 // It runs on the host, before the sandbox exists, so it works out the pane's
 // account and workspace from Herdr, whether a handoff or the user started it.
 
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForPane } from './agents.js';
+import { onPath } from './exec.js';
 import { gitDirs, holdsHome, isDir, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
+import { accountNumber } from './naming.js';
+import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
 import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
-import { accountNumber } from './naming.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS = {
@@ -38,20 +40,6 @@ const BACKENDS = {
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 // What agent-sandbox.sh always puts on the sandbox PATH.
 const SANDBOX_PATH = () => [join(homedir(), '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
-
-function onPath(name, path = '') {
-    for (const dir of path.split(delimiter)) {
-        if (!dir) continue;
-        const file = join(dir, name);
-        try {
-            accessSync(file, constants.X_OK);
-            return file;
-        } catch {
-            // Not here.
-        }
-    }
-    return null;
-}
 
 /**
  * The arguments of `kronik sandbox` with `-w [name]` or `--worktree [name]`
@@ -110,12 +98,13 @@ function paneWorkspace(env) {
 
 /**
  * The agent this process becomes in its pane, which gets an account if it has
- * none. With `worktree`, from worktreeOption(), it is the agent that is named,
+ * none, a new one if none is free. With `worktree`, from worktreeOption(), it is the agent that is named,
  * if one is, and that must not be running anywhere else.
  */
-function paneAgent(env, config, worktree) {
+async function paneAgent(env, config, ws, worktree) {
     try {
-        const agent = agentForPane(env.HERDR_PANE_ID, { config, assign: true, start: { pid: process.pid, name: worktree?.name } });
+        const assign = (accounts) => agentForPane(env.HERDR_PANE_ID, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
+        const { result: agent } = await withAccount(assign, { config, ws, accounts: converse.visibleAccounts() });
         if (agent) return agent;
     } catch (e) {
         if (e instanceof AccountBusyError) throw new Error(`can't start as ${worktree.name}: ${e.message}`);
@@ -227,9 +216,10 @@ async function grantConverse(g, agent) {
     } catch {
         // No logs yet.
     }
+    const team = new Set(converse.agentAccounts(ws.account_prefix, converse.visibleAccounts()));
     for (const name of names) {
         const log = join(accounts, name, 'daemon.log');
-        if (accountNumber(ws.account_prefix, name) === null || !existsSync(log) || !lstatSync(log).isFile()) continue;
+        if (!(team.has(name) || accountNumber(ws.account_prefix, name) !== null) || !existsSync(log) || !lstatSync(log).isFile()) continue;
         g.readOnly(log);
         if (name === account) g.env.CONVERSE_LOG = log;
     }
@@ -436,7 +426,7 @@ export async function sandboxCommand(args, env = process.env) {
     const dir = worktree ? checkoutFor(worktree) : workspaceDir(args, process.cwd());
     const workspace = real(dir);
     const mine = settingsFrom(block, env, workspace, start || undefined);
-    const agent = paneAgent(env, config, worktree);
+    const agent = await paneAgent(env, config, ws, worktree);
     const name = worktree && (worktree.name ?? agent.nick);
     // Claude makes the worktree itself, and the backend does for the others.
     const own = worktree?.harness === 'claude' ? ['--worktree', name] : [];
