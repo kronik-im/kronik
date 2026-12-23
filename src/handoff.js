@@ -23,7 +23,7 @@ import { nextAccount, withAccount } from './new-accounts.js';
 import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { agentName, composeLabel, MAX_LABEL_TEXT } from './naming.js';
-import { breakoutRoom, openBreakout } from './breakout.js';
+import { breakoutRoom, openNewBreakout } from './breakout.js';
 import { giveTitle, noteTitle, refreshTitle } from './titles.js';
 
 export class UsageError extends Error {}
@@ -570,7 +570,6 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
             asker ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',
         );
     }
-    const breakout = opts.breakout ? breakoutRoom(cfg.room, asker.nick, nick) : null;
     const env = {
         CONVERSE_ACCOUNT: account,
         ...(cfg.room && { CONVERSE_ROOM: cfg.room }),
@@ -597,17 +596,21 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         );
     }
     const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
-    const prompt = opts.resume ? resumePrompt({ sender, nick, account, split: opts.split }) : buildPrompt({ ...opts, harness, sender, worktree, breakout });
     const worktreeName = worktree ? nick : null;
     const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
-    const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
     const title = opts.ref && parseRef(opts.ref).title;
     const label = title && title.length <= MAX_LABEL_TEXT ? composeLabel(nick, title) : nick;
     // On the command, not in a new tab's env: the tab's shell outlives the
     // agent, and the account may be another pane's by then.
-    const commandLine = ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
+    const commandLineFor = (breakout) => {
+        const prompt = opts.resume ? resumePrompt({ sender, nick, account, split: opts.split }) : buildPrompt({ ...opts, harness, sender, worktree, breakout });
+        const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
+        return ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
+    };
 
     if (dryRun) {
+        // An example: a real handoff picks the name as it opens the room.
+        const breakout = opts.breakout ? breakoutRoom(cfg.room, asker.nick, nick) : null;
         const where = reuse
             ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}`
             : beside
@@ -621,20 +624,23 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
             nick,
             output:
                 `Would ${where} in ${repo} as ${account} (${nick})` +
-                `${breakout ? `, open the breakout room ${breakout}` : ''} and run:\n  ${commandLine}`,
+                `${breakout ? `, open the breakout room ${breakout}` : ''} and run:\n  ${commandLineFor(breakout)}`,
         };
     }
-    if (breakout) {
+    let breakout = null;
+    if (opts.breakout) {
         const jid = accounts.find((a) => a.name === account)?.jid;
         if (!jid) throw new Error(`the converse accounts don't say what ${account}'s JID is, so it can't join a breakout room`);
         let opened;
         try {
-            opened = await openBreakout({ jid: breakout, asker, agent: { account, nick, jid }, owner: cfg.owner, about: opts.ref });
+            opened = await openNewBreakout({ room: cfg.room, asker, agent: { account, nick, jid }, owner: cfg.owner, about: opts.ref });
         } catch (e) {
-            throw new Error(`couldn't open the breakout room ${breakout}: ${e.message}`);
+            throw new Error(`couldn't open the breakout room ${e.message}`);
         }
+        breakout = opened.jid;
         if (opened.inviteError) console.error(`kronik: the user wasn't invited to ${breakout}: ${opened.inviteError}`);
     }
+    const commandLine = commandLineFor(breakout);
     if (worktreeDir) makeWorktree(repo, worktreeName);
     let tab, pane;
     // Making an account or a breakout room takes a while, in which the user may

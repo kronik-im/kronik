@@ -35,7 +35,7 @@ hand off, whom to trust), through the `coordination` skill.
   resumes an earlier Claude session instead.
 - **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
   for the two agents and the user, who gets an invite
-  (`<room>-bender-gizmo-<random>@<service>`), so an
+  (`<room>-bender-gizmo-polishing-thrusters-gladly@<service>`), so an
   implementor and its reviewer talk there, not in the workspace room. The
   relay closes it once either agent has gone.
 
