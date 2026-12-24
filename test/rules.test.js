@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeLabel, accountNumber, nameInAccount, looksLikeAgents, inOrder, agentName } from '../src/naming.js';
+import { composeLabel, agentName } from '../src/naming.js';
 import { showFor } from '../src/presence.js';
 import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane } from '../src/relay-rules.js';
 
@@ -14,20 +14,10 @@ test("titles show the agent's name, once, and refuse long text", () => {
     assert.throws(() => composeLabel('bender', 'bender:'), /empty/);
 });
 
-test("a workspace's accounts are those with its prefix and an agent's name, or a number", () => {
-    assert.equal(accountNumber('kronik', 'kronik-tab-12'), 12);
-    for (const other of ['kronik-test-tab-1', 'kronik-tab-0', 'kronik-tab-03', 'kronik-tab-', 'kronik-bender', 'jc', null]) {
-        assert.equal(accountNumber('kronik', other), null, other);
-    }
-    assert.equal(nameInAccount('kronik', 'kronik-bender'), 'bender');
-    for (const other of ['kronik-web-bender', 'kronik-Bender', 'kronik-al', 'kronik-', 'kronik', 'kronik-tab-3', 'xkronik-bender', null]) {
-        assert.equal(nameInAccount('kronik', other), null, other);
-    }
-    assert.ok(looksLikeAgents('kronik', 'kronik-bender') && looksLikeAgents('kronik', 'kronik-tab-3') && !looksLikeAgents('kronik', 'jc'));
-    assert.deepEqual(inOrder('k', ['k-yoda', 'k-tab-10', 'k-gort', 'k-tab-2']), ['k-tab-2', 'k-tab-10', 'k-gort', 'k-yoda']);
-    assert.equal(agentName('k', 'k-tab-4', 'bender'), 'bender');
-    for (const nick of ['yoda', null]) assert.equal(agentName('k', 'k-yoda', nick), 'yoda');
-    for (const bad of [null, 'tab-9', '../x', 'a b', 'Bender', 'al']) assert.equal(agentName('k', 'k-tab-4', bad), 'tab-4');
+test("an agent's name is its account's nick, or else the account's own if that can be one", () => {
+    assert.equal(agentName('old-1', 'bender'), 'bender');
+    assert.equal(agentName('yoda', null), 'yoda');
+    for (const bad of [null, 'tab-9', '../x', 'a b', 'Bender', 'al']) assert.equal(agentName('old-1', bad), null);
 });
 
 test('Herdr status maps to show, and a fresh session keeps chat while idle', () => {

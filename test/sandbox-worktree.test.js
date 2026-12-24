@@ -31,10 +31,10 @@ function world({ agents = [] } = {}) {
     const at = (p) => join(dir, p);
     mkdirSync(at('config'), { recursive: true });
     mkdirSync(at('home'));
-    writeFileSync(at('config/config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    writeFileSync(at('config/config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.example.org' } } }));
     const accounts = ['bender', 'gizmo'].map((nick, i) => {
         const name = `test-tab-${i + 1}`;
-        writeFileSync(at(`${name}.json`), JSON.stringify({ nick, policy: { rooms: ['r@c.example.org'] } }));
+        writeFileSync(at(`${name}.json`), JSON.stringify({ nick, mode: 'bot', policy: { rooms: ['r@c.example.org'] } }));
         return { name, config: at(`${name}.json`), jid: `${name}@example.org` };
     });
     const tabs = ['w1:t1', 'w1:t2', 'w1:t3'].map((tab_id) => ({ tab_id, workspace_id: 'w1', label: 'x' }));
@@ -68,7 +68,6 @@ function world({ agents = [] } = {}) {
     };
     const setTab = (tab, account, age = 0) => {
         mkdirSync(at('state/agents'), { recursive: true });
-        writeFileSync(at('state/agents-seeded.json'), '{}');
         writeFileSync(join(at('state/agents'), `${encodeURIComponent(`${tab}a`)}.json`), JSON.stringify({ account, at: Date.now() - age }));
     };
     const stateFile = (key) => join(at('state'), `${key}.json`);

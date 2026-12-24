@@ -15,7 +15,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as converse from './converse.js';
-import { accountPrefixes, configFile, loadConfig, readState, recordFile, removeRecord, socketPath, writeState } from './config.js';
+import { configFile, loadConfig, readState, recordFile, removeRecord, socketPath, writeState } from './config.js';
 import { RECONCILE_MS } from './relay-socket.js';
 import { accountShape, completeAccount, domainOf, hasPassword, norm, readObject, save, userAccount } from './account-files.js';
 import { planNames, takeName } from './names.js';
@@ -53,9 +53,8 @@ const isStuck = (mark) => mark?.stuck === true || mark?.stuck > Date.now();
  */
 export function makersFor({ config, label, accounts, jid, as, invitesAs }) {
     const entry = config.workspaces[label] ?? {};
-    const prefixes = accountPrefixes(config);
-    const owner = userAccount(as ?? entry.owner_account, accounts, prefixes);
-    const inviter = userAccount(invitesAs ?? entry.invite_account ?? owner.name, accounts, prefixes);
+    const owner = userAccount(as ?? entry.owner_account, accounts, config);
+    const inviter = userAccount(invitesAs ?? entry.invite_account ?? owner.name, accounts, config);
     if (domainOf(norm(inviter.jid ?? '')) !== domainOf(jid)) {
         throw new Error(
             `the agents' server, ${domainOf(jid)}, gives invites only to accounts of its own, and "${inviter.name}" is ${inviter.jid}; ` +
@@ -74,7 +73,7 @@ export function makersFor({ config, label, accounts, jid, as, invitesAs }) {
  * others.
  */
 function choose({ config, ws, accounts }) {
-    const names = converse.agentAccounts(ws.account_prefix, accounts);
+    const names = converse.agentAccounts(ws, accounts);
     const marks = unfinishedAccounts();
     const left = names.filter((n) => marks.has(n) && !inProgress(marks.get(n)));
     const max = maxAgents(config, ws);
@@ -86,8 +85,7 @@ function choose({ config, ws, accounts }) {
         if (names.length >= max) {
             throw new Error(`"${ws.label}" has ${names.length} accounts and its "max_agents" is ${max}; close an agent, or raise "max_agents" in its entry in ${configFile()}`);
         }
-        nick = takeName(free);
-        name = `${ws.account_prefix}-${nick}`;
+        name = nick = takeName(free);
     }
     const raws = new Map(names.map((n) => [n, readObject(accounts.find((a) => a.name === n).config, accountShape)]));
     const like = [...raws.values()].find((raw) => raw?.jid && raw.owner && roomOf(raw));
@@ -238,7 +236,7 @@ async function relayListens(name, { wait = RECONCILE_MS + 2_000 } = {}) {
 
 /** Whether making accounts is up to us: not in a sandbox, or for an agent that has only a socket, or before setup. */
 const mayCreate = (ws, accounts) =>
-    converse.agentAccounts(ws.account_prefix, accounts).length > 0 && !process.env.KRONIK_SOCKET && !process.env.CONVERSE_SOCKET;
+    converse.agentAccounts(ws, accounts).length > 0 && !process.env.KRONIK_SOCKET && !process.env.CONVERSE_SOCKET;
 
 /** Run `assign`, with the new account free only if no other is by now. Its mark stays unless it was given. */
 function assignNew(name, assign) {

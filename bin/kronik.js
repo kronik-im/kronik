@@ -8,13 +8,13 @@ import { handoff, validate, exitCodeFor } from '../src/handoff.js';
 import { request, NoAnswerError, unreachable } from '../src/relay-socket.js';
 import { runHook } from '../src/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/relay.js';
-import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
+import { loadConfig, noRoom, workspaceConfig, notSetUp } from '../src/config.js';
 import * as herdr from '../src/herdr.js';
 import { sandboxCommand } from '../src/sandbox.js';
 import { startDockerProxy } from '../src/docker/start.js';
 import { setupSandbox } from '../src/setup.js';
 import { sandboxLines, setupWorkspace } from '../src/setup-workspace.js';
-import { agentNames } from '../src/names.js';
+import { nameLines } from '../src/names.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
 
@@ -102,10 +102,8 @@ Commands:
                       --websocket-url <url>
                                          that server's websocket URL (default:
                                          your account's, on the same domain)
-                      --prefix <prefix>  accounts are named <prefix>-<name>,
-                                         after the agent (default: the label
-                                         in lowercase)
-  names             List the agents' accounts and names, in every workspace
+  names             List every workspace's room and its agents, by name, with
+                    their addresses
   check             Exit 0 if Kronik is set up for this Herdr workspace
   account           Print this agent's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
@@ -226,7 +224,7 @@ try {
                 args,
                 allowPositionals: true,
                 options: Object.fromEntries(
-                    ['room', 'agents', 'tabs', 'as', 'invites-as', 'owner', 'domain', 'websocket-url', 'prefix'].map((o) => [o, { type: 'string' }]),
+                    ['room', 'agents', 'as', 'invites-as', 'owner', 'domain', 'websocket-url'].map((o) => [o, { type: 'string' }]),
                 ),
             });
             if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --agents <n> [options]]', 2);
@@ -234,8 +232,8 @@ try {
                 for (const line of sandboxLines(setupSandbox(positionals[0]))) console.log(line);
                 break;
             }
-            const { 'websocket-url': websocketUrl, 'invites-as': invitesAs, tabs, agents = tabs, ...rest } = values; // --tabs is its old name.
-            const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, invitesAs, agents, ...rest });
+            const { 'websocket-url': websocketUrl, 'invites-as': invitesAs, ...rest } = values;
+            const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, invitesAs, ...rest });
             for (const line of lines) console.log(line);
             for (const p of problems) console.error(`kronik: ${p}`);
             if (!ok) process.exitCode = 1;
@@ -252,6 +250,7 @@ try {
             const config = loadConfig();
             const ws = workspaceConfig(config, workspace);
             if (!ws) fail(notSetUp(config, workspace), 1);
+            if (!ws.room) fail(noRoom(ws.label), 1);
             if (ws.label !== workspace.label) {
                 console.error(`kronik: workspace "${workspace.label}" uses the config entry "${ws.label}", from before it was renamed`);
             }
@@ -259,10 +258,7 @@ try {
         }
         case 'names': {
             if (args.length) fail('usage: kronik names', 2);
-            for (const { account, name, was, shared } of agentNames()) {
-                if (was === undefined) console.log(`${account}  ${name}${shared ? ' (another account has that name too)' : ''}`);
-                else console.log(`${account}  none${was === null ? '' : `, since its nick ${JSON.stringify(was)} is taken or can't be one`}: set "nick" in its converse config, such as to ${JSON.stringify(name)}`);
-            }
+            for (const line of nameLines()) console.log(line);
             break;
         }
         case 'name':

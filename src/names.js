@@ -1,6 +1,6 @@
-// The names agents go by. A name belongs to an XMPP account for good: it is in
-// the account's own name, and is the `nick` in its converse config, which
-// converse uses in rooms. Kronik gives no two accounts the same one, in any
+// The names agents go by. A name belongs to an XMPP account for good: it is the
+// `nick` in its converse config, which converse uses in rooms, and Kronik names
+// the accounts it makes after it. It gives no two accounts the same one, in any
 // workspace, so that a name alone says who is meant.
 //
 // The names are in the tab bar, room addresses, worktree names and paths, and
@@ -9,8 +9,8 @@
 // "names" in Kronik's config replaces the list.
 
 import * as converse from './converse.js';
-import { accountPrefixes, loadConfig } from './config.js';
-import { isAgentName, nameInAccount } from './naming.js';
+import { loadConfig, noRoom, workspacesOf } from './config.js';
+import { isAgentName } from './naming.js';
 
 const NAMES = `
 bender gizmo einstein marvin gort kitt rosie daneel artoo zoidberg
@@ -41,37 +41,23 @@ export function nameList(config) {
 
 /**
  * The names in use, and those left to give out: { agents, free }. `agents` has
- * the agents' accounts in every configured workspace: [{ account, name, was, shared }].
- * One from before accounts had the agent's name may have none yet, or share
- * one: `was` is its config's nick then, and `name` the one picked for it.
- * `shared` is true for one named after its agent when another account has that
- * name too. No name is free that would give a new account the name, or the
- * JID, of another: it could log in to that with the password in the keyring.
+ * the agents' accounts in every configured workspace: [{ workspace, room,
+ * account, jid, name, shared }], with `shared` true when another account has
+ * that name too. No name is free that would give a new account the name, or
+ * the JID, of another: it could log in to that with the password in the keyring.
  */
 export function planNames(config, accounts, nickOf) {
-    const prefixes = [...new Set(accountPrefixes(config))];
-    const agents = prefixes.flatMap((p) => converse.agentAccounts(p, accounts).map((account) => ({ account, name: nameInAccount(p, account) })));
-    const taken = new Set(agents.map((a) => a.name).filter(Boolean));
-    const others = new Set();
-    const inJids = new Set();
-    for (const { name, jid } of accounts) {
-        for (const p of prefixes) {
-            taken.add(nameInAccount(p, name));
-            inJids.add(nameInAccount(p, jid?.trim().toLowerCase().split('@')[0]));
-        }
-        if (!agents.some((a) => a.account === name)) others.add(nickOf(name)?.toLowerCase());
-    }
-    for (const a of agents) if (a.name && (others.has(a.name) || agents.some((b) => b !== a && b.name === a.name))) a.shared = true;
-    for (const nick of others) taken.add(nick);
-    for (const a of agents) {
-        if (a.name) continue;
-        const nick = nickOf(a.account);
-        if (!isAgentName(nick) || taken.has(nick)) a.was = nick ?? null;
-        else taken.add((a.name = nick));
-    }
-    const free = nameList(config).filter((n) => !taken.has(n) && !inJids.has(n));
-    for (const a of agents) a.name ??= takeName(free);
-    return { agents, free };
+    const localpart = (jid) => jid?.trim().toLowerCase().split('@')[0];
+    const nicks = new Map(accounts.map(({ name }) => [name, nickOf(name)?.toLowerCase()]));
+    const agents = workspacesOf(config).flatMap((ws) =>
+        converse.agentAccounts(ws, accounts).map((account) => {
+            const name = nicks.get(account);
+            const shared = accounts.some((b) => b.name !== account && nicks.get(b.name) === name);
+            return { workspace: ws.label, room: ws.room, account, jid: accounts.find((a) => a.name === account).jid, name, shared };
+        }),
+    );
+    const taken = new Set(accounts.flatMap((a) => [a.name.toLowerCase(), localpart(a.jid), nicks.get(a.name)]));
+    return { agents, free: nameList(config).filter((n) => !taken.has(n)) };
 }
 
 /** The next of the names left, which is then no longer. */
@@ -80,8 +66,18 @@ export function takeName(free) {
     return free.shift();
 }
 
-/** {@link planNames}'s agents, from the converse configs. */
-export function agentNames({ config = loadConfig() } = {}) {
+/** What `kronik names` prints: each workspace with its room, and under it its agents, by name. */
+export function nameLines({ config = loadConfig() } = {}) {
     const accounts = converse.listAccounts();
-    return planNames(config, accounts, (a) => converse.accountConfig(a, accounts).nick).agents;
+    const { agents } = planNames(config, accounts, (a) => converse.accountConfig(a, accounts).nick);
+    const blocks = workspacesOf(config).map(({ label, room }) => {
+        if (!room) return [noRoom(label)];
+        const own = agents.filter((a) => a.workspace === label).sort((a, b) => (a.name < b.name ? -1 : 1));
+        const lines = own.map(({ account, jid, name, shared }) => {
+            const notes = [account !== name && `the converse account ${account}`, shared && 'another account has that name too'].filter(Boolean);
+            return `  ${name.padEnd(8)}  ${jid}${notes.length ? `  (${notes.join('; ')})` : ''}`;
+        });
+        return [`${label}  ${room}`, ...(lines.length ? lines : ['  no agents'])];
+    });
+    return blocks.flatMap((b, i) => (i ? ['', ...b] : b));
 }

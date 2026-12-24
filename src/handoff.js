@@ -493,8 +493,8 @@ async function start(opts, { config, workspace, ws, accounts, asker, paneId, cwd
     // A pane keeps its account, so one that has another isn't used again here,
     // nor one whose account's config can't be read.
     const usable = (id) => {
-        const own = accountOfPane(id, ws.account_prefix);
-        return (!only || own === only) && !(own && converse.accountRole(ws.account_prefix, own, accounts) === 'unreadable');
+        const own = accountOfPane(id, ws, accounts);
+        return (!only || own === only) && !(own && converse.accountRole(ws, own, accounts) === 'unreadable');
     };
     if (opts.split && !paneId) throw new UsageError('--split needs a Herdr pane to hand off from');
     const beside = opts.split ? { pane: paneId, tab: herdr.getTab(herdr.getPane(paneId).tab_id) } : null;
@@ -564,7 +564,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     const { harness = 'claude', worktree = true, dryRun } = opts;
     const sender = asker?.nick ?? 'another agent';
     const cfg = converse.accountConfig(account, accounts);
-    const nick = agentName(ws.account_prefix, account, cfg.nick);
+    const nick = agentName(account, cfg.nick);
     if (opts.breakout && !(asker && cfg.room)) {
         throw new UsageError(
             asker ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',

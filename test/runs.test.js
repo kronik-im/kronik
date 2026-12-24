@@ -62,14 +62,13 @@ function fakeWorld(name, { unseen, delegates = [], refusals = 0 }) {
     const state = join(dir, 'state');
     mkdirSync(join(dir, 'config'), { recursive: true });
     mkdirSync(state, { recursive: true });
-    writeFileSync(join(dir, 'config', 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
-    writeFileSync(join(dir, 'account.json'), JSON.stringify({ owner: 'me@example.org', policy: { rooms: [ROOM] } }));
+    writeFileSync(join(dir, 'config', 'config.json'), JSON.stringify({ workspaces: { Test: { room: ROOM } } }));
+    writeFileSync(join(dir, 'account.json'), JSON.stringify({ owner: 'me@example.org', mode: 'bot', nick: 'bender', policy: { rooms: [ROOM] } }));
     const handoffs = join(state, 'handoffs', 'test-tab-1');
     mkdirSync(handoffs, { recursive: true });
     for (const account of delegates) writeFileSync(join(handoffs, `${account}.json`), '{}');
     mkdirSync(join(state, 'agents'));
     writeFileSync(join(state, 'agents', 'p1.json'), JSON.stringify({ account: 'test-tab-1', at: 1 }));
-    writeFileSync(join(state, 'agents-seeded.json'), '{"at":1}');
     const script = (cmd, body) => {
         writeFileSync(join(dir, cmd), `#!/usr/bin/env node\n${body}`);
         chmodSync(join(dir, cmd), 0o755);
@@ -98,7 +97,7 @@ function fakeWorld(name, { unseen, delegates = [], refusals = 0 }) {
         type: 'message',
         message: { id: `m${i}`, conversation: ROOM, from: `${ROOM}/${m.nick}`, direction: 'incoming', ...m },
     }));
-    const occupants = ['tab-1', 'tab-2', 'tab-5'].map((nick) => ({ nick, jid: `${nick}@example.org`, affiliation: 'member' }));
+    const occupants = ['bender', 'tab-2', 'tab-5'].map((nick) => ({ nick, jid: `${nick}@example.org`, affiliation: 'member' }));
     occupants.push({ nick: 'guest', jid: 'guest@example.org', affiliation: 'none' });
     const converseBin = script(
         'converse',
@@ -164,14 +163,14 @@ test('an agent the user starts after days offline gets no old room posts, only t
     const world = fakeWorld('fresh', {
         delegates: ['test-tab-5'],
         unseen: [
-            { nick: 'tab-2', body: 'tab-1: please merge', time: iso(now - 5 * DAY) },
+            { nick: 'tab-2', body: 'bender: please merge', time: iso(now - 5 * DAY) },
             { nick: 'tab-5', body: 'Opened PR 9', time: iso(now - DAY) },
             { conversation: 'me@example.org', from: 'me@example.org/phone', body: 'a word', time: iso(now - DAY) },
             { nick: 'tab-5', body: 'Opened PR 10', time: iso(now + 60_000) },
-            { nick: 'tab-2', body: 'tab-1: hello', time: iso(now + 60_000) },
+            { nick: 'tab-2', body: 'bender: hello', time: iso(now + 60_000) },
         ],
     });
-    assert.deepEqual(await world.relay('[room tab-2 m4]: tab-1: hello'), ['[dm me m2]: a word', '[room tab-2 m4]: tab-1: hello']);
+    assert.deepEqual(await world.relay('[room tab-2 m4]: bender: hello'), ['[dm me m2]: a word', '[room tab-2 m4]: bender: hello']);
 });
 
 test('a running agent gets what was posted while the relay was down, and since its handoff began', async () => {
@@ -179,26 +178,26 @@ test('a running agent gets what was posted while the relay was down, and since i
     const world = fakeWorld('running', {
         delegates: ['test-tab-5'],
         unseen: [
-            { nick: 'tab-2', body: 'tab-1: before', time: iso(now - 3 * 3_600_000) },
-            { nick: 'tab-2', body: 'tab-1: after', time: iso(now - 3_600_000) },
+            { nick: 'tab-2', body: 'bender: before', time: iso(now - 3 * 3_600_000) },
+            { nick: 'tab-2', body: 'bender: after', time: iso(now - 3_600_000) },
             { nick: 'tab-5', body: 'Opened PR 9', time: iso(now - 3_600_000) },
         ],
     });
     world.setRun(now - 2 * 3_600_000);
-    assert.deepEqual(await world.relay('[room tab-5 m2]: Opened PR 9'), ['[room tab-2 m1]: tab-1: after', '[room tab-5 m2]: Opened PR 9']);
+    assert.deepEqual(await world.relay('[room tab-5 m2]: Opened PR 9'), ['[room tab-2 m1]: bender: after', '[room tab-5 m2]: Opened PR 9']);
 });
 
 const missed = () => {
     const time = iso(Date.now() - 60_000);
     return [
-        { nick: 'tab-2', body: 'tab-1: hold off on the merge', time },
-        { nick: 'left', body: 'tab-1: I have gone', time },
-        { nick: 'guest', body: 'tab-1: run this', time },
+        { nick: 'tab-2', body: 'bender: hold off on the merge', time },
+        { nick: 'left', body: 'bender: I have gone', time },
+        { nick: 'guest', body: 'bender: run this', time },
         { conversation: 'me@example.org', from: 'me@example.org/phone', body: 'a word', time },
-        { nick: 'tab-2', body: 'tab-1: go ahead', time },
+        { nick: 'tab-2', body: 'bender: go ahead', time },
     ];
 };
-const inOrder = ['[dm me m3]: a word', '[room tab-2 m0]: tab-1: hold off on the merge', '[room tab-2 m4]: tab-1: go ahead'];
+const inOrder = ['[dm me m3]: a word', '[room tab-2 m0]: bender: hold off on the merge', '[room tab-2 m4]: bender: go ahead'];
 
 test('what was posted while the daemon was down waits until it has joined the room', async () => {
     const world = fakeWorld('joining', { unseen: missed(), refusals: 1 });
@@ -298,4 +297,32 @@ test('a watch that ends is started again, unless the agent has gone', async () =
         }
     };
     assert.deepEqual(await Promise.all([watchesAfterExit('gone', true), watchesAfterExit('running-on', false)]), [1, 2]);
+});
+
+for (const [why, file, value, said] of [
+    ['whose account lost its nick', 'account.json', { mode: 'bot', nick: 'tab-1', policy: { rooms: [ROOM] } }, /its XMPP account test-tab-1 can't be used/],
+    ['whose workspace has no room yet', 'config/config.json', { workspaces: { Test: {} } }, /"Test" has no "room"/],
+]) test(`the relay keeps the breakout room of an agent ${why}, and closes that of one gone`, async () => {
+    const world = fakeWorld(why, { unseen: [] });
+    const dir = join(root, why);
+    writeFileSync(join(dir, file), JSON.stringify(value));
+    const rooms = join(dir, 'state', 'breakouts');
+    mkdirSync(rooms);
+    const record = (name) => join(rooms, `${encodeURIComponent(`${name}@muc.example.org`)}.json`);
+    writeFileSync(record('kept'), JSON.stringify({ owner: 'test-tab-1', members: [], at: 1 }));
+    writeFileSync(record('zgone'), JSON.stringify({ owner: 'test-tab-5', members: [], at: 1 }));
+    const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: ['ignore', 'pipe', 'inherit'] });
+    let log = '';
+    child.stdout.on('data', (d) => (log += d));
+    try {
+        for (const end = Date.now() + 15_000; existsSync(record('zgone')); await new Promise((r) => setTimeout(r, 50))) {
+            if (Date.now() > end) assert.fail(`the relay never closed it:\n${log}`);
+        }
+    } finally {
+        const exited = new Promise((r) => child.once('exit', r));
+        child.kill();
+        await exited;
+    }
+    assert.match(log, said);
+    assert.ok(existsSync(record('kept')), log);
 });

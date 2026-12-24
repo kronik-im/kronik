@@ -7,7 +7,7 @@ import { loadConfig } from './config.js';
 import { ensureRelay, deliverIfIdle } from './relay.js';
 import { bridgeStatus, agentGone } from './status.js';
 import { allAgents, closedPanes, forgetPanes } from './agents.js';
-import { assignRunning, convertRecords, movedWithAgent, panesWithAccounts } from './accounts.js';
+import { assignRunning, movedWithAgent, panesWithAccounts } from './accounts.js';
 import { refreshShared, refreshTitle } from './titles.js';
 import { ensureRuns, endRuns, moveRun } from './runs.js';
 
@@ -58,12 +58,6 @@ function paneMoved({ previous_pane_id: was, pane }) {
 
 export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.env.HERDR_PLUGIN_EVENT_JSON) {
     if (!Object.keys(loadConfig().workspaces).length) return; // Not set up anywhere.
-    try {
-        convertRecords();
-    } catch (e) {
-        // Tried again next time: the rest, such as starting the relay, goes on.
-        console.error(`kronik: could not convert the records of an earlier version: ${e.message}`);
-    }
     if (event === 'startup') return startup();
 
     const data = json ? (JSON.parse(json).data ?? {}) : {};

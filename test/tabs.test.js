@@ -51,7 +51,7 @@ const accounts = [
     ['test-tab-4', 'gizmo'],
 ].map(([name, nick]) => {
     const config = join(root, `${name}.json`);
-    writeFileSync(config, JSON.stringify({ nick, policy: { rooms: ['test@muc.example.org'] } }));
+    writeFileSync(config, JSON.stringify({ nick, mode: 'bot', policy: { rooms: ['test@muc.example.org'] } }));
     return { name, config, jid: `${name}@example.org` };
 });
 script('converse', `for (const a of ${JSON.stringify(accounts)}) console.log(JSON.stringify(a));\n`);
@@ -90,8 +90,7 @@ const herdrSays = (answers) =>
 herdrSays(herdr);
 
 mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
-writeState('agents-seeded.json', { at: 1 });
+writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
 ['w1:p1', 'w1:p3', 'w1:p4', 'w1:p6'].forEach((id, i) => writeState(recordFile('agents', id), { account: `test-tab-${i + 1}`, at: 1 }));
 
 writeState(recordFile('labels', 'w1:p6'), 'gizmo: PR 41');

@@ -16,6 +16,8 @@ const ROOM = 'webshop@conference.example.org';
 const ME = { jid: 'me@example.org', mode: 'as_user', websocket_url: 'wss://example.org/ws' };
 // Those of Kronik's names that are given out first.
 const NAMES = ['bender', 'gizmo', 'einstein', 'marvin'];
+/** The config of an agent's account in the room, which converse and Kronik need no more of to tell. */
+const agent = (nick, more = {}) => ({ mode: 'bot', nick, policy: { rooms: [ROOM] }, ...more });
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, value) => {
     mkdirSync(dirname(file), { recursive: true });
@@ -125,9 +127,9 @@ test('one command lists the workspace, writes the accounts and creates the room'
     const r = h.setup(3);
     ok(r);
     assert.equal(r.stderr, '');
-    assert.deepEqual(read(h.config), { workspaces: { Webshop: { sandbox: {} } } });
-    assert.deepEqual(read(h.account('webshop-bender')), {
-        jid: 'webshop-bender@example.org',
+    assert.deepEqual(read(h.config), { workspaces: { Webshop: { room: ROOM, sandbox: {} } } });
+    assert.deepEqual(read(h.account('bender')), {
+        jid: 'bender@example.org',
         owner: 'me@example.org',
         websocket_url: 'wss://example.org/ws',
         mode: 'bot',
@@ -135,14 +137,14 @@ test('one command lists the workspace, writes the accounts and creates the room'
         rooms: { [ROOM]: {} },
         policy: { rooms: [ROOM, 'webshop-*@conference.example.org'], presence: true },
     });
-    assert.equal(statSync(h.account('webshop-bender')).mode & 0o777, 0o600);
-    assert.equal(new Set([1, 2, 3].map((n) => read(h.account(`webshop-${NAMES[n - 1]}`)).nick)).size, 3);
+    assert.equal(statSync(h.account('bender')).mode & 0o777, 0o600);
+    assert.equal(new Set([1, 2, 3].map((n) => read(h.account(`${NAMES[n - 1]}`)).nick)).size, 3);
     const room = read(h.room);
-    assert.deepEqual(room.members, [1, 2, 3].map((n) => `webshop-${NAMES[n - 1]}@example.org`));
+    assert.deepEqual(room.members, [1, 2, 3].map((n) => `${NAMES[n - 1]}@example.org`));
     assert.deepEqual(room.settings, { persistentroom: true, membersonly: true, publicroom: false, whois: 'anyone', passwordprotectedroom: false });
     assert.match(h.calls(), new RegExp(`^rooms create ${ROOM} --json --account me$`, 'm'));
-    assert.match(r.stdout, /Registered webshop-bender, webshop-gizmo, webshop-einstein\./);
-    assert.match(h.calls(), /^contacts add me@example\.org --approve --account webshop-einstein$/m);
+    assert.match(r.stdout, /Registered bender, gizmo, einstein\./);
+    assert.match(h.calls(), /^contacts add me@example\.org --approve --account einstein$/m);
 });
 
 test('running it again changes nothing and says so; a higher --agents adds only the new accounts', () => {
@@ -163,11 +165,11 @@ test('running it again changes nothing and says so; a higher --agents adds only 
 
 test('only the accounts with no password are registered', () => {
     const h = newHome();
-    write(join(h.home, 'keys/webshop-gizmo@example.org'), '');
-    write(h.account('webshop-tab-2'), { password: 'in-the-file' });
+    write(join(h.home, 'keys/bender@example.org'), '');
+    write(h.account('webshop-tab-2'), agent('marvin', { password: 'in-the-file' }));
     const r = h.setup(3);
     ok(r);
-    assert.deepEqual(h.calls().match(/^accounts register.*/gm), ['accounts register --token T --json --account webshop-einstein']);
+    assert.deepEqual(h.calls().match(/^accounts register.*/gm), ['accounts register --token T --json --account gizmo']);
     assert.doesNotMatch(r.stdout + r.stderr, /hunter2|in-the-file/);
     assert.equal(read(h.account('webshop-tab-2')).password, 'in-the-file');
 });
@@ -182,17 +184,17 @@ test('a room that lost a setting or a member is repaired', () => {
     const r = h.setup(2);
     ok(r);
     assert.match(r.stdout, /Changed membersonly .* from false to true/);
-    assert.match(r.stdout, /webshop-gizmo@example\.org \(member\)/);
+    assert.match(r.stdout, /gizmo@example\.org \(member\)/);
     assert.equal(read(h.room).settings.membersonly, true);
     assert.equal(read(h.room).members.length, 2);
 });
 
 test('a banned agent is reported, not let in', () => {
     const h = newHome();
-    write(h.room, { settings: {}, members: [], banned: ['webshop-bender@example.org'] });
+    write(h.room, { settings: {}, members: [], banned: ['bender@example.org'] });
     const r = h.setup(1);
     ok(r);
-    assert.match(r.stderr, /webshop-bender@example\.org is banned .*--unban/);
+    assert.match(r.stderr, /bender@example\.org is banned .*--unban/);
     assert.deepEqual(read(h.room).members, []);
 });
 
@@ -200,11 +202,11 @@ test("the user's own values stay, what is missing is added, and conflicts are re
     const h = newHome({
         accounts: {
             me: ME,
-            'webshop-tab-1': { jid: 'other@example.org', owner: 'boss@example.org', nick: 'custom', resource: 'x', policy: { allow: ['a@b.c'] } },
+            'webshop-tab-1': agent('custom', { jid: 'other@example.org', owner: 'boss@example.org', resource: 'x', policy: { rooms: [ROOM], allow: ['a@b.c'] } }),
         },
         config: { names: ['alice', 'robert'], workspaces: { Webshop: { launcher: '~/x.sh', sandbox: { allow: ['ssh'] } } } },
     });
-    write(h.spec, { settings: { whois: 'moderators', roomname: 'Shop' }, affiliations: { admin: ['webshop-alice@example.org'] } });
+    write(h.spec, { settings: { whois: 'moderators', roomname: 'Shop' }, affiliations: { admin: ['alice@example.org'] } });
     const r = h.setup(2, '--owner', 'me@example.org');
     ok(r);
     const own = read(h.account('webshop-tab-1'));
@@ -213,12 +215,13 @@ test("the user's own values stay, what is missing is added, and conflicts are re
     assert.match(r.stderr, /"jid" is "other@example\.org"/);
     assert.match(r.stderr, /"owner" is "boss@example\.org"/);
     assert.match(r.stderr, /"whois" is "moderators"/);
-    assert.deepEqual(read(h.config).workspaces.Webshop, { launcher: '~/x.sh', sandbox: { allow: ['ssh'] } });
-    assert.equal(read(h.account('webshop-alice')).nick, 'alice');
+    assert.deepEqual(read(h.config).workspaces.Webshop, { launcher: '~/x.sh', sandbox: { allow: ['ssh'] }, room: ROOM });
+    assert.match(r.stdout, /Added the room of "Webshop"/);
+    assert.equal(read(h.account('alice')).nick, 'alice');
     const spec = read(h.spec);
     assert.deepEqual([spec.settings.whois, spec.settings.roomname, spec.settings.membersonly], ['moderators', 'Shop', true]);
     // The agent joins as the JID it has.
-    assert.deepEqual(spec.affiliations, { admin: ['webshop-alice@example.org'], member: ['other@example.org'] });
+    assert.deepEqual(spec.affiliations, { admin: ['alice@example.org'], member: ['other@example.org'] });
 });
 
 test('what the user has to fix first is said, and nothing is written', () => {
@@ -228,8 +231,8 @@ test('what the user has to fix first is said, and nothing is written', () => {
         [{ accounts: two }, [], /Name it with --as: me, work/],
         [{}, ['--as', 'nobody'], /no converse account "nobody"/],
         [{}, ['--domain', 'agents.example.net'], /give that server's --websocket-url/],
-        [{ config: { workspaces: { Old: { account_prefix: 'webshop' } } } }, [], /"Old" has the account prefix/],
-        [{ config: { workspaces: { Webshop: { account_prefix: 'shop' } } } }, ['--prefix', 'web'], /has the account prefix "shop"/],
+        [{ config: { workspaces: { Old: { room: ROOM } } } }, [], /"Old" has the room webshop@conference\.example\.org already/],
+        [{ config: { workspaces: { Webshop: { room: 'shop@conference.example.org' } } } }, [], /the room of "Webshop" is shop@conference/],
         [{ config: { names: ['alice'], workspaces: {} } }, [], /more agent accounts than names/],
         [{ accounts: { me: ME, 'webshop-tab-2': { policy: { rooms: 'x' } } } }, [], /webshop-tab-2\.json can't be used: "policy\.rooms"/],
     ];
@@ -262,16 +265,16 @@ test("a broken config is named, without quoting it, since it may hold a password
     assert.doesNotMatch(r.stderr, /hunter2/);
 });
 
-test('agents on another server, with a prefix of their own; a later run finds that server itself', () => {
+test('agents on another server; a later run finds that server itself', () => {
     const h = newHome();
-    ok(h.setup(1, '--domain', 'agents.example.net', '--websocket-url', 'wss://agents.example.net/ws', '--prefix', 'shop', '--owner', 'Boss@example.org'));
-    assert.deepEqual(read(h.config).workspaces.Webshop, { account_prefix: 'shop', sandbox: {} });
-    const own = read(h.account('shop-bender'));
-    assert.deepEqual([own.jid, own.websocket_url, own.owner], ['shop-bender@agents.example.net', 'wss://agents.example.net/ws', 'boss@example.org']);
+    ok(h.setup(1, '--domain', 'agents.example.net', '--websocket-url', 'wss://agents.example.net/ws', '--owner', 'Boss@example.org'));
+    assert.deepEqual(read(h.config).workspaces.Webshop, { room: ROOM, sandbox: {} });
+    const own = read(h.account('bender'));
+    assert.deepEqual([own.jid, own.websocket_url, own.owner], ['bender@agents.example.net', 'wss://agents.example.net/ws', 'boss@example.org']);
     // The user, under another JID than the room's owner, has to get in too.
-    assert.deepEqual(read(h.room).members, ['shop-bender@agents.example.net', 'boss@example.org']);
+    assert.deepEqual(read(h.room).members, ['bender@agents.example.net', 'boss@example.org']);
     ok(h.setup(2));
-    assert.equal(read(h.account('shop-gizmo')).jid, 'shop-gizmo@agents.example.net');
+    assert.equal(read(h.account('gizmo')).jid, 'gizmo@agents.example.net');
 });
 
 test("a room that isn't the user's leaves the configs written, and fails", () => {
@@ -280,7 +283,7 @@ test("a room that isn't the user's leaves the configs written, and fails", () =>
     const r = h.setup(1);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /isn't set up: "me" doesn't own it/);
-    assert.ok(existsSync(h.account('webshop-bender')));
+    assert.ok(existsSync(h.account('bender')));
     write(join(h.home, 'world.json'), { running: [] });
     ok(h.setup(1));
     assert.ok(existsSync(h.room));
@@ -291,20 +294,20 @@ test("a changed account's daemon restarts only when Herdr shows its agent idle",
     ok(h.setup(4));
     writeFileSync(join(h.home, 'calls'), '');
     for (const n of [1, 2, 3, 4]) {
-        const own = read(h.account(`webshop-${NAMES[n - 1]}`));
+        const own = read(h.account(`${NAMES[n - 1]}`));
         delete own.policy.presence;
-        write(h.account(`webshop-${NAMES[n - 1]}`), own);
-        write(join(h.home, `state/agents/p${n}.json`), { account: `webshop-${NAMES[n - 1]}`, at: 1 });
+        write(h.account(`${NAMES[n - 1]}`), own);
+        write(join(h.home, `state/agents/p${n}.json`), { account: `${NAMES[n - 1]}`, at: 1 });
     }
     // The third has no agent in its pane, and the fourth no daemon.
-    write(join(h.home, 'world.json'), { running: ['webshop-bender', 'webshop-gizmo', 'webshop-einstein'] });
+    write(join(h.home, 'world.json'), { running: ['bender', 'gizmo', 'einstein'] });
     const pane = (n, agent_status) => ({ pane_id: `p${n}`, ...(agent_status && { agent: 'claude', agent_status }) });
     write(join(h.home, 'panes.json'), { result: { panes: [pane(1, 'idle'), pane(2, 'working'), pane(3), pane(4, 'idle')] } });
     const r = h.setup(4);
     ok(r);
-    assert.deepEqual(h.calls().match(/daemon stop .*/g), ['daemon stop --account webshop-bender']);
-    assert.match(r.stdout, /Restarted the converse daemons of webshop-bender,/);
-    assert.match(r.stdout, /Restart these .*\n {2}converse daemon stop --account webshop-einstein\n {2}converse daemon stop --account webshop-gizmo\n/);
+    assert.deepEqual(h.calls().match(/daemon stop .*/g), ['daemon stop --account bender']);
+    assert.match(r.stdout, /Restarted the converse daemons of bender,/);
+    assert.match(r.stdout, /Restart these .*\n {2}converse daemon stop --account einstein\n {2}converse daemon stop --account gizmo\n/);
 });
 
 test('an account whose workspace room is another one is reported, and a wider pattern will do', () => {
@@ -335,16 +338,16 @@ test('new accounts get the owner the others have, with no --owner', () => {
     const r = h.setup(2);
     ok(r);
     assert.equal(r.stderr, '');
-    assert.equal(read(h.account('webshop-gizmo')).owner, 'boss@example.org');
+    assert.equal(read(h.account('gizmo')).owner, 'boss@example.org');
 });
 
 test("an agent's account is never taken for the user's own, nor its JID for the owner's", () => {
     const old = { jid: 'old-tab-1@example.org', owner: 'me@example.org', mode: 'bot', websocket_url: ME.websocket_url };
-    const tab = { ...old, jid: 'webshop-tab-1@example.org' };
+    const tab = { ...old, ...agent('kitt'), jid: 'webshop-tab-1@example.org' };
     const cases = [
         [{ 'old-tab-1': old }, [], /your own converse account isn't set up/],
         [{ me: ME, 'webshop-tab-1': tab }, ['--as', 'webshop-tab-1'], /"webshop-tab-1" is an agent's account/],
-        [{ me: ME }, ['--owner', 'webshop-bender@example.org'], /the owner can't be webshop-bender@example\.org/],
+        [{ me: ME }, ['--owner', 'bender@example.org'], /the owner can't be bender@example\.org/],
     ];
     for (const [accounts, args, why] of cases) {
         const h = newHome({ accounts });
@@ -357,15 +360,15 @@ test("an agent's account is never taken for the user's own, nor its JID for the 
     // A leftover agent account doesn't make the user name their own.
     const h = newHome({ accounts: { me: ME, 'old-tab-1': old } });
     ok(h.setup(1));
-    assert.equal(read(h.account('webshop-bender')).owner, 'me@example.org');
+    assert.equal(read(h.account('bender')).owner, 'me@example.org');
     // One that only looks after rooms, named on purpose, has the user as its owner.
     const admin = newHome({ accounts: { rooms: { ...old, jid: 'rooms@example.org' } } });
     ok(admin.setup(1, '--as', 'rooms'));
-    assert.equal(read(admin.account('webshop-bender')).owner, 'me@example.org');
+    assert.equal(read(admin.account('bender')).owner, 'me@example.org');
 });
 
 test('an account with an invalid JID is named before anything is written', () => {
-    const h = newHome({ accounts: { me: ME, 'webshop-tab-1': { jid: 'bad' } } });
+    const h = newHome({ accounts: { me: ME, 'webshop-tab-1': agent('kitt', { jid: 'bad' }) } });
     const before = h.files();
     const r = h.setup(1);
     assert.equal(r.status, 1);
@@ -393,54 +396,35 @@ esac
 });
 
 test('a lower --agents leaves no existing account out of the room', () => {
-    const h = newHome({ accounts: { me: ME, 'webshop-tab-1': {}, 'webshop-tab-3': {}, 'webshop-yoda': { mode: 'bot', nick: 'yoda' } } });
-    ok(h.run(['Webshop', '--room', ROOM, '--tabs', '1'])); // Its old name.
-    const all = ['webshop-tab-1', 'webshop-tab-3', 'webshop-yoda'];
+    const h = newHome({ accounts: { me: ME, 'webshop-tab-1': agent('kitt'), 'webshop-tab-3': agent('groot'), yoda: agent('yoda') } });
+    ok(h.run(['Webshop', '--room', ROOM, '--agents', '1']));
+    const all = ['webshop-tab-1', 'webshop-tab-3', 'yoda'];
     assert.deepEqual(read(h.room).members, all.map((a) => `${a}@example.org`));
     // One more goes beside them, named after its agent.
     ok(h.setup(4));
-    assert.deepEqual(readdirSync(dirname(h.account('me'))), ['me', 'webshop-einstein', ...all].map((a) => `${a}.json`));
+    assert.deepEqual(readdirSync(dirname(h.account('me'))), ['bender', 'me', ...all].map((a) => `${a}.json`));
 });
 
 test('a daemon still on its old config is named again by the next run, until it restarts', () => {
     const h = newHome();
     ok(h.setup(1));
-    write(join(h.home, 'world.json'), { running: ['webshop-bender'] });
+    write(join(h.home, 'world.json'), { running: ['bender'] });
     write(join(h.home, 'panes.json'), { result: { panes: [] } });
     const r = h.setup(1);
     ok(r);
     assert.match(r.stdout, /^Nothing to write/);
-    assert.match(r.stdout, /Restart these .*\n {2}converse daemon stop --account webshop-bender\n/);
-    write(join(h.home, 'world.json'), { running: ['webshop-bender'], started: new Date(Date.now() + 1000).toISOString() });
+    assert.match(r.stdout, /Restart these .*\n {2}converse daemon stop --account bender\n/);
+    write(join(h.home, 'world.json'), { running: ['bender'], started: new Date(Date.now() + 1000).toISOString() });
     const later = h.setup(1);
     assert.match(later.stdout, /^Nothing to change/);
     assert.doesNotMatch(later.stdout, /Restart these/);
 });
 
-test("a nick that won't do is reported, and an empty one filled in", () => {
-    const h = newHome({
-        accounts: {
-            me: ME,
-            'webshop-tab-1': { nick: 'gizmo' },
-            'webshop-tab-2': { nick: 'gizmo' },
-            'webshop-tab-3': { nick: 'Shop 3' },
-            'webshop-tab-4': { nick: ' ' },
-        },
-    });
-    const r = h.setup(4);
-    ok(r);
-    assert.deepEqual([1, 2, 3].map((n) => read(h.account(`webshop-tab-${n}`)).nick), ['gizmo', 'gizmo', 'Shop 3']);
-    assert.match(read(h.account('webshop-tab-4')).nick, /^[a-z]{3,8}$/);
-    assert.doesNotMatch(r.stderr, /webshop-tab-[14]\.json/);
-    assert.match(r.stderr, /webshop-tab-2\.json .*"nick" is "gizmo".*change it there to one that's free, such as "bender"/);
-    assert.match(r.stderr, /webshop-tab-3\.json .*"nick" is "Shop 3"/);
-});
-
 test("no agent gets the name the user's own account goes by in rooms", () => {
     const h = newHome({ accounts: { me: { ...ME, jid: 'bender@example.org' } } });
     ok(h.setup(1));
-    assert.equal(read(h.account('webshop-gizmo')).nick, 'gizmo');
-    assert.equal(existsSync(h.account('webshop-bender')), false);
+    assert.equal(read(h.account('gizmo')).nick, 'gizmo');
+    assert.equal(existsSync(h.account('bender')), false);
 });
 
 test('without invites the accounts are left to register by hand, for no agent, until a later run finishes them', () => {
@@ -448,22 +432,22 @@ test('without invites the accounts are left to register by hand, for no agent, u
     write(join(h.home, 'world.json'), { running: [] });
     const r = h.setup(2);
     ok(r);
-    assert.match(r.stderr, /webshop-bender: couldn't register webshop-bender@example\.org: .*no invites for you/);
-    assert.deepEqual(r.stdout.match(/register --account \S+/g), ['register --account webshop-bender', 'register --account webshop-gizmo']);
+    assert.match(r.stderr, /bender: couldn't register bender@example\.org: .*no invites for you/);
+    assert.deepEqual(r.stdout.match(/register --account \S+/g), ['register --account bender', 'register --account gizmo']);
     assert.equal(h.calls().match(/^invites create/gm).length, 1);
     const unfinished = join(h.home, 'state/unfinished');
     assert.equal(readdirSync(unfinished).length, 2);
     // The user registers them.
-    for (const n of [1, 2]) write(join(h.home, `keys/webshop-${NAMES[n - 1]}@example.org`), '');
+    for (const n of [1, 2]) write(join(h.home, `keys/${NAMES[n - 1]}@example.org`), '');
     const again = h.setup(2);
     ok(again);
-    assert.match(again.stdout, /Registered webshop-bender, webshop-gizmo\./);
+    assert.match(again.stdout, /Registered bender, gizmo\./);
     assert.deepEqual(readdirSync(unfinished), []);
     assert.equal(h.calls().match(/^invites create/gm).length, 1);
 });
 
 test('an account that runs is not taken for unregistered when the keyring is locked', () => {
-    const h = newHome({ accounts: { me: ME, 'webshop-tab-1': { jid: 'webshop-tab-1@example.org' } } });
+    const h = newHome({ accounts: { me: ME, 'webshop-tab-1': agent('kitt', { jid: 'webshop-tab-1@example.org' }) } });
     write(join(h.home, 'world.json'), { running: ['webshop-tab-1'], started: new Date(Date.now() + 60_000).toISOString() });
     ok(h.setup(1));
     assert.equal(existsSync(join(h.home, 'state/unfinished')), false);
@@ -476,7 +460,7 @@ test('an account that was there and whose password is not found stays in use, an
     write(join(h.home, 'calls'), '');
     const r = h.setup(1);
     ok(r);
-    assert.match(r.stderr, /found no password for webshop-bender, which is fine if your keyring is locked/);
+    assert.match(r.stderr, /found no password for bender, which is fine if your keyring is locked/);
     assert.deepEqual(readdirSync(join(h.home, 'state/unfinished')), []);
     assert.doesNotMatch(h.calls(), /^invites/m);
 });
@@ -488,34 +472,48 @@ test('the accounts named with --as and --invites-as are kept for later, and one 
     ok(h.setup(1, ...args));
     const { owner_account, invite_account } = read(h.config).workspaces.Webshop;
     assert.deepEqual([owner_account, invite_account], ['me', 'there']);
-    assert.match(h.calls(), /^invites create webshop-bender --json --account there$/m);
+    assert.match(h.calls(), /^invites create bender --json --account there$/m);
     ok(h.setup(2));
     assert.match(h.setup(2, '--as', 'there').stderr, /has the "owner_account" "me"/);
 });
 
-test("an account named like an agent's that isn't one is left alone, and named unless it is the user's", () => {
-    const admin = { ...ME, jid: 'admin@example.org', nick: 'admin' };
-    const h = newHome({ accounts: { me: ME, 'webshop-admin': admin, 'webshop-gizmo': { mode: 'bot', nick: 'other' }, 'webshop-yoda': {}, 'webshop-rooms': { ...ME, mode: 'bot' } } });
-    const r = h.setup(2, '--as', 'webshop-rooms');
+test("an account in the room that isn't an agent's is left alone, and named unless it is the user's", () => {
+    const admin = { ...ME, jid: 'admin@example.org', nick: 'admin', policy: { rooms: [ROOM] } };
+    const h = newHome({ accounts: { me: ME, admin, one: agent('Shop 1'), two: agent('yoda', { mode: undefined }), rooms: { ...ME, mode: 'bot' } } });
+    const r = h.setup(2, '--as', 'rooms');
     ok(r);
-    assert.deepEqual(read(h.account('webshop-admin')), admin);
-    assert.match(r.stderr, /no agent uses webshop-gizmo; if it is meant for one, set "mode" to "bot" and "nick" to "gizmo"/);
-    assert.match(r.stderr, /no agent uses webshop-yoda;/);
-    assert.doesNotMatch(r.stderr, /webshop-(admin|rooms)/);
-    assert.deepEqual(read(h.room).members, ['webshop-bender@example.org', 'webshop-einstein@example.org']);
+    assert.deepEqual(read(h.account('admin')), admin);
+    assert.match(r.stderr, /no agent uses one, though it is for webshop@.*set "mode" to "bot" and "nick" to a name/);
+    assert.match(r.stderr, /no agent uses two,/);
+    assert.doesNotMatch(r.stderr, /no agent uses (admin|rooms|me)/);
+    assert.deepEqual(read(h.room).members, ['bender@example.org', 'gizmo@example.org']);
 });
 
 test('two accounts with the same name are reported', () => {
-    const h = newHome({ accounts: { me: { ...ME, nick: 'yoda' }, 'webshop-yoda': { mode: 'bot', nick: 'yoda' } } });
+    const h = newHome({ accounts: { me: { ...ME, nick: 'yoda' }, yoda: agent('yoda') } });
     const r = h.setup(1);
     ok(r);
-    assert.match(r.stderr, /webshop-yoda shares the name "yoda" with another account/);
+    assert.match(r.stderr, /yoda shares the name "yoda" with another account/);
 });
 
 test("a new account never gets the JID of the user's own, whose password is in the keyring", () => {
-    const h = newHome({ accounts: { me: { ...ME, jid: 'webshop-bender@example.org' } } });
-    write(join(h.home, 'keys/webshop-bender@example.org'), '');
+    const h = newHome({ accounts: { me: { ...ME, jid: 'bender@example.org' } } });
+    write(join(h.home, 'keys/bender@example.org'), '');
     ok(h.setup(1));
-    assert.equal(existsSync(h.account('webshop-bender')), false);
-    assert.equal(read(h.account('webshop-gizmo')).jid, 'webshop-gizmo@example.org');
+    assert.equal(existsSync(h.account('bender')), false);
+    assert.equal(read(h.account('gizmo')).jid, 'gizmo@example.org');
+});
+
+test('a room that no account is in is refused for a workspace from before rooms, while others are in one nobody has', () => {
+    const old = { 'webshop-tab-1': agent('kitt', { jid: 'webshop-tab-1@example.org' }) };
+    const h = newHome({ accounts: { me: ME, ...old }, config: { workspaces: { Webshop: {} } } });
+    const before = h.files();
+    const r = h.run(['Webshop', '--room', 'typo@conference.example.org', '--agents', '3']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no account is in typo@.*webshop-tab-1 \(webshop@conference\.example\.org\)/);
+    assert.deepEqual(h.files(), before);
+    ok(h.setup(1));
+    assert.equal(read(h.config).workspaces.Webshop.room, ROOM);
+    // A new workspace may have a room that nobody is in.
+    ok(newHome({ accounts: { me: ME, ...old } }).run(['Other', '--room', 'other@conference.example.org', '--agents', '1']));
 });

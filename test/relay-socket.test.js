@@ -45,13 +45,17 @@ test('requests are checked: method, params and their types', () => {
     }
 });
 
-test('the sockets are for every agent account of each configured prefix', () => {
-    const config = { workspaces: { Kronik: {}, Webshop: { account_prefix: 'shop' } } };
-    assert.deepEqual(socketAccounts(config, ['kronik-tab-1', 'kronik-tab-4', 'shop-tab-3', 'webshop-tab-1', 'jc', 'kronik-tab-0'].map((name) => ({ name }))), [
-        'kronik-tab-1',
-        'kronik-tab-4',
-        'shop-tab-3',
-    ]);
+/** A converse account, as `converse accounts` lists it, that is an agent's in a room unless `cfg` says otherwise. */
+const account = (name, room, cfg = {}) => {
+    const config = join(root, `${name}.json`);
+    writeFileSync(config, JSON.stringify({ mode: 'bot', nick: 'yoda', policy: { rooms: [room] }, ...cfg }));
+    return { name, config };
+};
+
+test('the sockets are for every agent account of each configured workspace', () => {
+    const config = { workspaces: { Kronik: { room: 'k@c.org' }, Webshop: { room: 's@c.org' } } };
+    const accounts = [account('one', 'k@c.org'), account('two', 'K@c.org'), account('three', 's@c.org'), account('four', 'other@c.org'), account('jc', 'k@c.org', { mode: 'as_user' })];
+    assert.deepEqual(socketAccounts(config, accounts), ['one', 'two', 'three']);
 });
 
 test('a client that sends no line is dropped, and a socket takes few connections', async () => {
@@ -128,24 +132,21 @@ test('a socket is in a 0700 directory, answers one line, and drops an endless on
 test('the relay keeps a socket per configured account, and removes those of accounts gone', async () => {
     const run = process.env.KRONIK_RUNTIME_DIR;
     mkdirSync(join(run, 'old-tab-1'), { recursive: true });
-    mkdirSync(join(run, 'other'), { recursive: true });
-    writeFileSync(join(run, 'other', 'sock'), '');
     mkdirSync(join(run, 'old-kitt'), { recursive: true });
     writeFileSync(join(run, 'old-kitt', 'sock'), '');
     writeFileSync(join(run, 'old-tab-1', 'sock'), ''); // Left by a relay that died.
     const sockets = new Map();
-    const config = { workspaces: { Sync: {} } };
+    const config = { workspaces: { Sync: { room: 'sync@c.org' } } };
     const onRequest = async (account) => ({ ok: true, result: { account } });
-    await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2', 'other-tab-1'].map((name) => ({ name })), onRequest, { config });
+    await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2'].map((name) => account(name, 'sync@c.org')), onRequest, { config });
     try {
         assert.deepEqual([...sockets.keys()].sort(), ['sync-tab-1', 'sync-tab-2']);
         for (const old of ['old-tab-1', 'old-kitt']) assert.ok(!existsSync(join(run, old, 'sock')), old);
         assert.ok(existsSync(join(run, 'old-tab-1')), 'directories stay, for sandboxes that have them mounted');
-        assert.ok(existsSync(join(run, 'other', 'sock')), 'what is not named like an account is left alone');
         assert.deepEqual((await request(socketPath('sync-tab-2'), 'presence', { show: 'chat' })).result, { account: 'sync-tab-2' });
 
         rmSync(socketPath('sync-tab-1')); // Something cleaned the runtime dir.
-        await syncSockets(sockets, [{ name: 'sync-tab-1' }], onRequest, { config });
+        await syncSockets(sockets, [account('sync-tab-1', 'sync@c.org')], onRequest, { config });
         assert.ok(existsSync(socketPath('sync-tab-1')), 'a socket file that went is made again');
         assert.deepEqual([...sockets.keys()], ['sync-tab-1']);
         assert.ok(!existsSync(socketPath('sync-tab-2')));
@@ -156,14 +157,9 @@ test('the relay keeps a socket per configured account, and removes those of acco
 });
 
 test("an account named after its agent has a socket, also while its config can't be read; the user's own has none", async () => {
-    const account = (name, cfg) => {
-        const config = join(root, `${name}.json`);
-        writeFileSync(config, JSON.stringify(cfg));
-        return { name, config };
-    };
-    const accounts = [account('sync-yoda', { mode: 'bot', nick: 'yoda' }), account('sync-admin', { mode: 'as_user', nick: 'admin' })];
+    const accounts = [account('sync-yoda', 'sync@c.org'), account('sync-admin', 'sync@c.org', { mode: 'as_user' })];
     const sockets = new Map();
-    const sync = () => syncSockets(sockets, accounts, async () => ({ ok: true }), { config: { workspaces: { Sync: {} } } });
+    const sync = () => syncSockets(sockets, accounts, async () => ({ ok: true }), { config: { workspaces: { Sync: { room: 'sync@c.org' } } } });
     try {
         await sync();
         assert.deepEqual([...sockets.keys()], ['sync-yoda']);
@@ -225,11 +221,11 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const bin = join(root, 'bin');
     mkdirSync(bin);
     mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     const accounts = ['test-tab-1', 'test-tab-2'].map((name) => {
         const config = join(root, `${name}.json`);
-        const nick = name === 'test-tab-2' ? 'gizmo' : undefined;
-        writeFileSync(config, JSON.stringify({ nick, owner: 'me@example.org', policy: { rooms: ['test@muc.example.org'] } }));
+        const nick = name === 'test-tab-2' ? 'gizmo' : 'bender';
+        writeFileSync(config, JSON.stringify({ nick, mode: 'bot', owner: 'me@example.org', policy: { rooms: ['test@muc.example.org'] } }));
         return { name, config, jid: `${name}@example.org` };
     });
     const herdr = {
@@ -258,12 +254,11 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     process.env.HERDR_PANE_ID = 'elsewhere:p9';
 
     writeState(recordFile('agents', 'w1:p1'), { account: 'test-tab-1', at: 1 });
-    writeState('agents-seeded.json', { at: 1 });
     const r = await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'));
     assert.equal(r.nick, 'gizmo');
     assert.deepEqual(readRecords('agents').map(([id]) => id), ['w1:p1'], 'a dry run takes no account');
     assert.match(r.output, new RegExp(`open tab "gizmo: PR 2" in ${repo} as test-tab-2`));
-    assert.match(r.output, /started in this tab by tab-1,/);
+    assert.match(r.output, /started in this tab by bender,/);
     assert.match(r.output, /CONVERSE_ROOM=test@muc\.example\.org/);
     assert.match(r.output, new RegExp(`KRONIK_SOCKET=${socketPath('test-tab-2')}`));
 
@@ -295,7 +290,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const resumed = new RegExp(`open tab "gizmo" in ${repo} as test-tab-2[^]*/bin/launch claude -- --resume ${resume} -- '`);
     const again = await handoff({ resume, repo, dryRun: true, worktree: true }, () => fromAgent('test-tab-1'));
     assert.match(again.output, resumed);
-    assert.match(again.output, /resumed in this tab by tab-1, .*Your name is now gizmo and your XMPP account test-tab-2/);
+    assert.match(again.output, /resumed in this tab by bender, .*Your name is now gizmo and your XMPP account test-tab-2/);
     const here = (...args) => spawnSync(process.execPath, [kronik, 'handoff', ...args], {
         cwd: root,
         encoding: 'utf8',
@@ -306,7 +301,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(direct.stdout, resumed);
     // Kronik's own sandbox: the session must be in the state it gives Claude.
     const claudeState = join(root, 'claude-state');
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }));
     const saved = { CLAUDE_SANDBOX_HOME: process.env.CLAUDE_SANDBOX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
     for (const name of Object.keys(saved)) delete process.env[name];
     const sandboxed = (dir = repo) => handoff({ resume, repo: dir, dryRun: true }, () => fromAgent('test-tab-1'));
@@ -319,7 +314,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     // In an agent's worktree, only that agent's account will do, and only while none runs on it.
     const as = ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false'];
     execFileSync('git', ['-C', repo, ...as, 'commit', '-q', '--allow-empty', '-m', 'x']);
-    const [free, busy] = ['gizmo', 'tab-1'].map((name) => {
+    const [free, busy] = ['gizmo', 'bender'].map((name) => {
         const dir = join(repo, '.claude/worktrees', name);
         execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', dir]);
         const at = join(claudeState, 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'));
@@ -346,15 +341,15 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     await assert.rejects(unread(busy));
     writeFileSync(accounts[0].config, good);
     // A launcher of the user's wouldn't notice a link put in its place.
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     await assert.rejects(sandboxed(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message));
     await assert.rejects(from(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message), 'without --repo');
     for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
 
     // Without a launcher, the new agent would run unsandboxed.
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
     assert.throws(() => fromAgent('test-tab-1'), /no sandbox or launcher.*unsandboxed/);
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
 
     // The pane's directory as it is: no git runs there on the host.
     writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = /nonexistent\n\tbare = maybe\n');
@@ -386,7 +381,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     );
 
     // Or one that no pane is in, inside the sandbox's rw_dirs.
-    const configured = (ws) => writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: ws } }));
+    const configured = (ws) => writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', ...ws } } }));
     const toOther = () => handoff({ ref: 'PR 2', repo: other, dryRun: true }, () => fromAgent('test-tab-1'));
     configured({ sandbox: { rw_dirs: [root] } });
     const sibling = await toOther();
@@ -452,7 +447,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
             `const r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     // What an earlier agent in tab 2 left: its delegates, and a post it never got.
     const { recordDelegate, delegatesOf, runSince } = await import('../src/runs.js');
     const { enqueue, pending } = await import('../src/queue.js');
@@ -469,7 +464,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     );
     const asked = Date.now();
     const { output } = await handoff({ ref: 'PR 2', breakout: true }, () => fromAgent('test-tab-1'));
-    const [, breakout] = output.match(/breakout room (test-tab-1-gizmo-[a-z]+-[a-z]+-[a-z]+@muc\.example\.org)$/);
+    const [, breakout] = output.match(/breakout room (test-bender-gizmo-[a-z]+-[a-z]+-[a-z]+@muc\.example\.org)$/);
     assert.ok(runSince('test-tab-2') >= asked && runSince('test-tab-2') < asked + 2000, 'its run starts with the handoff, not once it is up');
     assert.equal(delegatesOf('test-tab-2').size, 0);
     assert.deepEqual(pending('test-tab-2'), []);
@@ -669,7 +664,7 @@ test('the relay renames and reads only the asker tab', async () => {
         tab: { tab_id: 'w1:t1', workspace_id: 'w1', label: 'Mine' },
         pane: { pane_id: 'w1:p1' },
         workspace: { workspace_id: 'w1' },
-        ws: { label: 'K', account_prefix: 'k' },
+        ws: { label: 'K', room: 'k@c.org' },
     };
     const agentFor = (account) => (renamed.push(account), account === 'k-tab-1' ? agent : null);
     const tabRequest = (account, method, params) => answerTabRequest(account, method, params, agentFor);

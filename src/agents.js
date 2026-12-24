@@ -3,11 +3,11 @@
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
-import { accountNumber, agentName, nameInAccount } from './naming.js';
-import { accountOfPane, assignAccount, freePanes, hasUnseenAgent, holdAccount, movedWithAgent, paneOfAccount, panesWithAccounts, startInPane } from './accounts.js';
+import { agentName } from './naming.js';
+import { accountOfPane, assignAccount, freePanes, hasAccount, hasUnseenAgent, holdAccount, movedWithAgent, paneOfAccount, panesWithAccounts, startInPane } from './accounts.js';
 import { repoOf } from './paths.js';
 
-const nameOf = (ws, account, cfg) => agentName(ws.account_prefix, account, cfg?.nick);
+const nameOf = (account, cfg) => agentName(account, cfg?.nick);
 
 /**
  * The agent for a pane, or null when Kronik doesn't apply: the workspace isn't
@@ -27,9 +27,10 @@ export function agentForPane(paneId, { config = loadConfig(), accounts, assign =
     const workspace = herdr.getWorkspace(tab.workspace_id);
     const ws = workspaceConfig(config, workspace);
     if (!ws) return null;
-    let account = accountOfPane(id, ws.account_prefix);
-    if (!account && !assign && !start) return null;
+    if (!hasAccount(id) && !assign && !start) return null;
     accounts ??= converse.visibleAccounts();
+    let account = accountOfPane(id, ws, accounts);
+    if (!account && !assign && !start) return null;
     // An agent with only its daemon's socket sees no accounts: it keeps its own.
     if (start && accounts.length) {
         const only = start.name ? accountNamed(start.name, { ws, accounts }) : null;
@@ -40,7 +41,7 @@ export function agentForPane(paneId, { config = loadConfig(), accounts, assign =
     }
     const cfg = converse.accountConfig(account, accounts);
     if (!cfg) return null;
-    return { tab, workspace, ws, nick: nameOf(ws, account, cfg), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv), pane };
+    return { tab, workspace, ws, nick: nameOf(account, cfg), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv), pane };
 }
 
 /**
@@ -86,11 +87,10 @@ function stillHeld(paneId, account) {
  */
 export function accountNamed(name, { ws, accounts }) {
     let unread = null;
-    const prefix = ws.account_prefix;
-    for (const { name: a } of accounts.filter((a) => accountNumber(prefix, a.name) !== null || nameInAccount(prefix, a.name) === name)) {
+    for (const { name: a } of accounts) {
         try {
             const cfg = converse.accountConfig(a, accounts);
-            if (converse.accountRole(prefix, a, accounts) === 'agent' && nameOf(ws, a, cfg) === name) return a;
+            if (converse.accountRole(ws, a, accounts) === 'agent' && nameOf(a, cfg) === name) return a;
         } catch (e) {
             unread ??= e;
         }
@@ -113,10 +113,10 @@ export function allAgents({ config = loadConfig(), accounts = converse.listAccou
     for (const [workspace, ws] of workspaces) {
         for (const pane of panes.filter((p) => p.workspace_id === workspace.workspace_id)) {
             const tab = tabs.get(pane.tab_id);
-            const account = tab && accountOfPane(pane.pane_id, ws.account_prefix);
+            const account = tab && accountOfPane(pane.pane_id, ws, accounts);
             if (!account || !names.has(account)) continue;
             const cfg = converse.accountConfig(account, accounts);
-            out.push({ tab, workspace, ws, nick: nameOf(ws, account, cfg), account, room: cfg.room, owner: cfg.owner, pane });
+            out.push({ tab, workspace, ws, nick: nameOf(account, cfg), account, room: cfg.room, owner: cfg.owner, pane });
         }
     }
     return out;
@@ -130,8 +130,8 @@ export const panesInUse = (tab) =>
 export function agentsIn(tab, ws, { accounts = converse.visibleAccounts() } = {}) {
     return panesInUse(tab)
         .map((p) => {
-            const account = accountOfPane(p.pane_id, ws.account_prefix);
-            return { pane: p, nick: account && nameIfReadable(ws, account, accounts) };
+            const account = accountOfPane(p.pane_id, ws, accounts);
+            return { pane: p, nick: account && nameIfReadable(account, accounts) };
         })
         .filter((a) => a.nick);
 }
@@ -162,12 +162,12 @@ export function tabsOf(workspace, asker, { config = loadConfig(), accounts } = {
     if (ws) accounts ??= converse.visibleAccounts();
     const panes = herdr.listPanes(workspace.workspace_id);
     const agentOf = (pane) => {
-        let account = ws && accountOfPane(pane.pane_id, ws.account_prefix);
+        let account = ws && accountOfPane(pane.pane_id, ws, accounts);
         // Accounts that can be read and lack this one mean it's gone.
         if (accounts?.length && !accounts.some((a) => a.name === account)) account = null;
         if (!account && !pane.agent) return null;
         const running = pane.agent || hasUnseenAgent(pane);
-        const name = account && nameIfReadable(ws, account, accounts);
+        const name = account && nameIfReadable(account, accounts);
         return {
             name,
             account,
@@ -187,11 +187,11 @@ export function tabsOf(workspace, asker, { config = loadConfig(), accounts } = {
 }
 
 /** An agent's name, or null when its account's config can't be read: one bad config mustn't hide every tab. */
-function nameIfReadable(ws, account, accounts) {
+function nameIfReadable(account, accounts) {
     try {
         const cfg = converse.accountConfig(account, accounts);
         // From the environment, an account comes without its name.
-        return cfg && !cfg.fromEnv ? nameOf(ws, account, cfg) : null;
+        return cfg && !cfg.fromEnv ? nameOf(account, cfg) : null;
     } catch {
         return null;
     }
@@ -215,8 +215,10 @@ export function paneForAccount(account, { config = loadConfig(), accounts } = {}
     const live = herdr.listWorkspaces();
     const workspace = live.find((w) => w.workspace_id === tab.workspace_id);
     const ws = workspaceConfig(config, workspace, { live });
-    if (!ws || accountOfPane(paneId, ws.account_prefix) !== account) return null;
-    return { tab, workspace, ws, nick: nameOf(ws, account, converse.accountConfig(account, accounts)), account, pane };
+    if (!ws) return null;
+    accounts ??= converse.visibleAccounts();
+    if (accountOfPane(paneId, ws, accounts) !== account) return null;
+    return { tab, workspace, ws, nick: nameOf(account, converse.accountConfig(account, accounts)), account, pane };
 }
 
 // The panes `kronik handoff` started an agent in: vacated/<pane id>.json, {}

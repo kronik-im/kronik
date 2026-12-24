@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { accountNumber, inOrder, nameInAccount } from './naming.js';
+import { isAgentName } from './naming.js';
 import { onPath, run, runAsync, jsonLines } from './exec.js';
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';
@@ -93,27 +93,25 @@ export function accountConfig(account, accounts = visibleAccounts()) {
 }
 
 /**
- * What the account `name` is to a workspace: 'agent', its agent's; 'unset',
- * named like one, but its "mode" isn't "bot" or its "nick" isn't that name;
- * 'unreadable', named like one, and its config can't be read; or null, none
- * of its agents'. The user's own "kronik-admin" is told by its mode.
+ * What the account `name` is to a workspace, { room }: 'agent', its agent's;
+ * 'unset', one in its room whose "mode" isn't "bot" or whose "nick" can't be
+ * an agent's name; 'unreadable', when its config can't be read, so it may be;
+ * or null, none of its agents'. An account belongs to the workspace whose room
+ * is the first in its send policy. The user's own is told by its mode.
  */
-export function accountRole(prefix, name, accounts) {
-    if (accountNumber(prefix, name) !== null) return 'agent';
-    const agent = nameInAccount(prefix, name);
-    if (!agent) return null;
+export function accountRole(ws, name, accounts) {
+    let cfg;
     try {
-        const cfg = accountConfig(name, accounts);
-        if (!cfg || cfg.mode === 'as_user') return null;
-        return cfg.mode === 'bot' && cfg.nick === agent ? 'agent' : 'unset';
+        cfg = accountConfig(name, accounts);
     } catch {
         return 'unreadable';
     }
+    if (!cfg || !ws.room || cfg.mode === 'as_user' || cfg.room?.trim().toLowerCase() !== ws.room) return null;
+    return cfg.fromEnv || (cfg.mode === 'bot' && isAgentName(cfg.nick)) ? 'agent' : 'unset';
 }
 
 /** The names of a workspace's agent accounts among `accounts`, in the order they are given out. */
-export const agentAccounts = (prefix, accounts) =>
-    inOrder(prefix, accounts.map((a) => a.name).filter((name) => accountRole(prefix, name, accounts) === 'agent'));
+export const agentAccounts = (ws, accounts) => accounts.map((a) => a.name).filter((name) => accountRole(ws, name, accounts) === 'agent').sort();
 
 export const send = (account, to, text) => call(account, 'send', to, text);
 

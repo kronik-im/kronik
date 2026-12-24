@@ -404,6 +404,7 @@ export async function runRelay() {
 
     const reconcile = () => {
         let current;
+        const unusable = []; // The accounts of agents that run, but can't be reached.
         try {
             const accounts = converse.listAccounts();
             // Chained, so that a slow sync can't undo a newer one.
@@ -411,7 +412,8 @@ export async function runRelay() {
                 .then(() => syncSockets(sockets, accounts, onRequest, { log }))
                 .catch((e) => log(`sockets: ${e.message}`));
             for (const a of accounts) if (a.jid) jids.set(a.name, a.jid.toLowerCase());
-            for (const { pane, tab, error } of assignRunning({ accounts })) {
+            for (const { pane, tab, error, account } of assignRunning({ accounts })) {
+                if (account) unusable.push(account);
                 if (!refused.has(pane.pane_id)) log(`pane ${pane.pane_id} of tab "${tab.label}" has an agent but no account: ${error.message}`);
                 refused.add(pane.pane_id);
             }
@@ -443,7 +445,7 @@ export async function runRelay() {
             log(`titles: ${e.message}`);
         }
         try {
-            closeBreakouts(seen, { log });
+            closeBreakouts(new Set([...seen, ...unusable]), { log });
         } catch (e) {
             log(`breakouts: ${e.message}`);
         }
