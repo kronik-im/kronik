@@ -11,16 +11,12 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { accountPrefixes, addToWorkspace, addWorkspace, configFile, loadConfig, notSetUp, workspaceConfig } from './config.js';
-import { looksLikeAgents, nameInAccount } from './naming.js';
+import { addToWorkspace, addWorkspace, checkWorkspaces, configFile, loadConfig, notSetUp, workspaceConfig, workspacesOf } from './config.js';
 import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount } from './account-files.js';
 import { planNames, takeName } from './names.js';
 import { paneOfAccount, unfinishedAccounts } from './accounts.js';
 import { finishAccounts, makersFor, markUnfinished } from './new-accounts.js';
 import { setupSandbox } from './setup.js';
-
-// What converse takes as an account's name, less the agent's name.
-const PREFIX = /^[a-z0-9][a-z0-9._-]{0,50}$/;
 
 function jidOption(name, value) {
     const jid = norm(value);
@@ -49,24 +45,8 @@ function workspaceKey(name, config) {
     return ws?.label ?? workspace.label;
 }
 
-/** The workspace's account prefix. Two workspaces with the same one would share their accounts. */
-function prefixFor(key, wanted, config) {
-    const prefixOf = (k) => config.workspaces[k]?.account_prefix ?? k.toLowerCase();
-    const listed = Object.hasOwn(config.workspaces, key);
-    if (listed && wanted !== undefined && wanted !== prefixOf(key)) {
-        throw new Error(`"${key}" has the account prefix "${prefixOf(key)}" in ${configFile()}, not "${wanted}"; change it there, or leave out --prefix`);
-    }
-    const prefix = listed ? prefixOf(key) : (wanted ?? key.toLowerCase());
-    if (!PREFIX.test(prefix)) {
-        throw new SetupUsageError(`"${prefix}" can't start the names of XMPP accounts; give a --prefix of lowercase letters, digits, ".", "_" and "-"`);
-    }
-    const other = Object.keys(config.workspaces).find((k) => k !== key && prefixOf(k) === prefix);
-    if (other) throw new SetupUsageError(`the workspace "${other}" has the account prefix "${prefix}" already; give another with --prefix`);
-    return prefix;
-}
-
 /** Read everything and work out what to write. Writes nothing, and throws on what the user has to fix first. */
-function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, websocketUrl, prefix: wantedPrefix }) {
+function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, websocketUrl }) {
     if (process.env.KRONIK_SOCKET || process.env.CONVERSE_SOCKET) {
         throw new Error('this sets up the agents and their room, so run it yourself, in a shell outside any sandbox');
     }
@@ -80,21 +60,27 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
 
     const config = loadConfig();
     const key = workspaceKey(workspace, config);
-    const prefix = prefixFor(key, wantedPrefix, config);
-    const planned = { ...config, workspaces: { ...config.workspaces, [key]: { ...config.workspaces[key], account_prefix: prefix } } };
+    const has = workspacesOf(config).find((w) => w.label === key)?.room;
+    if (has && has !== room) throw new Error(`the room of "${key}" is ${has} in ${configFile()}, not ${room}; change it there, or give that one`);
+    // An account's room says whose it is, so two workspaces with one would share their accounts.
+    const other = workspacesOf(config).find((w) => w.label !== key && w.room === room);
+    if (other) throw new SetupUsageError(`the workspace "${other.label}" has the room ${room} already; give another with --room`);
+    const planned = { ...config, workspaces: { ...config.workspaces, [key]: { ...config.workspaces[key], room } } };
+    checkWorkspaces(planned);
+    const ws = { label: key, room };
 
     const listed = listAccounts();
-    const prefixes = accountPrefixes(planned);
+    if (Object.hasOwn(config.workspaces, key) && !has) checkRoom(key, ws, listed, planned);
     // An option is kept in the config, for the accounts made later.
-    const kept = {};
+    const kept = has ? {} : { room };
     for (const [option, setting, value] of [['--as', 'owner_account', as], ['--invites-as', 'invite_account', invitesAs]]) {
         const has = config.workspaces[key]?.[setting];
         if (value === undefined || value === has) continue;
         if (has !== undefined) throw new Error(`"${key}" has the "${setting}" "${has}" in ${configFile()}, not "${value}"; change it there, or leave out ${option}`);
-        userAccount(value, listed, prefixes);
+        userAccount(value, listed, planned);
         kept[setting] = value;
     }
-    const user = userAccount(as ?? config.workspaces[key]?.owner_account, listed, prefixes);
+    const user = userAccount(as ?? config.workspaces[key]?.owner_account, listed, planned);
     const userRaw = readObject(user.config, accountShape);
     if (!BARE_JID.test(norm(user.jid ?? ''))) throw new Error(`${user.config} has no valid "jid"; set your own account up first`);
     const userJid = norm(user.jid);
@@ -102,20 +88,21 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     // Another run needn't repeat whom the agents obey, or where their accounts are.
     const users = [user.name, invitesAs, config.workspaces[key]?.owner_account, config.workspaces[key]?.invite_account];
     const notes = [];
-    for (const a of listed.filter((a) => looksLikeAgents(prefix, a.name))) {
-        readObject(a.config, accountShape); // Or say what is wrong with it.
-        if (users.includes(a.name) || converse.accountRole(prefix, a.name, listed) !== 'unset') continue;
-        notes.push(`no agent uses ${a.name}; if it is meant for one, set "mode" to "bot" and "nick" to "${nameInAccount(prefix, a.name)}" in ${a.config}`);
+    for (const a of listed) {
+        const role = converse.accountRole(ws, a.name, listed);
+        if (role) readObject(a.config, accountShape); // Or say what is wrong with it.
+        if (users.includes(a.name) || role !== 'unset') continue;
+        notes.push(`no agent uses ${a.name}, though it is for ${room}; if it is meant for one, set "mode" to "bot" and "nick" to a name of 3 to 8 letters, a to z, in ${a.config}`);
     }
     const { agents, free } = planNames(planned, listed, (name) => converse.accountConfig(name, listed).nick);
     notes.push(...agents.filter((a) => a.shared).map((a) => `${a.account} shares the name "${a.name}" with another account, so messages may reach the wrong one`));
     const named = new Map(agents.map((a) => [a.account, a.name]));
     // All there are, also past --agents: a members-only room would shut them out.
-    const names = converse.agentAccounts(prefix, listed);
+    const names = converse.agentAccounts(ws, listed);
     while (names.length < Number(count)) {
         const name = takeName(free);
-        names.push(`${prefix}-${name}`);
-        named.set(names.at(-1), name);
+        names.push(name);
+        named.set(name, name);
     }
     const dir = dirname(user.config);
     const accounts = names.map((name) => {
@@ -146,7 +133,6 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     const members = [...accounts.map((a) => a.jid), owner].filter((jid) => jid !== userJid);
     return {
         key,
-        prefix,
         listed: Object.hasOwn(config.workspaces, key),
         // Only `kronik setup` on its own, which is about the sandbox, turns it back on.
         sandboxOff: config.workspaces[key]?.sandbox === false,
@@ -159,6 +145,25 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
         notes,
         spec: { file, raw, ...completeSpec(raw ?? {}, members) },
     };
+}
+
+/**
+ * Throw when a workspace from before entries had a room is given one that no
+ * account is in, while agents' accounts are in a room of no workspace: one of
+ * those is likely its own, and it would get new accounts for nothing.
+ */
+function checkRoom(key, ws, listed, config) {
+    if (converse.agentAccounts(ws, listed).length) return;
+    const rooms = new Set(workspacesOf(config).map((w) => w.room));
+    const left = listed.flatMap(({ name }) => {
+        const room = norm(converse.accountConfig(name, listed).room ?? '');
+        return room && !rooms.has(room) && converse.accountRole({ room }, name, listed) === 'agent' ? [`${name} (${room})`] : [];
+    });
+    if (!left.length) return;
+    throw new Error(
+        `no account is in ${ws.room}, but these are in a room of no workspace: ${left.join(', ')}. If they are for "${key}", give their room; ` +
+            `if not, add "room": "${ws.room}" to "${key}" in ${configFile()} and run this again`,
+    );
 }
 
 /**
@@ -226,10 +231,11 @@ export async function setupWorkspace(opts) {
     const lines = [];
     const problems = [...p.notes];
     if (!p.listed) {
-        addWorkspace(p.key, p.prefix === p.key.toLowerCase() ? {} : { account_prefix: p.prefix });
+        addWorkspace(p.key, { room: p.room });
         lines.push(`Added the workspace "${p.key}" to ${configFile()}.`);
     }
     if (Object.keys(p.kept).length) addToWorkspace(p.key, p.kept);
+    if (p.listed && p.kept.room) lines.push(`Added the room of "${p.key}" to ${configFile()}.`);
     if (!p.sandboxOff) {
         const sandbox = setupSandbox(p.key);
         if (sandbox.added || sandbox.skillDirs.length) lines.push(...sandboxLines(sandbox));

@@ -60,7 +60,7 @@ kronik setup "Webshop" --room webshop-agents@conference.example.org --agents 10
 ```
 
 This lists the workspace in `~/.config/kronik/config.json`, writes a converse
-config for each agent account, named after the agent (`webshop-bender`), creates
+config for each agent account, named after the agent (`bender`), creates
 the room, members only, and registers the accounts. Run it again to repair a
 setup, or with a higher `--agents` to add accounts: it keeps your own values,
 and reports those that conflict. `kronik help` lists the other options.
@@ -79,17 +79,16 @@ The config can also be written by hand:
 ```json
 {
   "workspaces": {
-    "Converse": {},
-    "Webshop": { "account_prefix": "webshop", "launcher": "~/bin/webshop.sh" }
+    "Converse": { "room": "converse-agents@conference.example.org" },
+    "Webshop": { "room": "webshop-agents@conference.example.org", "launcher": "~/bin/webshop.sh" }
   }
 }
 ```
 
-A workspace's agents use the converse accounts named `<account_prefix>-<name>`
-(the prefix defaults to the label in lowercase), in `bot` mode and with that
-name as their `nick`. A name is 3 to 8 letters, a to z. To have names of your
-own given out, list them under `"names"` in Kronik's config. `kronik names`
-lists those in use.
+A workspace's agents use the converse accounts in `bot` mode that have its
+`"room"` first in their `policy.rooms`. An agent's name is its account's `nick`:
+3 to 8 letters, a to z. To have names of your own given out, list them under
+`"names"` in Kronik's config. `kronik names` lists the agents of each workspace.
 
 ### Sandbox
 
@@ -115,8 +114,8 @@ stays set up between sessions. To go back to a particular one, name its agent:
 {
   "sandbox": { "allow": ["gui", "ssh"], "ref_dirs": ["~/bin"] },
   "workspaces": {
-    "Converse": { "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
-    "Webshop": { "sandbox": { "rw_dirs": ["~/src/webshop", "~/.aws"], "allow": ["docker"] } }
+    "Converse": { "room": "converse-agents@conference.example.org", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
+    "Webshop": { "room": "webshop-agents@conference.example.org", "sandbox": { "rw_dirs": ["~/src/webshop", "~/.aws"], "allow": ["docker"] } }
   }
 }
 ```

@@ -54,15 +54,14 @@ script(
 const { assignAccount, assignRunning, accountOfPane, freePanes, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInPane } = await import('../src/accounts.js');
 const { accountNamed, allAgents, agentForPane, paneForAccount } = await import('../src/agents.js');
 const { writeState, recordFile, readRecords } = await import('../src/config.js');
-const { delegatesOf } = await import('../src/runs.js');
 const { nameList, planNames } = await import('../src/names.js');
-const { agentAccounts } = await import('../src/converse.js');
+const { accountRole, agentAccounts } = await import('../src/converse.js');
 const { userAccount } = await import('../src/account-files.js');
 
 const setAccounts = (nicks) => {
     const list = Object.entries(nicks).map(([name, nick]) => {
         const config = join(root, `${name}.json`);
-        writeFileSync(config, JSON.stringify({ jid: `${name}@x.org`, nick, mode: 'bot', password: 'kept', policy: { rooms: ['r@c.x.org'] } }), { mode: 0o600 });
+        writeFileSync(config, JSON.stringify({ jid: `${name}@x.org`, nick, mode: 'bot', password: 'kept', policy: { rooms: [name.startsWith('other') ? 'other@c.x.org' : 'r@c.x.org'] } }), { mode: 0o600 });
         return { name, config, jid: `${name}@x.org` };
     });
     writeFileSync(listed, JSON.stringify(list));
@@ -79,15 +78,14 @@ const setWorld = (tabs, busy = []) =>
             busy,
         }),
     );
-const ws = { label: 'Test', account_prefix: 'test' };
+const ws = { label: 'Test', room: 'r@c.x.org' };
 let accounts;
 beforeEach(() => {
     rmSync(state, { recursive: true, force: true });
     mkdirSync(state);
     mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.x.org' } } }));
     writeFileSync(calls, '');
-    writeState('agents-seeded.json', { at: 1 });
     accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo', 'other-tab-1': 'marvin' });
 });
 const given = () => Object.fromEntries(readRecords('agents').map(([id, r]) => [id, r.account]));
@@ -118,7 +116,7 @@ test('a lookup gives no account, and only an agent that starts gets one', () => 
 
 test('agents that start at the same time get different accounts', async () => {
     const n = 8;
-    accounts = setAccounts(Object.fromEntries(Array.from({ length: n }, (_, i) => [`test-tab-${i + 1}`, undefined])));
+    accounts = setAccounts(Object.fromEntries(Array.from({ length: n }, (_, i) => [`test-tab-${i + 1}`, nameList({})[i]])));
     setWorld(Array.from({ length: n }, (_, i) => [`w1:t${i}`, 'x']));
     const run = (i) =>
         new Promise((resolve, reject) => {
@@ -249,21 +247,6 @@ test('an account is held for a tab that is about to open', () => {
     assert.deepEqual(given(), { 'w1:t5p': first.account });
 });
 
-test('the tabs open at the changeover keep the accounts their numbers gave them, once', () => {
-    rmSync(join(state, 'agents-seeded.json'));
-    writeState(recordFile('vacated', 'test-tab-1'), { tab: 'w1:t1', label: '1. Done' });
-    writeState(recordFile('handoffs/test-tab-2', 'tab-1'), true);
-    setWorld([['w1:t1', '2. Old'], ['w1:t2', '2. PR 3', 'claude'], ['w1:t3', 'support', 'claude'], ['w2:t1', '1. x', 'claude']]);
-    assert.deepEqual(assignRunning(), []);
-    assert.deepEqual(given(), { 'w1:t2p': 'test-tab-2', 'w1:t3p': 'test-tab-1' });
-    assert.deepEqual(readRecords('vacated'), [['w1:t1p', { label: '1. Done' }]]);
-    assert.deepEqual([...delegatesOf('test-tab-2')], ['test-tab-1']);
-    freePanes(new Set(Object.keys(given())));
-    setWorld([['w1:t4', '2. Later', 'claude']]);
-    assignRunning();
-    assert.deepEqual(given(), { 'w1:t4p': 'test-tab-1' }, 'a number means nothing any more');
-});
-
 test("kronik's own names keep the rules, and others must", () => {
     const names = nameList({});
     assert.ok(names.length >= 90, String(names.length));
@@ -284,46 +267,29 @@ test("kronik's own names keep the rules, and others must", () => {
     assert.throws(() => nameList({ names: 'gizmo' }), /must be a list/);
 });
 
-test('an account has the name in its own; one with a number has its nick, if no other has that', () => {
-    const config = { workspaces: { A: {}, B: { account_prefix: 'b' } }, names: ['bender', 'gizmo', 'yoda', 'marvin', 'kitt', 'groot', 'sagan', 'hawking'] };
-    const nicks = { jc: 'yoda', 'a-tab-1': 'bender', 'a-tab-2': 'tab-2', 'b-tab-1': 'bender', 'b-tab-2': 'kitt', 'c-tab-1': 'tab-1' };
-    accounts = setAccounts({ 'a-kitt': 'kitt', 'a-groot': 'other' });
-    const all = [...accounts, ...Object.keys(nicks).map((name) => ({ name }))];
-    const nickOf = (a) => nicks[a] ?? null;
-    assert.deepEqual(planNames(config, all, nickOf), {
-        agents: [
-            { account: 'a-tab-1', name: 'bender' },
-            { account: 'a-tab-2', name: 'gizmo', was: 'tab-2' },
-            { account: 'a-kitt', name: 'kitt' },
-            { account: 'b-tab-1', name: 'marvin', was: 'bender' },
-            { account: 'b-tab-2', name: 'sagan', was: 'kitt' },
-        ],
-        free: ['hawking'],
-    });
-});
-
-test("an account of the user's own that is named like an agent's is not one", () => {
-    accounts = setAccounts({ 'test-admin': 'admin', 'test-yoda': 'yoda', 'test-kitt': 'other', 'test-tab-2': 'gizmo', 'test-groot': 'groot' });
+test("an account of the user's own in the agents' room is not an agent's", () => {
+    accounts = setAccounts({ 'test-admin': 'admin', 'test-yoda': 'yoda', 'test-tab-2': 'gizmo', 'test-groot': 'groot' });
     const mode = (i, mode) => writeFileSync(accounts[i].config, JSON.stringify({ ...JSON.parse(readFileSync(accounts[i].config, 'utf8')), mode }));
     mode(0, 'as_user');
-    writeFileSync(accounts[4].config, 'not json');
-    assert.deepEqual(agentAccounts('test', accounts), ['test-tab-2', 'test-yoda']);
+    writeFileSync(accounts[3].config, 'not json');
+    assert.deepEqual(agentAccounts(ws, accounts), ['test-tab-2', 'test-yoda']);
 
     // Nor is it ever given out, found by name, or taken for an agent's when it is the user's.
     setWorld([['w1:t1', 'x', 'claude'], ['w1:t2', 'x', 'claude'], ['w1:t3', 'x', 'claude']]);
-    const ws = { label: 'Test', account_prefix: 'test' };
     assert.deepEqual([1, 2].map((n) => assignAccount(`w1:t${n}p`, { ws, accounts })), ['test-tab-2', 'test-yoda']);
     assert.throws(() => assignAccount('w1:t3p', { ws, accounts }), NoAccountError);
-    assert.deepEqual(['yoda', 'gizmo', 'admin', 'kitt', 'nobody'].map((name) => accountNamed(name, { ws, accounts })), ['test-yoda', 'test-tab-2', null, null, null]);
+    assert.deepEqual(['yoda', 'gizmo'].map((name) => accountNamed(name, { ws, accounts })), ['test-yoda', 'test-tab-2']);
+    // Any other may be the name in the config that can't be read.
     assert.throws(() => accountNamed('groot', { ws, accounts }), /test-groot is not valid JSON/);
-    assert.equal(userAccount('test-admin', accounts, ['test']).name, 'test-admin');
-    assert.throws(() => userAccount('test-yoda', accounts, ['test']), /is an agent's account/);
+    assert.deepEqual(['admin', 'nobody'].map((name) => accountNamed(name, { ws, accounts: accounts.slice(0, 3) })), [null, null]);
+    assert.equal(userAccount('test-admin', accounts, { workspaces: { Test: { room: 'r@c.x.org' } } }).name, 'test-admin');
+    assert.throws(() => userAccount('test-yoda', accounts, { workspaces: { Test: { room: 'r@c.x.org' } } }), /is an agent's account/);
 });
 
 test("a pane's agent gets no other name while its account's config can't be read", () => {
     accounts = setAccounts({ 'test-kitt': 'kitt', 'test-yoda': 'yoda' });
     setWorld([['w1:t1', 'x']]);
-    const ws = { label: 'Test', account_prefix: 'test' };
+    const ws = { label: 'Test', room: 'r@c.x.org' };
     assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-kitt');
     const good = readFileSync(accounts[0].config, 'utf8');
     writeFileSync(accounts[0].config, '{');
@@ -334,24 +300,69 @@ test("a pane's agent gets no other name while its account's config can't be read
     assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-kitt');
 });
 
-test("no new account gets the JID of one of the user's, and a name two accounts have is noticed", () => {
-    const config = { workspaces: { A: {}, B: {} }, names: ['bender', 'gizmo', 'kitt', 'yoda', 'groot'] };
-    accounts = setAccounts({ me: 'groot', 'a-kitt': 'kitt', 'b-kitt': 'kitt', 'b-groot': 'groot', 'b-yoda': 'yoda' });
-    accounts[0].jid = 'A-Bender@example.org';
-    const { agents, free } = planNames(config, accounts, (a) => (a === 'me' ? 'groot' : null));
-    assert.deepEqual(free, ['gizmo']);
-    assert.deepEqual(agents.filter((a) => a.shared).map((a) => a.account), ['a-kitt', 'b-groot', 'b-kitt']);
-    // A numbered account's own JID doesn't take its nick from it.
-    const numbered = [{ name: 'a-tab-1', jid: 'a-bender@example.org' }];
-    assert.deepEqual(planNames(config, numbered, () => 'bender').agents, [{ account: 'a-tab-1', name: 'bender' }]);
+test("a workspace's agents are the accounts in its room, by nick, whatever the accounts are called", () => {
+    const config = { workspaces: { Test: { room: 'R@c.x.org ' }, Other: { room: 'other@c.x.org' }, None: {} }, names: ['bender', 'gizmo', 'kitt', 'yoda', 'groot', 'sagan'] };
+    accounts = setAccounts({ me: 'groot', yoda: 'yoda', 'test-old': 'kitt', 'other-one': 'kitt' });
+    writeFileSync(accounts[0].config, JSON.stringify({ jid: 'Bender@x.org', mode: 'as_user', nick: 'groot', policy: { rooms: ['r@c.x.org'] } }));
+    accounts[0].jid = 'Bender@x.org';
+    const { agents, free } = planNames(config, accounts, (a) => ({ me: 'groot', yoda: 'yoda' })[a] ?? 'kitt');
+    assert.deepEqual(agents.map((a) => [a.workspace, a.account, a.name, a.shared]), [
+        ['Test', 'test-old', 'kitt', true],
+        ['Test', 'yoda', 'yoda', false],
+        ['Other', 'other-one', 'kitt', true],
+    ]);
+    // Not bender, whose JID a new account would get, nor a name anyone goes by.
+    assert.deepEqual(free, ['gizmo', 'sagan']);
 });
 
-test('kronik names lists the names, and what an account without one needs', () => {
-    accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'tab-2', 'test-yoda': 'yoda', 'test-kitt': 'kitt', 'other-tab-1': 'kitt' });
-    const out = execFileSync(process.execPath, [kronik, 'names'], { encoding: 'utf8' }).trim().split('\n');
-    assert.equal(out[0], 'test-tab-1  bender');
-    assert.match(out[1], /^test-tab-2  none, since its nick "tab-2" .*: set "nick" .* to "gizmo"$/);
-    assert.deepEqual(out.slice(2), ['test-kitt  kitt (another account has that name too)', 'test-yoda  yoda']);
+test('an account in the room whose mode or nick is not an agent\'s is none, and a workspace without a room says so', () => {
+    accounts = setAccounts({ one: 'tab-1', two: undefined, three: 'yoda' });
+    writeFileSync(accounts[2].config, JSON.stringify({ nick: 'yoda', policy: { rooms: ['r@c.x.org'] } }));
+    assert.deepEqual(agentAccounts(ws, accounts), []);
+    assert.deepEqual(accounts.map((a) => accountRole(ws, a.name, accounts)), ['unset', 'unset', 'unset']);
+    setWorld([['w1:t1', 'x']]);
+    assert.throws(() => assignAccount('w1:t1p', { ws: { label: 'Test', room: null }, accounts }), /"Test" has no "room" in .*config\.json/);
+});
+
+test('an agent whose account loses its nick is reported, and gets no other', () => {
+    accounts = setAccounts({ one: 'bender', two: 'gizmo' });
+    setWorld([['w1:t1', 'x', 'claude']]);
+    assert.deepEqual(assignRunning({ accounts }), []);
+    const good = readFileSync(accounts[0].config, 'utf8');
+    writeFileSync(accounts[0].config, JSON.stringify({ ...JSON.parse(good), nick: 'tab-1' }));
+    const [refused] = assignRunning({ accounts });
+    assert.match(refused.error.message, /its XMPP account one can't be used: set "mode" to "bot" and "nick"/);
+    assert.deepEqual(given(), { 'w1:t1p': 'one' });
+    assert.equal(refused.account, 'one');
+    assert.deepEqual(allAgents({ accounts }), []);
+    assert.throws(() => assignAccount('w1:t1p', { ws, accounts }), /can't be used/);
+    // Once the agent has gone, the pane may have another.
+    const record = readRecords('agents')[0][1];
+    noteExited('w1:t1p');
+    for (const agent of [null, 'claude']) {
+        setWorld([['w1:t1', 'x', agent]]);
+        assert.equal(pickAccount('w1:t1p', { ws, accounts }).account, 'two');
+    }
+    writeState(recordFile('agents', 'w1:t1p'), record);
+    writeFileSync(accounts[0].config, good);
+    assert.deepEqual(allAgents({ accounts }).map((a) => a.nick), ['bender']);
+});
+
+test('kronik names lists the agents of each workspace', () => {
+    accounts = setAccounts({ yoda: 'yoda', 'test-tab-1': 'bender', kitt: 'kitt', 'other-kitt': 'kitt' });
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.x.org' }, Other: { room: 'other@c.x.org' }, New: { room: 'new@c.x.org' } } }));
+    const out = execFileSync(process.execPath, [kronik, 'names'], { encoding: 'utf8' });
+    assert.equal(out, `Test  r@c.x.org
+  bender    test-tab-1@x.org  (the converse account test-tab-1)
+  kitt      kitt@x.org  (another account has that name too)
+  yoda      yoda@x.org
+
+Other  other@c.x.org
+  kitt      other-kitt@x.org  (the converse account other-kitt; another account has that name too)
+
+New  new@c.x.org
+  no agents
+`);
 });
 
 test('kronik rename and name use the agent name, whatever the title was', () => {
@@ -372,7 +383,7 @@ test('one account can be asked for, and is refused while an agent uses it', () =
     assert.equal(assignAccount('w1:t2p', { ws, accounts, only, now }), only, 'not the lowest free one');
     assert.throws(() => assignAccount('w1:t3p', { ws, accounts, only, now }), AccountBusyError);
     assert.equal(assignAccount('w1:t3p', { ws, accounts, only, now: later }), only, 'the agent in tab 2 has gone');
-    assert.equal(accountOfPane('w1:t2p', 'test'), null);
+    assert.equal(accountOfPane('w1:t2p', ws, accounts), null);
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c', 'claude']]);
     assert.throws(() => assignAccount('w1:t2p', { ws, accounts, only, now: later * 2 }), AccountBusyError);
     setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']]);

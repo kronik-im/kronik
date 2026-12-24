@@ -1,8 +1,8 @@
-// Tab titles, agents' names and account names. Pure functions, no I/O.
+// Tab titles and agents' names. Pure functions, no I/O.
 //
 // An agent is known by its name ("bender"), which belongs to its XMPP account
-// (<prefix>-bender) for good. A tab's title shows it ("bender: PROJ-175"), for
-// the user to read: Kronik never reads who an agent is from a title.
+// for good, as its nick. A tab's title shows it ("bender: PROJ-175"), for the
+// user to read: Kronik never reads who an agent is from a title.
 
 export const MAX_LABEL_TEXT = 20;
 
@@ -29,33 +29,9 @@ export function composeLabel(nick, text) {
     return nick ? `${nick}: ${bare}` : bare;
 }
 
-/** The number in the name of an account from before they had the agent's ("kronik-tab-3" gives 3), or null. */
-export function accountNumber(prefix, account) {
-    if (!account?.startsWith(`${prefix}-tab-`)) return null;
-    const n = account.slice(prefix.length + '-tab-'.length);
-    return /^[1-9]\d*$/.test(n) ? Number(n) : null;
-}
-
-/** The agent's name in an account's, for a workspace's prefix ("kronik-bender" gives "bender"), or null. */
-export function nameInAccount(prefix, account) {
-    const name = account?.startsWith(`${prefix}-`) ? account.slice(prefix.length + 1) : null;
-    return isAgentName(name) ? name : null;
-}
-
 /**
- * Whether an account is named like an agent's of a workspace. One of the
- * user's own may be too ("kronik-admin"): converse.js's accountRole tells.
+ * The name of an account's agent: its nick. An agent that can't read its
+ * account's config still knows it when the account is named after it, as those
+ * that Kronik makes are. Null when neither can be a name.
  */
-export const looksLikeAgents = (prefix, account) => accountNumber(prefix, account) !== null || nameInAccount(prefix, account) !== null;
-
-/** Accounts in the order they are given out: those with a number first, by number. */
-export const inOrder = (prefix, accounts) =>
-    accounts.toSorted((a, b) => (accountNumber(prefix, a) ?? Infinity) - (accountNumber(prefix, b) ?? Infinity) || (a < b ? -1 : a > b ? 1 : 0));
-
-/**
- * The name of an account's agent: the one in the account's name, which is its
- * nick too. For an account with a number, the nick in its converse config, or
- * "tab-N" if that can't name an agent.
- */
-export const agentName = (prefix, account, nick) =>
-    nameInAccount(prefix, account) ?? (isAgentName(nick) ? nick : `tab-${accountNumber(prefix, account)}`);
+export const agentName = (account, nick) => [nick, account].find(isAgentName) ?? null;

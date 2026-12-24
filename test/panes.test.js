@@ -65,7 +65,7 @@ script(
 const accounts = ['bender', 'gizmo', 'marvin'].map((nick, i) => {
     const name = `test-tab-${i + 1}`;
     const config = join(root, `${name}.json`);
-    writeFileSync(config, JSON.stringify({ nick, policy: { rooms: ['r@c.example.org'] } }));
+    writeFileSync(config, JSON.stringify({ nick, mode: 'bot', policy: { rooms: ['r@c.example.org'] } }));
     return { name, config, jid: `${name}@example.org` };
 });
 script(
@@ -120,9 +120,8 @@ beforeEach(() => {
     rmSync(state, { recursive: true, force: true });
     mkdirSync(state);
     mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {} } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.example.org' } } }));
     writeFileSync(join(state, 'relay.pid'), String(process.pid)); // So that no hook starts one.
-    writeState('agents-seeded.json', { at: 1 });
     writeFileSync(calls, '');
     writeFileSync(
         worldFile,
@@ -245,7 +244,7 @@ test('a pane moved to another tab keeps its agent, and both tabs their right tit
 });
 
 test('a pane moved to another workspace becomes an agent of that one, and its old id still finds it', () => {
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {}, Other: { account_prefix: 'none' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.example.org' }, Other: { room: 'none@c.example.org' } } }));
     start('w1:p1');
     start('w1:p3');
     change((w) => {
@@ -257,7 +256,7 @@ test('a pane moved to another workspace becomes an agent of that one, and its ol
     assert.deepEqual(stopped(), ['daemon stop --account test-tab-2']);
     assert.equal(agentForPane('w1:p3'), null);
     // There, with the same accounts for the test's sake.
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: {}, Other: { account_prefix: 'test' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'none@c.example.org' }, Other: { room: 'r@c.example.org' } } }));
     assert.equal(agentForPane('w1:p3', { assign: true }).pane.pane_id, 'w2:p2');
     assert.ok(given()['w2:p2']);
 });
@@ -276,31 +275,6 @@ test('a handoff takes a pane again only if its tab has been left by every agent'
     assert.equal(vacated(), true);
     close('w1:p1');
     assert.deepEqual(readRecords('vacated'), []);
-});
-
-test('the records by tab are converted once, and the running agents keep their names', () => {
-    rmSync(join(state, 'agents-seeded.json'));
-    writeState('tabs-seeded.json', { at: 1 });
-    writeState(recordFile('tabs', 'w1:t1'), { account: 'test-tab-3', at: 5 });
-    writeState(recordFile('tabs', 'w1:t2'), { account: 'test-tab-2', at: 6, exited: true });
-    writeState(recordFile('tabs', 'w1:t9'), { account: 'test-tab-1', at: 7 });
-    writeState(recordFile('vacated', 'w1:t2'), { label: 'x' });
-    writeState(recordFile('panes', 'w1:p3'), { account: 'test-tab-3', tab: 'w1:t1' });
-    // Two agents shared tab 1 and its account; the messages went to pane 3's.
-    change((w) => {
-        w.panes[0].agent = 'claude';
-        w.panes.push(pane('w1:p3', 'w1:t1', 'claude'));
-    });
-    writeState(recordFile('runs', 'test-tab-3'), { since: 5, pane: 'w1:p3', tab: 'w1:t1' });
-    hook('pane.agent_detected', { pane_id: 'w1:p1', agent: 'claude' });
-    assert.deepEqual(running(), { 'w1:p3': 'marvin', 'w1:p1': 'bender' });
-    assert.equal(given()['w1:p2'], 'test-tab-2');
-    assert.ok(isVacated('w1:p2', world().tabs[1]));
-    assert.deepEqual([...readRecords('panes'), ...readRecords('tabs')], []);
-    // Only once.
-    close('w1:p3');
-    hook('startup');
-    assert.deepEqual(Object.keys(given()).sort(), ['w1:p1', 'w1:p2']);
 });
 
 test('an agent that exits is logged out each time, also one started again by hand', () => {
@@ -421,33 +395,6 @@ test("an agent that moved to Herdr's last tab is freed with it", () => {
     change((w) => Object.assign(w, { tabs: [], panes: [] }));
     hook('tab.closed', { tab_id: 'w1:t2' });
     assert.deepEqual(given(), {});
-});
-
-test('the conversion follows the run to a hidden agent, and stops a relay from before it', async () => {
-    rmSync(join(state, 'agents-seeded.json'));
-    writeState('tabs-seeded.json', { at: 1 });
-    writeState(recordFile('tabs', 'w1:t1'), { account: 'test-tab-1', at: 5 });
-    writeState(recordFile('runs', 'test-tab-1'), { since: 5, pane: 'w1:p3', tab: 'w1:t1' });
-    change((w) => {
-        w.panes[0].agent = 'claude';
-        w.panes.push(pane('w1:p3', 'w1:t1'));
-        w.busy = ['w1:p3'];
-    });
-    const relay = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)', 'relay', 'run'], { stdio: 'ignore' });
-    const gone = new Promise((r) => relay.once('exit', (_, signal) => r(signal)));
-    writeFileSync(join(state, 'relay.pid'), String(relay.pid));
-    hook('pane.closed', { pane_id: 'w1:p9' });
-    assert.equal(given()['w1:p3'], 'test-tab-1');
-    assert.equal(await gone, 'SIGTERM');
-    // But not another process that has the pid of a relay that died.
-    rmSync(join(state, 'agents-seeded.json'));
-    writeState(recordFile('tabs', 'w1:t1'), { account: 'test-tab-1', at: 5 });
-    const other = spawn('sleep', ['60'], { stdio: 'ignore' });
-    writeFileSync(join(state, 'relay.pid'), String(other.pid));
-    hook('pane.closed', { pane_id: 'w1:p9' });
-    assert.deepEqual(readRecords('tabs'), []);
-    other.kill('SIGKILL');
-    assert.equal(await new Promise((r) => other.once('exit', (_, signal) => r(signal))), 'SIGKILL');
 });
 
 test('a handoff with --split starts the agent in a new pane of the asker\'s tab', async () => {

@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { configFile, writeJson } from './config.js';
+import { configFile, workspacesOf, writeJson } from './config.js';
 import { agentAccounts } from './converse.js';
 
 /** The command was given something it can't use. */
@@ -157,9 +157,9 @@ export const specShape = (raw) => {
 };
 
 /** The user's own account: the one named, else converse's default, else the only one that isn't an agent's. */
-export function userAccount(name, accounts, prefixes) {
+export function userAccount(name, accounts, config) {
     const example = '~/.config/converse/accounts/<name>.json, with your "jid", "websocket_url" and "mode": "as_user"';
-    const agents = new Set(prefixes.flatMap((p) => agentAccounts(p, accounts)));
+    const agents = new Set(workspacesOf(config).flatMap((ws) => agentAccounts(ws, accounts)));
     const isAgents = (a) => agents.has(a.name);
     if (name !== undefined) {
         const account = accounts.find((a) => a.name === name);

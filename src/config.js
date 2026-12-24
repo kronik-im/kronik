@@ -6,8 +6,8 @@
 //   {
 //     "sandbox": { "allow": ["ssh"], "ref_dirs": ["~/bin"] },
 //     "workspaces": {
-//       "Converse": { "account_prefix": "converse", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
-//       "Webshop": { "account_prefix": "webshop", "launcher": "~/bin/webshop.sh", "max_agents": 20 }
+//       "Converse": { "room": "converse@conference.example.org", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
+//       "Webshop": { "room": "webshop@conference.example.org", "launcher": "~/bin/webshop.sh", "max_agents": 20 }
 //     },
 //     "names": ["bender", "gizmo"]
 //   }
@@ -15,11 +15,13 @@
 // A workspace is listed by its Herdr label. Kronik does nothing in workspaces
 // that aren't listed. Kronik pins each workspace's Herdr id to its entry the
 // first time it sees it (in $XDG_STATE_HOME/kronik/workspaces/), so
-// renaming the workspace in Herdr afterwards keeps the entry. Its agents' XMPP
-// accounts are those named <account_prefix>-<name>, after the agent, with that
-// name as their nick (or <account_prefix>-tab-N, from before); account_prefix
-// defaults to the label in lowercase (converse-bender). See accounts.js for which pane has
-// which, and names.js for "names", which replaces Kronik's list of them.
+// renaming the workspace in Herdr afterwards keeps the entry.
+//
+// room is where the workspace's agents meet, and says which XMPP accounts are
+// theirs: those in "bot" mode with that room first in their converse config's
+// policy.rooms. No two workspaces may share one. An agent's name is its
+// account's nick. See accounts.js for which pane has which account, and
+// names.js for "names", which replaces Kronik's list of names.
 //
 // max_agents (10) is how many accounts a workspace may have before Kronik stops
 // making one when none is free. It makes them as the user's converse account
@@ -37,6 +39,7 @@
 // off agents with `kronik sandbox`, unless it has a launcher: a command of
 // the user's that starts each agent (`<launcher> <harness> -- <args>`).
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -78,7 +81,23 @@ export function loadConfig() {
     } catch (e) {
         if (e.code !== 'ENOENT') throw new Error(`can't read ${configFile()}: ${e.message}`);
     }
-    return { workspaces: raw.workspaces ?? {}, names: raw.names ?? null, sandbox: raw.sandbox ?? null };
+    const config = { workspaces: raw.workspaces ?? {}, names: raw.names ?? null, sandbox: raw.sandbox ?? null };
+    checkWorkspaces(config);
+    return config;
+}
+
+/**
+ * Throw when two workspaces have one room, which says whose an account is, or
+ * labels that differ only in case, and so the same shared directories.
+ */
+export function checkWorkspaces(config) {
+    const all = workspacesOf(config);
+    for (const [i, a] of all.entries()) {
+        for (const b of all.slice(i + 1)) {
+            if (a.room && a.room === b.room) throw new Error(`the workspaces "${a.label}" and "${b.label}" both have the room ${a.room} in ${configFile()}; give each its own`);
+            if (a.label.toLowerCase() === b.label.toLowerCase()) throw new Error(`the workspaces "${a.label}" and "${b.label}" in ${configFile()} differ only in case; rename one`);
+        }
+    }
 }
 
 // The opt-ins `allow` takes, and agent-sandbox.sh's setting for each. For docker,
@@ -147,8 +166,24 @@ export function addWorkspace(key, entry) {
     writeJson(file, { ...raw, workspaces: { ...raw.workspaces, [key]: entry } });
 }
 
-/** What the agents' accounts of each configured workspace start with. */
-export const accountPrefixes = (config) => Object.entries(config.workspaces).map(([key, ws]) => ws?.account_prefix ?? key.toLowerCase());
+/** The room of a config entry, or null when it names none. */
+const roomOf = (entry) => (typeof entry?.room === 'string' && entry.room.trim().toLowerCase()) || null;
+
+/** The configured workspaces: [{ label, room }]. */
+export const workspacesOf = (config) => Object.entries(config.workspaces).map(([label, entry]) => ({ label, room: roomOf(entry) }));
+
+/** Why a workspace without a room has no agents, for an error message. */
+export const noRoom = (label) => `"${label}" has no "room" in ${configFile()}; add the one its agents are in, such as "room": "agents@conference.example.org"`;
+
+/**
+ * The name of the directories that a workspace's agents share, and no other
+ * workspace's may: a label with characters that a path can't take gets a hash.
+ */
+export function sharedDirName(label) {
+    const lower = label.toLowerCase();
+    const safe = lower.replace(/[^a-z0-9._-]+/g, '-').replace(/^\.+/, '');
+    return safe && safe === lower ? safe : `${safe || 'workspace'}-${createHash('sha256').update(lower).digest('hex').slice(0, 8)}`;
+}
 
 /** Add settings to the config entry `key`, which must exist. */
 export function addToWorkspace(key, settings) {
@@ -236,7 +271,7 @@ export function workspaceConfig(config, workspace, { live } = {}) {
     // stop Kronik in every workspace.
     const sandbox = ws.sandbox !== false && (ws.sandbox !== undefined || Boolean(config.sandbox));
     const launcher = ws.launcher ? [expandHome(ws.launcher)] : sandbox ? [KRONIK_BIN, 'sandbox'] : null;
-    return { label: key, account_prefix: ws.account_prefix ?? key.toLowerCase(), launcher };
+    return { label: key, room: roomOf(ws), launcher };
 }
 
 /** Why Kronik doesn't apply in a workspace, for an error message. */

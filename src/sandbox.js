@@ -28,11 +28,10 @@ import { agentForPane } from './agents.js';
 import { onPath } from './exec.js';
 import { gitDirs, holdsHome, idAt, isDir, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
-import { accountNumber } from './naming.js';
 import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
-import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
+import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS = {
@@ -218,10 +217,10 @@ async function grantConverse(g, agent) {
     } catch {
         // No logs yet.
     }
-    const team = new Set(converse.agentAccounts(ws.account_prefix, converse.visibleAccounts()));
+    const team = new Set(converse.agentAccounts(ws, converse.visibleAccounts()));
     for (const name of names) {
         const log = join(accounts, name, 'daemon.log');
-        if (!(team.has(name) || accountNumber(ws.account_prefix, name) !== null) || !existsSync(log) || !lstatSync(log).isFile()) continue;
+        if (!team.has(name) || !existsSync(log) || !lstatSync(log).isFile()) continue;
         g.readOnly(log);
         if (name === account) g.env.CONVERSE_LOG = log;
     }
@@ -260,7 +259,7 @@ function grantKronik(g, agent) {
 // read-only, with only its own part (its name) writable on top. It sits at its
 // host path inside the sandbox too, so a posted path opens as it is.
 function grantShared(g, agent) {
-    const group = join(stateDir(), 'shared', agent.ws.account_prefix);
+    const group = join(stateDir(), 'shared', sharedDirName(agent.ws.label));
     const own = join(group, agent.nick);
     mkdirSync(own, { recursive: true, mode: 0o700 });
     g.ref.push(group);
@@ -503,7 +502,7 @@ export async function sandboxCommand(args, env = process.env) {
     // What agents install with npm -g, one dir per Kronik workspace: that is
     // what opt-ins are set for, and an agent could leave a command there for
     // another with more of them. Not in npm-global, which all once shared.
-    out.NPM_GLOBAL_DIR ||= join(out.SANDBOX_CACHE_HOME || join(homedir(), '.cache/agent-sandbox'), 'npm', agent.ws.account_prefix);
+    out.NPM_GLOBAL_DIR ||= join(out.SANDBOX_CACHE_HOME || join(homedir(), '.cache/agent-sandbox'), 'npm', sharedDirName(agent.ws.label));
     // Each list takes the caller's value, else the block's env's, then Kronik's.
     out.RO_BINDS = join2(':', out.RO_BINDS, ...g.ro);
     out.REF_DIRS = joinDirs([...mine.ref, ...splitDirs(out.REF_DIRS), ...g.ref]);

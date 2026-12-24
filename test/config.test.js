@@ -8,9 +8,9 @@ const stateDir = mkdtempSync(join(tmpdir(), 'kronik-'));
 process.env.KRONIK_STATE_DIR = stateDir;
 after(() => rmSync(stateDir, { recursive: true, force: true }));
 
-const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, KRONIK_BIN } = await import('../src/config.js');
+const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, checkWorkspaces, sharedDirName, KRONIK_BIN } = await import('../src/config.js');
 
-const config = { workspaces: { 'Kronik test': { account_prefix: 'kronik-test' }, Webshop: {} } };
+const config = { workspaces: { 'Kronik test': { room: 'k@c.org' }, Webshop: {} } };
 const ws = (workspace_id, label) => ({ workspace_id, label });
 const live = (...ids) => new Set(ids);
 const pinDir = join(stateDir, 'workspaces');
@@ -59,7 +59,7 @@ test('with no list from Herdr, every pin is kept', () => {
 });
 
 test('a pin to an entry that was removed from the config falls back to the label', () => {
-    const renamed = { workspaces: { Kronik: { account_prefix: 'kronik-test' } } };
+    const renamed = { workspaces: { Kronik: { room: 'k@c.org' } } };
     assert.deepEqual(resolveWorkspace(renamed, ws('wJ', 'Kronik'), { wJ: 'Kronik test' }, live('wJ')), {
         key: 'Kronik',
         pins: { wJ: 'Kronik' },
@@ -74,10 +74,10 @@ test('workspaceConfig keeps one pin file per workspace, and the entry key gives 
     rmSync(pinDir, { recursive: true, force: true });
     pin('wA', 'Webshop');
     const herdrList = [ws('wJ', 'Kronik test'), ws('wA', 'Webshop')];
-    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList }).account_prefix, 'kronik-test');
+    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList }).room, 'k@c.org');
     assert.equal(JSON.parse(readFileSync(join(pinDir, 'wJ.json'), 'utf8')), 'Kronik test');
     const after = workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik'), ws('wA', 'Webshop')] });
-    assert.deepEqual(after, { label: 'Kronik test', account_prefix: 'kronik-test', launcher: null });
+    assert.deepEqual(after, { label: 'Kronik test', room: 'k@c.org', launcher: null });
     // wA closed: its pin goes.
     workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik')] });
     assert.deepEqual(readdirSync(pinDir).sort(), ['wJ.json']);
@@ -139,4 +139,20 @@ test('shared memory is opt-in and a workspace can override the top-level setting
     assert.equal(sandboxSettings(cfg, 'Off').shared_memory, false);
     assert.equal(sandboxSettings({ workspaces: { Default: { sandbox: {} } } }, 'Default').shared_memory, false);
     assert.throws(() => sandboxSettings({ sandbox: { shared_memory: 'true' }, workspaces: {} }, 'Default'), /shared_memory.*must be a boolean/);
+});
+
+test('two workspaces with one room, or labels that differ only in case, are refused', () => {
+    const check = (workspaces) => () => checkWorkspaces({ workspaces });
+    assert.throws(check({ A: { room: 'r@c.org' }, B: { room: ' R@c.org' } }), /"A" and "B" both have the room r@c\.org/);
+    assert.throws(check({ Web: {}, web: {} }), /"Web" and "web" .*differ only in case/);
+    check({ A: { room: 'r@c.org' }, B: { room: 's@c.org' }, C: {}, D: {} })();
+});
+
+test('labels that a path cannot take as they are get directories of their own', () => {
+    assert.equal(sharedDirName('Kronik'), 'kronik');
+    assert.equal(sharedDirName('web-shop'), 'web-shop');
+    const labels = ['web-shop', 'Web Shop', 'web/shop', 'C++', 'C#', '日本', '中国', '..', '.x', 'x'];
+    const names = labels.map(sharedDirName);
+    assert.equal(new Set(names).size, labels.length, names.join(' '));
+    for (const name of names) assert.match(name, /^[a-z0-9_-][a-z0-9._-]*$/);
 });

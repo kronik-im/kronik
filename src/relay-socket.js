@@ -18,7 +18,7 @@
 import { createConnection, createServer } from 'node:net';
 import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { accountPrefixes } from './config.js';
+import { workspacesOf } from './config.js';
 import { accountRole, agentAccounts } from './converse.js';
 
 /** How often the relay looks for accounts that are new, to listen for. */
@@ -180,11 +180,11 @@ export function unlisten(server, path) {
     }
 }
 
-/** The directories under a runtime dir that are named like an agent account. */
+/** The directories under a runtime dir, each named after an agent account. */
 export function socketDirs(root) {
     try {
         return readdirSync(root, { withFileTypes: true })
-            .filter((d) => d.isDirectory() && /^.+-(tab-\d+|[a-z]{3,8})$/.test(d.name))
+            .filter((d) => d.isDirectory())
             .map((d) => d.name);
     } catch {
         return [];
@@ -192,10 +192,10 @@ export function socketDirs(root) {
 }
 
 /** The accounts that get a socket: every agent account of the configured workspaces. */
-export const socketAccounts = (config, accounts) => accountPrefixes(config).flatMap((p) => agentAccounts(p, accounts));
+export const socketAccounts = (config, accounts) => workspacesOf(config).flatMap((ws) => agentAccounts(ws, accounts));
 
 /** Whether an account may be an agent's, but its config can't be read now, as while it is edited. */
-export const isUnsure = (config, name, accounts) => accountPrefixes(config).some((p) => accountRole(p, name, accounts) === 'unreadable');
+export const isUnsure = (config, name, accounts) => workspacesOf(config).some((ws) => accountRole(ws, name, accounts) === 'unreadable');
 
 /** The answer for a request that failed, with the command's exit code. */
 export const failure = (exit, message) => ({ ok: false, error: { exit, message } });

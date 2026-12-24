@@ -100,15 +100,14 @@ function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
     write(join(home, 'server', me.jid ?? 'me@example.org'), '');
     write(join(home, 'fail.json'), {});
     writeFileSync(join(home, 'calls'), '');
-    write(join(home, '.config/kronik/config.json'), { workspaces: { Test: { launcher: join(bin, 'launched'), ...entry } } });
-    write(join(home, 'state/agents-seeded.json'), { at: 1 });
+    write(join(home, '.config/kronik/config.json'), { workspaces: { Test: { room: ROOM, launcher: join(bin, 'launched'), ...entry } } });
     const world = { workspaces: [{ workspace_id: 'w1', label: 'Test' }], tabs: [], panes: [], busy: [] };
     const addPane = (n, agent) => {
         world.tabs.push({ tab_id: `w1:t${n}`, workspace_id: 'w1', label: 'x' });
         world.panes.push({ pane_id: `w1:p${n}`, tab_id: `w1:t${n}`, workspace_id: 'w1', agent });
     };
     agents.forEach((agent, i) => {
-        const name = `test-${NAMES[i]}`;
+        const name = `${NAMES[i]}`;
         write(account(name), {
             jid: `${name}@example.org`, owner: 'me@example.org', websocket_url: 'wss://example.org/ws', mode: 'bot',
             nick: NAMES[i], policy: { rooms: [ROOM, 'test-*@conference.example.org'], presence: true },
@@ -154,12 +153,12 @@ function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
         fail: (what) => write(join(home, 'fail.json'), what),
         calls: () => readFileSync(join(home, 'calls'), 'utf8').split('\n').filter((l) => l && l !== 'accounts --json'),
         has: (dir, name) => existsSync(join(home, dir, name)),
-        accounts: () => readdirSync(join(home, '.config/converse/accounts')).filter((f) => f.startsWith('test-')),
+        accounts: () => readdirSync(join(home, '.config/converse/accounts')).filter((f) => f !== 'me.json'),
         unfinished: () => (existsSync(join(home, 'state/unfinished')) ? readdirSync(join(home, 'state/unfinished')) : []),
     };
 }
 const finished = (h, n) => {
-    const jid = `test-${NAMES[n - 1]}@example.org`;
+    const jid = `${NAMES[n - 1]}@example.org`;
     for (const [dir, name] of [['server', jid], ['keys', jid], ['members', jid], ['approved', `${jid} me@example.org`]]) assert.ok(h.has(dir, name), `${dir}/${name}`);
     assert.deepEqual(h.unfinished(), []);
 };
@@ -168,11 +167,11 @@ test('with every account in use, kronik sandbox starts an agent with a new one',
     const h = newHome();
     const r = await h.sandbox();
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.account, 'test-gizmo', r.stderr);
+    assert.equal(r.account, 'gizmo', r.stderr);
     finished(h, 2);
-    const own = read(h.account('test-gizmo'));
+    const own = read(h.account('gizmo'));
     assert.deepEqual(own, {
-        jid: 'test-gizmo@example.org', owner: 'me@example.org', websocket_url: 'wss://example.org/ws', mode: 'bot', nick: 'gizmo',
+        jid: 'gizmo@example.org', owner: 'me@example.org', websocket_url: 'wss://example.org/ws', mode: 'bot', nick: 'gizmo',
         rooms: { [ROOM]: {} }, policy: { rooms: [ROOM, 'test-*@conference.example.org'], presence: true },
     });
 });
@@ -181,20 +180,20 @@ test('and so does kronik handoff; a dry run makes none', async () => {
     const h = newHome();
     const dry = await h.handoff('--dry-run');
     assert.equal(dry.status, 3);
-    assert.match(dry.stderr, /this would first make test-gizmo/);
+    assert.match(dry.stderr, /this would first make gizmo/);
     assert.equal(h.accounts().length, 1);
     const r = await h.handoff();
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /as gizmo/);
     finished(h, 2);
-    assert.match(read(join(h.home, 'world.json')).ran, /CONVERSE_ACCOUNT=test-gizmo/);
+    assert.match(read(join(h.home, 'world.json')).ran, /CONVERSE_ACCOUNT=gizmo/);
 });
 
 test('with a free or idle account, none is made, and no server is asked', async () => {
     for (const second of [null, 'idle']) {
         const h = newHome({ agents: ['claude', second] });
         const r = await h.sandbox();
-        assert.equal(r.account, 'test-gizmo', r.stderr);
+        assert.equal(r.account, 'gizmo', r.stderr);
         assert.equal(h.accounts().length, 2);
         assert.deepEqual(h.calls().filter((c) => /^(invites|accounts register|rooms|contacts)/.test(c)), []);
     }
@@ -203,8 +202,8 @@ test('with a free or idle account, none is made, and no server is asked', async 
 test('two agents started at the same moment get different accounts and names', async () => {
     const h = newHome();
     const got = await Promise.all([h.sandbox(8), h.sandbox(9)]);
-    assert.deepEqual(got.map((r) => r.account).sort(), ['test-einstein', 'test-gizmo'], got.map((r) => r.stderr).join());
-    assert.notEqual(read(h.account('test-gizmo')).nick, read(h.account('test-einstein')).nick);
+    assert.deepEqual(got.map((r) => r.account).sort(), ['einstein', 'gizmo'], got.map((r) => r.stderr).join());
+    assert.notEqual(read(h.account('gizmo')).nick, read(h.account('einstein')).nick);
     finished(h, 3);
 });
 
@@ -217,7 +216,7 @@ test('at max_agents the refusal names the setting', async () => {
 });
 
 test('after a failure at any step, also just after it was done, no agent gets the account and the next try finishes it', async () => {
-    const steps = ['invites create', 'accounts register', 'rooms config set', 'contacts add', 'daemon start --json --account test-gizmo'];
+    const steps = ['invites create', 'accounts register', 'rooms config set', 'contacts add', 'daemon start --json --account gizmo'];
     const failsAt = async (step) => {
         const registering = /^(invites|accounts)/.test(step);
         // Before the step takes effect, and after.
@@ -226,10 +225,10 @@ test('after a failure at any step, also just after it was done, no agent gets th
             h.fail({ [step]: code });
             const r = await h.sandbox();
             assert.equal(r.status, 3, step);
-            assert.match(r.stderr, /couldn't make another: test-gizmo: .*injected/s, step);
+            assert.match(r.stderr, /couldn't make another: gizmo: .*injected/s, step);
             // Advice only for what is still to do.
-            assert.equal(/converse accounts register --account test-gizmo/.test(r.stderr), registering, r.stderr);
-            assert.deepEqual(h.unfinished(), ['test-gizmo.json']);
+            assert.equal(/converse accounts register --account gizmo/.test(r.stderr), registering, r.stderr);
+            assert.deepEqual(h.unfinished(), ['gizmo.json']);
             // Not even one that asks no server.
             const bare = await h.sandbox(8, { CONVERSE_SOCKET: '/x' });
             assert.notEqual(bare.status, 0);
@@ -237,10 +236,10 @@ test('after a failure at any step, also just after it was done, no agent gets th
             h.fail({});
             if (code < 0 && step === 'invites create') {
                 assert.match((await h.sandbox()).stderr, /still valid, until the server lets it expire/);
-                rmSync(join(h.home, 'reserved/test-gizmo'));
+                rmSync(join(h.home, 'reserved/gizmo'));
             }
             const again = await h.sandbox();
-            assert.equal(again.account, 'test-gizmo', `${step}: ${again.stderr}`);
+            assert.equal(again.account, 'gizmo', `${step}: ${again.stderr}`);
             assert.equal(h.accounts().length, 2);
             finished(h, 2);
         }
@@ -250,42 +249,42 @@ test('after a failure at any step, also just after it was done, no agent gets th
 
 test('an invite that expired since the last try is asked for again', async () => {
     const h = newHome({ agents: ['claude', null] });
-    write(join(h.home, 'state/unfinished/test-gizmo.json'), { at: 1, token: 'old' });
-    rmSync(join(h.home, 'server/test-gizmo@example.org'));
+    write(join(h.home, 'state/unfinished/gizmo.json'), { at: 1, token: 'old' });
+    rmSync(join(h.home, 'server/gizmo@example.org'));
     const r = await h.sandbox();
-    assert.equal(r.account, 'test-gizmo', r.stderr);
+    assert.equal(r.account, 'gizmo', r.stderr);
     finished(h, 2);
 });
 
 test('an account on the server whose password is not here is named, and given to no agent', async () => {
     const h = newHome({ agents: ['claude', null] });
-    write(join(h.home, 'state/unfinished/test-gizmo.json'), { at: 1 });
-    rmSync(join(h.home, 'keys/test-gizmo@example.org'));
+    write(join(h.home, 'state/unfinished/gizmo.json'), { at: 1 });
+    rmSync(join(h.home, 'keys/gizmo@example.org'));
     const r = await h.sandbox();
     assert.match(r.stderr, /has that account already, and Kronik can't log in to it/);
     assert.equal(r.account, null);
     // The next try isn't held up by it.
     const next = await h.sandbox();
-    assert.equal(next.account, 'test-einstein', next.stderr);
-    assert.deepEqual(h.unfinished(), ['test-gizmo.json']);
+    assert.equal(next.account, 'einstein', next.stderr);
+    assert.deepEqual(h.unfinished(), ['gizmo.json']);
 });
 
 test('an account the user registered by hand is finished without an invite', async () => {
     const h = newHome();
     h.fail({ 'invites create': 10 });
     await h.sandbox();
-    write(join(h.home, 'server/test-gizmo@example.org'), '');
-    write(join(h.home, 'keys/test-gizmo@example.org'), '');
+    write(join(h.home, 'server/gizmo@example.org'), '');
+    write(join(h.home, 'keys/gizmo@example.org'), '');
     const r = await h.sandbox();
-    assert.equal(r.account, 'test-gizmo', r.stderr);
+    assert.equal(r.account, 'gizmo', r.stderr);
     finished(h, 2);
 });
 
 test('an account left by a process that died is taken up again', async () => {
     const h = newHome({ agents: ['claude', null] });
-    write(join(h.home, 'state/unfinished/test-gizmo.json'), { pid: 2 ** 22 + 1, at: Date.now(), registered: true });
+    write(join(h.home, 'state/unfinished/gizmo.json'), { pid: 2 ** 22 + 1, at: Date.now(), registered: true });
     const r = await h.sandbox();
-    assert.equal(r.account, 'test-gizmo', r.stderr);
+    assert.equal(r.account, 'gizmo', r.stderr);
     finished(h, 2);
     assert.deepEqual(h.calls().filter((c) => /^(invites|accounts register)/.test(c)), []);
 });
@@ -303,8 +302,8 @@ test("an invite account on the agents' server, when the room's owner is elsewher
     c.workspaces.Test.invite_account = 'there';
     write(config, c);
     const again = await h.sandbox();
-    assert.equal(again.account, 'test-gizmo', again.stderr);
-    assert.ok(h.calls().includes('invites create test-gizmo --json --account there'));
+    assert.equal(again.account, 'gizmo', again.stderr);
+    assert.ok(h.calls().includes('invites create gizmo --json --account there'));
     assert.ok(h.calls().some((l) => /^rooms config set .* --account me$/.test(l)));
 });
 
@@ -321,46 +320,46 @@ test('nothing in a sandbox makes an account, and an old converse is named', asyn
 
 test('kronik setup goes on past an account that is stuck, and stops at a failure of the server', async () => {
     const h = newHome({ agents: ['claude', null, null] });
-    const mark = (n) => write(join(h.home, `state/unfinished/test-${NAMES[n - 1]}.json`), { at: n });
+    const mark = (n) => write(join(h.home, `state/unfinished/${NAMES[n - 1]}.json`), { at: n });
     mark(2);
     mark(3);
-    const finish = () => h.script("return m.finishAccounts(['test-gizmo', 'test-einstein'], { owner: 'me', inviter: 'me' });");
-    rmSync(join(h.home, 'keys/test-gizmo@example.org'));
+    const finish = () => h.script("return m.finishAccounts(['gizmo', 'einstein'], { owner: 'me', inviter: 'me' });");
+    rmSync(join(h.home, 'keys/gizmo@example.org'));
     const r = await finish();
-    assert.deepEqual([r.done, r.left, r.errors.length], [['test-einstein'], ['test-gizmo'], 1]);
+    assert.deepEqual([r.done, r.left, r.errors.length], [['einstein'], ['gizmo'], 1]);
     h.fail({ 'rooms config set': 1 });
     mark(3);
-    write(join(h.home, 'keys/test-gizmo@example.org'), '');
+    write(join(h.home, 'keys/gizmo@example.org'), '');
     const refused = await finish();
-    assert.deepEqual([refused.done, refused.left, refused.errors.length], [[], ['test-gizmo', 'test-einstein'], 1]);
+    assert.deepEqual([refused.done, refused.left, refused.errors.length], [[], ['gizmo', 'einstein'], 1]);
 });
 
 test('kronik setup leaves an account that an agent took meanwhile, and stops a daemon only while no agent can have it', async () => {
     const h = newHome({ agents: ['claude', null] });
     const makers = "{ owner: 'me', inviter: 'me' }";
-    assert.deepEqual(await h.script(`return m.finishAccounts(['test-bender'], ${makers});`), { done: [], left: [], errors: [] });
+    assert.deepEqual(await h.script(`return m.finishAccounts(['bender'], ${makers});`), { done: [], left: [], errors: [] });
     assert.deepEqual([h.calls(), h.unfinished()], [[], []]);
     // Another process made it after setup looked.
-    await h.script(`m.markUnfinished([{ name: 'test-gizmo', file: ${JSON.stringify(h.account('test-gizmo'))} }, { name: 'test-einstein', file: ${JSON.stringify(h.account('test-einstein'))} }]);`);
-    assert.deepEqual(h.unfinished(), ['test-einstein.json']);
-    write(join(h.home, 'state/unfinished/test-gizmo.json'), { at: 1 });
-    const r = await h.script(`return m.finishAccounts(['test-gizmo'], ${makers});`);
-    assert.deepEqual(r.done, ['test-gizmo']);
-    assert.ok(h.calls().includes('daemon stop --account test-gizmo'));
-    assert.equal(h.has('stopped-in-use', 'test-gizmo'), false);
+    await h.script(`m.markUnfinished([{ name: 'gizmo', file: ${JSON.stringify(h.account('gizmo'))} }, { name: 'einstein', file: ${JSON.stringify(h.account('einstein'))} }]);`);
+    assert.deepEqual(h.unfinished(), ['einstein.json']);
+    write(join(h.home, 'state/unfinished/gizmo.json'), { at: 1 });
+    const r = await h.script(`return m.finishAccounts(['gizmo'], ${makers});`);
+    assert.deepEqual(r.done, ['gizmo']);
+    assert.ok(h.calls().includes('daemon stop --account gizmo'));
+    assert.equal(h.has('stopped-in-use', 'gizmo'), false);
 });
 
 test("a new account that the agent doesn't get after all is logged out", async () => {
     const h = newHome();
     const got = await h.script(`
         let n = 0;
-        const assign = () => { if (n++ < 1) throw new NoAccountError('none'); return { account: 'test-bender' }; };
-        const ws = { label: 'Test', account_prefix: 'test' };
+        const assign = () => { if (n++ < 1) throw new NoAccountError('none'); return { account: 'bender' }; };
+        const ws = { label: 'Test', room: '${ROOM}' };
         return (await m.withAccount(assign, { config: loadConfig(), ws, accounts: listAccounts() })).result;`);
-    assert.equal(got.account, 'test-bender');
+    assert.equal(got.account, 'bender');
     finished(h, 2);
-    assert.equal(h.calls().at(-1), 'daemon stop --account test-gizmo');
-    assert.equal(h.has('stopped-in-use', 'test-gizmo'), false);
+    assert.equal(h.calls().at(-1), 'daemon stop --account gizmo');
+    assert.equal(h.has('stopped-in-use', 'gizmo'), false);
 });
 
 test('with a converse that is a wrapper, nothing is registered, and the way out is named', async () => {
@@ -373,21 +372,21 @@ test('with a converse that is a wrapper, nothing is registered, and the way out 
     assert.equal(r.status, 3);
     assert.match(r.stderr, /may be a wrapper; set KRONIK_CONVERSE_BIN/);
     assert.deepEqual([h.accounts().length, h.unfinished(), h.calls()], [1, [], []]);
-    assert.equal((await h.sandbox(8, { KRONIK_CONVERSE_BIN: real })).account, 'test-gizmo');
+    assert.equal((await h.sandbox(8, { KRONIK_CONVERSE_BIN: real })).account, 'gizmo');
 });
 
 test("the agent starts once the relay listens for its account", async () => {
     const h = newHome();
     write(join(h.home, 'state/relay.pid'), process.pid);
-    const sock = join(h.home, 'run/test-gizmo/sock');
+    const sock = join(h.home, 'run/gizmo/sock');
     let ended = false;
     const started = h.sandbox().then((r) => ((ended = true), r));
-    while (h.unfinished().length || !h.has('approved', 'test-gizmo@example.org me@example.org')) await new Promise((r) => setTimeout(r, 50));
+    while (h.unfinished().length || !h.has('approved', 'gizmo@example.org me@example.org')) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 1500));
     assert.equal(ended, false);
     write(sock, '');
     const r = await started;
-    assert.equal(r.account, 'test-gizmo', r.stderr);
+    assert.equal(r.account, 'gizmo', r.stderr);
 });
 
 test("a dry run doesn't promise an account to an agent that has only a socket", async () => {
@@ -406,31 +405,31 @@ test('what is wrong with one account alone has the next try make another; a fail
             const [real, now] = [setTimeout, Date.now], t0 = now();
             globalThis.setTimeout = (f, ms, ...a) => real(f, ms / 50, ...a);
             Date.now = () => t0 + (now() - t0) * 50;
-            const ws = { label: 'Test', account_prefix: 'test' };
+            const ws = { label: 'Test', room: '${ROOM}' };
             const assign = () => { throw new NoAccountError('none'); };
             return m.withAccount(assign, { config: loadConfig(), ws, accounts: listAccounts() }).then(() => null, (e) => e.message);`);
-        const mark = read(join(h.home, 'state/unfinished/test-gizmo.json'));
-        assert.equal(h.has('stopped-in-use', 'test-gizmo'), false);
+        const mark = read(join(h.home, 'state/unfinished/gizmo.json'));
+        assert.equal(h.has('stopped-in-use', 'gizmo'), false);
         h.fail({});
         assert.equal((await h.sandbox()).account, name, JSON.stringify([fail, r, mark]));
         return { h, mark, r };
     };
     const [refused, banned, noDaemon, down] = await Promise.all([
-        tryIt({ refused: ['test-gizmo'] }, 'test-einstein'),
-        tryIt({ banned: ['test-gizmo'] }, 'test-einstein'),
-        tryIt({ 'daemon start --json --account test-gizmo': 7 }, 'test-gizmo'),
-        tryIt({ refused: ['test-gizmo', 'me'] }, 'test-gizmo'),
+        tryIt({ refused: ['gizmo'] }, 'einstein'),
+        tryIt({ banned: ['gizmo'] }, 'einstein'),
+        tryIt({ 'daemon start --json --account gizmo': 7 }, 'gizmo'),
+        tryIt({ refused: ['gizmo', 'me'] }, 'gizmo'),
     ]);
     assert.match(refused.r, /can't log in/);
-    assert.match(banned.r, /banned there; lift that with: .*--unban test-gizmo@example\.org --account me/);
+    assert.match(banned.r, /banned there; lift that with: .*--unban gizmo@example\.org --account me/);
     assert.deepEqual([refused, banned, noDaemon, down].map(({ mark }) => mark.stuck), [true, true, undefined, undefined]);
     assert.deepEqual([refused, banned].map(({ mark }) => [mark.registered, mark.token]), [[true, undefined], [true, undefined]]);
-    for (const { h } of [refused, noDaemon]) assert.ok(h.calls().includes('daemon stop --account test-gizmo'));
+    for (const { h } of [refused, noDaemon]) assert.ok(h.calls().includes('daemon stop --account gizmo'));
 });
 
 test('an account whose ban was lifted is no longer stuck, whatever fails next', async () => {
     const h = newHome({ agents: ['claude', null], entry: { max_agents: 2 } });
-    const mark = join(h.home, 'state/unfinished/test-gizmo.json');
+    const mark = join(h.home, 'state/unfinished/gizmo.json');
     write(mark, { at: 1, registered: true, stuck: true });
     h.fail({ 'contacts add': 1 });
     assert.match((await h.sandbox()).stderr, /couldn't approve/);
@@ -439,29 +438,29 @@ test('an account whose ban was lifted is no longer stuck, whatever fails next', 
 
 test('a reserved name is tried again once its invite has expired', async () => {
     const h = newHome();
-    write(join(h.home, 'reserved/test-gizmo'), '');
+    write(join(h.home, 'reserved/gizmo'), '');
     assert.match((await h.sandbox()).stderr, /Username is reserved/);
-    const file = join(h.home, 'state/unfinished/test-gizmo.json');
+    const file = join(h.home, 'state/unfinished/gizmo.json');
     const mark = read(file);
     assert.ok(mark.stuck > Date.now() + 9 * 60_000);
-    assert.equal((await h.sandbox()).account, 'test-einstein');
+    assert.equal((await h.sandbox()).account, 'einstein');
     write(file, { ...mark, stuck: Date.now() - 1 });
-    rmSync(join(h.home, 'reserved/test-gizmo'));
-    assert.equal((await h.sandbox(9)).account, 'test-gizmo');
+    rmSync(join(h.home, 'reserved/gizmo'));
+    assert.equal((await h.sandbox(9)).account, 'gizmo');
 });
 
 test('at max_agents the stuck accounts take turns, and an unreadable mark stops nothing', async () => {
     const h = newHome({ agents: ['claude', null, null], entry: { max_agents: 3 } });
-    const mark = (n) => join(h.home, `state/unfinished/test-${NAMES[n - 1]}.json`);
+    const mark = (n) => join(h.home, `state/unfinished/${NAMES[n - 1]}.json`);
     write(mark(2), { at: 1, stuck: true });
     write(mark(3), { at: 2, stuck: true });
-    rmSync(join(h.home, 'keys/test-gizmo@example.org'));
-    assert.match((await h.sandbox()).stderr, /test-gizmo: .*has that account already/);
-    assert.equal((await h.sandbox()).account, 'test-einstein');
-    write(join(h.home, 'keys/test-gizmo@example.org'), '');
+    rmSync(join(h.home, 'keys/gizmo@example.org'));
+    assert.match((await h.sandbox()).stderr, /gizmo: .*has that account already/);
+    assert.equal((await h.sandbox()).account, 'einstein');
+    write(join(h.home, 'keys/gizmo@example.org'), '');
     writeFileSync(mark(2), '');
     const r = await h.sandbox(9);
-    assert.equal(r.account, 'test-gizmo', r.stderr);
+    assert.equal(r.account, 'gizmo', r.stderr);
 });
 
 test("accounts from before they had the agents' names are used, and count towards max_agents", async () => {
@@ -474,15 +473,15 @@ test("accounts from before they had the agents' names are used, and count toward
     world.panes.find((p) => p.pane_id === 'w1:p8').agent = 'claude';
     write(config, world);
     const r = await h.sandbox(9);
-    assert.equal(r.account, 'test-bender', r.stderr);
-    assert.deepEqual(h.accounts(), ['test-bender.json', 'test-tab-1.json']);
+    assert.equal(r.account, 'bender', r.stderr);
+    assert.deepEqual(h.accounts(), ['bender.json', 'test-tab-1.json']);
 });
 
 test("a handoff passes over a pane whose account's config can't be read", async () => {
     for (const broken of [false, true]) {
         const h = newHome({ agents: ['claude', 'idle', null] });
         write(join(h.home, `state/vacated/${encodeURIComponent('w1:p2')}.json`), { label: 'x' });
-        if (broken) writeFileSync(h.account('test-gizmo'), '{');
+        if (broken) writeFileSync(h.account('gizmo'), '{');
         const r = await h.handoff();
         assert.equal(r.status, 0, r.stderr);
         assert.match(r.stdout, broken ? /pane w1:newp, as einstein/ : /pane w1:p2, as gizmo/);
