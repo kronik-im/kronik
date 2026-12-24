@@ -81,7 +81,8 @@ export function loadConfig() {
     return { workspaces: raw.workspaces ?? {}, names: raw.names ?? null, sandbox: raw.sandbox ?? null };
 }
 
-// The opt-ins `allow` takes, and agent-sandbox.sh's setting for each.
+// The opt-ins `allow` takes, and agent-sandbox.sh's setting for each. For docker,
+// `kronik sandbox` never passes that on: see grantDocker() in sandbox.js.
 export const SANDBOX_ALLOW = { gui: 'ALLOW_GUI', ssh: 'ALLOW_SSH', ssh_dir: 'ALLOW_SSH_DIR', docker: 'ALLOW_DOCKER' };
 // What enforces the sandbox: Anthropic's Sandbox Runtime, or agent-sandbox.sh.
 export const SANDBOX_BACKENDS = ['srt', 'bwrap'];

@@ -176,6 +176,7 @@ export function grantToolchain(ctx) {
 
 // --- opt-ins -----------------------------------------------------------------
 
+/** The daemon's own socket, when run without `kronik sandbox`, which gives agents one that checks what they ask (see ../docker). */
 export function grantDocker({ policy, env, warn }) {
     if (env.ALLOW_DOCKER !== '1') return;
     const socket = env.DOCKER_SOCK || ['/var/run/docker.sock', '/run/docker.sock'].find(isSocket);

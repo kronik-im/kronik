@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -95,25 +96,21 @@ const state = join(root, 'state');
 const shared = join(state, 'shared', 'test');
 const pkg = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 
+const baseEnv = {
+    PATH: `${bin}:/usr/bin:/bin`,
+    HOME: home,
+    XDG_STATE_HOME: xdgState,
+    KRONIK_SANDBOX_SCRIPT: standIn,
+    HERDR_ENV: '1',
+    HERDR_BIN_PATH: join(bin, 'herdr'),
+    HERDR_PANE_ID: 'w1:p2',
+    KRONIK_CONVERSE_BIN: join(bin, 'converse'),
+    KRONIK_CONFIG_DIR: config,
+    KRONIK_STATE_DIR: state,
+    KRONIK_RUNTIME_DIR: join(root, 'run'),
+};
 const run = (args, env = {}, cwd = undefined) => {
-    const r = spawnSync(process.execPath, [kronik, 'sandbox', ...args], {
-        encoding: 'utf8',
-        cwd,
-        env: {
-            PATH: `${bin}:/usr/bin:/bin`,
-            HOME: home,
-            XDG_STATE_HOME: xdgState,
-            KRONIK_SANDBOX_SCRIPT: standIn,
-            HERDR_ENV: '1',
-            HERDR_BIN_PATH: join(bin, 'herdr'),
-            HERDR_PANE_ID: 'w1:p2',
-            KRONIK_CONVERSE_BIN: join(bin, 'converse'),
-            KRONIK_CONFIG_DIR: config,
-            KRONIK_STATE_DIR: state,
-            KRONIK_RUNTIME_DIR: join(root, 'run'),
-            ...env,
-        },
-    });
+    const r = spawnSync(process.execPath, [kronik, 'sandbox', ...args], { encoding: 'utf8', cwd, env: { ...baseEnv, ...env } });
     const got = r.status === 0 ? JSON.parse(readFileSync(record, 'utf8')) : null;
     return { ...r, got };
 };
@@ -220,6 +217,21 @@ test('nor through a link put there while it starts', () => {
         const real = run(['claude'], { ...env, HERDR_BIN_PATH: swapping, KRONIK_SANDBOX_SCRIPT: '', SANDBOX_BACKEND: backend }, repo);
         assert.notEqual(real.status, 0);
         assert.match(real.stderr, /has moved/, backend);
+    }
+    // Nor does the Docker proxy get it to bind from.
+    const daemon = join(root, 'race-daemon.sock');
+    const listening = spawnSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(daemon)}, () => process.kill(process.pid, 'SIGKILL'))`]);
+    assert.ok(existsSync(daemon), String(listening.stderr));
+    const restore = () => {
+        rmSync(repo);
+        cpSync(`${repo}-old`, repo, { recursive: true });
+        rmSync(`${repo}-old`, { recursive: true });
+    };
+    for (const start of [repo, undefined]) {
+        restore();
+        const docker = run(['claude'], { ...env, KRONIK_START_DIR: start, ALLOW_DOCKER: '1', DOCKER_SOCK: daemon, HERDR_BIN_PATH: swapping }, repo);
+        assert.notEqual(docker.status, 0);
+        assert.match(docker.stderr, /something else is there now/);
     }
 });
 
@@ -456,7 +468,7 @@ mkdirSync(join(root, 'aws'));
 test("the workspace's sandbox block sets up its agents, with the top block's added", () => {
     const cfg = newConfig({
         sandbox: { allow: ['gui', 'ssh'], ref_dirs: ['~/bin'], rw_dirs: [join(root, 'notes')], env: { GUI_X11: '1', NO_PLAYWRIGHT: '1' } },
-        workspaces: { Test: { sandbox: { allow: ['docker', 'ssh'], rw_dirs: [join(root, 'aws')], env: { NO_PLAYWRIGHT: '0' } } } },
+        workspaces: { Test: { sandbox: { allow: ['ssh'], rw_dirs: [join(root, 'aws')], env: { NO_PLAYWRIGHT: '0' } } } },
     });
     const { status, stderr, got } = run(['claude', '--resume'], { KRONIK_CONFIG_DIR: cfg, ALLOW_GUI: '0', RW_DIRS: '/mine' }, worktree);
     assert.equal(status, 0, stderr);
@@ -464,7 +476,6 @@ test("the workspace's sandbox block sets up its agents, with the top block's add
     const e = got.env;
     assert.equal(e.ALLOW_GUI, '0', "the caller's own setting goes first");
     assert.equal(e.ALLOW_SSH, '1');
-    assert.equal(e.ALLOW_DOCKER, '1');
     assert.equal(e.GUI_X11, '1');
     assert.equal(e.NO_PLAYWRIGHT, '0', "the workspace's env replaces the top one's");
     assert.equal(e.PROJECT_ROOT, projects, "the main checkout's parent");
@@ -942,4 +953,55 @@ test('kronik setup gives the workspace a sandbox block, and says when a launcher
     assert.equal(r.status, 1);
     assert.match(r.stderr, /isn't set up for workspace "Other"; add it/);
     assert.equal(setup([]).status, 1);
+});
+
+test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs, and not the daemon's", async () => {
+    const daemon = join(root, 'daemon.sock');
+    const server = createServer((c) => c.destroy());
+    await new Promise((r) => server.listen(daemon, r));
+    server.unref(); // A failure mustn't keep the run waiting.
+    const cfg = newConfig({ workspaces: { Test: { sandbox: { allow: ['docker'], rw_dirs: [join(root, 'aws')] } } } });
+    // This process has to serve the socket's daemon meanwhile, so no spawnSync.
+    const start = (env, body) =>
+        new Promise((resolve) => {
+            const agent = join(root, 'docker-agent.sh');
+            script(agent, `#!/bin/sh\n${body}\n`);
+            const child = spawn(process.execPath, [kronik, 'sandbox', 'claude'], { cwd: worktree, env: { ...baseEnv, KRONIK_CONFIG_DIR: cfg, DOCKER_SOCK: daemon, KRONIK_SANDBOX_SCRIPT: agent, ...env } });
+            let out = '';
+            for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (out += d));
+            child.on('close', (code) => resolve({ code, out }));
+        });
+    const socket = join(root, 'run/docker/test-tab-2/docker.sock');
+    const probe = `echo "host=$DOCKER_HOST kit=$DOCKER_BUILDKIT allow=$ALLOW_DOCKER sock=$DOCKER_SOCK"; [ -S ${socket} ] && echo there; echo "ro=$RO_BINDS pass=$PASS_ENV"; echo "$SANDBOX_NOTE_EXTRA"`;
+    const on = await start({}, `${probe}; curl -s --unix-socket ${socket} http://d/v1.50/swarm; curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"HostConfig":{"Binds":["/:/x:ro"]}}'`);
+    assert.equal(on.code, 0, on.out);
+    assert.ok(on.out.includes(`host=unix://${socket} kit=0 allow= sock=\nthere\n`), on.out);
+    assert.match(on.out, new RegExp(`ro=.*${join(root, 'run/docker/test-tab-2')}(:| )`));
+    assert.doesNotMatch(on.out, new RegExp(`ro=.*${daemon}`));
+    assert.match(on.out, /pass=.*DOCKER_HOST DOCKER_BUILDKIT/);
+    assert.match(on.out, /Docker works through a socket of Kronik's/);
+    assert.match(on.out, /GET \/swarm isn't allowed/);
+    // The workspace, the project root and the block's own dirs, all of them.
+    for (const dir of [worktree, projects, join(root, 'aws')]) assert.ok(on.out.includes(dir), `${dir} in ${on.out}`);
+    // It ends with the agent.
+    const gone = async () => {
+        for (let i = 0; i < 60; i++) {
+            if (await new Promise((r) => connect(socket).on('connect', function () { this.destroy(); r(false); }).on('error', () => r(true)))) return true;
+            await new Promise((r) => setTimeout(r, 100));
+        }
+        return false;
+    };
+    assert.ok(await gone());
+    assert.match(on.out, /Docker daemon/, 'a daemon that gives no answer is reported');
+    const [off, asked, none, unset] = await Promise.all([
+        start({ ALLOW_DOCKER: '0' }, probe),
+        start({ KRONIK_CONFIG_DIR: config, ALLOW_DOCKER: '0' }, probe),
+        start({ DOCKER_SOCK: join(root, 'nothing') }, probe),
+        start({ KRONIK_START_DIR: '' }, probe),
+    ]);
+    for (const r of [off, asked]) assert.match(r.out, /^host= kit= allow= sock=$/m);
+    assert.equal(unset.code, 0, unset.out);
+    assert.notEqual(none.code, 0);
+    assert.match(none.out, /no docker socket was found/);
+    server.close();
 });

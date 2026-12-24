@@ -4,7 +4,8 @@
 // EXTRA_PATH, PASS_ENV, SANDBOX_NOTE_EXTRA): the restricted socket of its
 // converse daemon, the `kronik` command, Kronik's config, the relay's socket
 // for its account and the workspace's shared handoff dir. Never Herdr's
-// control socket: the agent reaches Herdr through the relay. Everything
+// control socket: the agent reaches Herdr through the relay. Nor Docker's: where
+// docker is allowed, the agent gets a socket that checks what it asks. Everything
 // else, directories and opt-ins such as SSH, is the user's, set in the
 // environment by a launcher script.
 //
@@ -25,11 +26,12 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForPane } from './agents.js';
 import { onPath } from './exec.js';
-import { gitDirs, holdsHome, isDir, projectOf, splitDirs, under } from './paths.js';
+import { gitDirs, holdsHome, idAt, isDir, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
 import { accountNumber } from './naming.js';
 import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
+import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 
 // How each backend is started. Both take the same arguments and settings.
@@ -296,6 +298,21 @@ function grantMemory(g, workspace) {
     return dir;
 }
 
+/**
+ * Docker, through a socket of the agent's own that lets it use only what it
+ * made itself (see docker/policy.js), never the daemon's.
+ */
+function grantDocker(g, { account }) {
+    const socket = dockerSocketPath(account);
+    mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
+    if (!g.readOnly(dirname(socket))) return;
+    // Clients try BuildKit first otherwise, which the socket refuses.
+    Object.assign(g.env, { DOCKER_HOST: `unix://${socket}`, DOCKER_BUILDKIT: '0' });
+    g.notes.push(
+        "Docker works through a socket of Kronik's ($DOCKER_HOST), which only lets you use containers, networks and volumes you made. Binds must be read-only (`:ro`) and from the directories you can read here; use a named volume for what a container writes. Privileged containers, the host's namespaces, added capabilities and BuildKit are refused, with a reason. Don't try to reach the Docker daemon another way; if a task needs more of it, tell the user.",
+    );
+}
+
 const join2 = (sep, ...parts) => parts.filter(Boolean).join(sep);
 // REF_DIRS and RW_DIRS are split at spaces, or at line breaks if they have
 // any, which is how a dir with a space in its name gets through.
@@ -366,10 +383,11 @@ const real = (p) => {
  *
  * With `start`, where a handoff said to start (see KRONIK_START_DIR), that is
  * the workspace, by name, and what is inferred from it comes back in `pinned`:
- * real paths, which must still be that when they are mounted.
+ * real paths, which must still be that when they are mounted. `known` has them
+ * without `start` too.
  */
 function settingsFrom(sb, env, dir, start) {
-    if (!sb) return { set: {}, ref: [], rw: [], ro: [], pinned: [] };
+    if (!sb) return { set: {}, ref: [], rw: [], ro: [], pinned: [], known: [] };
     const set = {};
     for (const a of sb.allow) set[SANDBOX_ALLOW[a]] = '1';
     if (sb.skill_dirs.length) set.SKILL_DIRS = sb.skill_dirs.join(':');
@@ -380,7 +398,8 @@ function settingsFrom(sb, env, dir, start) {
     const root = sb.project_root ?? inferred;
     // Read through a link that has just been put there?
     if (start && git && (!under(start, [git.top]) || (inferred && inferred !== dirname(dirname(git.common))))) throw movedError(start);
-    const pinned = start && git ? [git.top, git.common, ...(inferred ? [inferred] : [])] : [];
+    const known = git ? [git.top, git.common, ...(inferred ? [inferred] : [])] : [];
+    const pinned = start ? known : [];
     if (root) set.PROJECT_ROOT = root;
     const rw = [...sb.rw_dirs];
     // Named even when a writable dir holds it, since a read-only grant
@@ -396,13 +415,43 @@ function settingsFrom(sb, env, dir, start) {
     }
     // The caller's own settings win.
     for (const k of Object.keys(set)) if (env[k] !== undefined) delete set[k];
-    return { set, ref: sb.ref_dirs, rw, ro, pinned };
+    return { set, ref: sb.ref_dirs, rw, ro, pinned, known };
+}
+
+/**
+ * What the Docker proxy may bind from, as { path, id }: the first of `known`,
+ * and `others`. Another agent may be swapping one for a link right now, and the
+ * backend checks only its own mounts. So those of `known`, real paths already,
+ * are never resolved again: idAt() gives nothing through a link.
+ */
+function bindRoots(known, others) {
+    const roots = new Map();
+    const add = (path, id) => id && !holdsHome(path) && roots.set(path, id);
+    for (const path of known) if (!idAt(path)) throw movedError(path);
+    add(known[0], idAt(known[0]));
+    const links = [];
+    for (const dir of others.filter(Boolean)) {
+        const id = idAt(dir);
+        if (id) add(dir, id);
+        else if (known.includes(dir)) throw movedError(dir);
+        else links.push(resolve(dir));
+    }
+    // The user may name one through a link of their own, not one in a
+    // directory agents can write.
+    const real = [...roots.keys()];
+    for (const link of links) {
+        if (under(link, real) || !existsSync(link)) continue;
+        const path = realpathSync(link);
+        add(path, idAt(path));
+    }
+    return [...roots].map(([path, id]) => ({ path, id }));
 }
 
 const movedError = (start) => new Error(`this agent was to start in ${start}, but something else is there now`);
 
 /**
- * What `kronik sandbox` execs: { file, argv, env, warnings, notice }. `args` are
+ * What `kronik sandbox` execs: { file, argv, env, warnings, notice, docker }, with
+ * `docker` for startDockerProxy(), or null. `args` are
  * passed to the backend as they are (`claude -- --resume`), and `env`
  * is the caller's, with Kronik's grants added to the settings it already has.
  * Except `-w`: that is the worktree named after the agent, or the one named.
@@ -426,6 +475,7 @@ export async function sandboxCommand(args, env = process.env) {
     const dir = worktree ? checkoutFor(worktree) : workspaceDir(args, process.cwd());
     const workspace = real(dir);
     const mine = settingsFrom(block, env, workspace, start || undefined);
+    const upstream = (env.ALLOW_DOCKER ?? mine.set.ALLOW_DOCKER) === '1' ? daemonSocket({ ...mine.set, ...env }) : null;
     const agent = await paneAgent(env, config, ws, worktree);
     const name = worktree && (worktree.name ?? agent.nick);
     // Claude makes the worktree itself, and the backend does for the others.
@@ -438,10 +488,12 @@ export async function sandboxCommand(args, env = process.env) {
     await grantConverse(g, agent);
     grantKronik(g, agent);
     grantShared(g, agent);
+    if (upstream) grantDocker(g, agent);
 
     // Never left over from the caller's shell: each comes from this pane's
-    // account, or isn't set. And no way to Herdr, which the relay makes unneeded.
-    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'KRONIK_SHARED_MEMORY', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE']) {
+    // account, or isn't set. And no way to Herdr or Docker's daemon, which the
+    // relay and the Docker proxy make unneeded.
+    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'KRONIK_SHARED_MEMORY', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE', 'ALLOW_DOCKER', 'DOCKER_SOCK']) {
         delete out[name];
     }
     Object.assign(out, g.env);
@@ -462,8 +514,10 @@ export async function sandboxCommand(args, env = process.env) {
     for (const name of ['RO_BINDS', 'REF_DIRS', 'RW_DIRS', 'EXTRA_PATH', 'PASS_ENV', 'SANDBOX_NOTE_EXTRA']) {
         if (!out[name]) delete out[name];
     }
+    const roots = upstream && bindRoots([workspace, ...mine.known], [out.PROJECT_ROOT, ...mine.ro, ...splitDirs(out.REF_DIRS), ...splitDirs(out.RW_DIRS)]);
+    if (upstream && (start || (dir === process.cwd() ? dir : workspace)) !== workspace) throw movedError(dir);
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];
     else delete out.HERDR_AGENT;
-    return { file: command[0], argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)], env: out, warnings: g.warnings, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
+    return { file: command[0], argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)], env: out, warnings: g.warnings, docker: upstream && { account: agent.account, upstream, roots }, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
 }

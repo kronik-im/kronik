@@ -124,8 +124,10 @@ stays set up between sessions. To go back to a particular one, name its agent:
 - `backend`: `srt` (Sandbox Runtime, the default) or `bwrap`, the older
   [`agent-sandbox.sh`](sandbox/agent-sandbox.sh). See
   [`sandbox/README.md`](sandbox/README.md) for what only `bwrap` does.
-- `allow`: `gui`, `ssh`, `ssh_dir`, `docker` (see the top of
-  `agent-sandbox.sh` for what each opens up).
+- `allow`: `gui`, `ssh`, `ssh_dir` (see the top of `agent-sandbox.sh` for what
+  each opens up) and `docker`: the agent can build and run containers, but not
+  touch yours or reach into the host. See
+  [`sandbox/README.md`](sandbox/README.md#docker) for what it may do.
 - `ref_dirs`, `rw_dirs`: directories to mount read-only or writable. Agents can
   hand off to any repo inside an `rw_dirs` directory with `--repo`.
 - `skill_dirs`: where links in your skills directories may lead. Other links

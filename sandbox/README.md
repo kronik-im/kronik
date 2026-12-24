@@ -39,6 +39,69 @@ SRT's network filter isn't used: the agent has the host's network, as below.
 Nor are its built-in read-only names (`.bashrc`, `.mcp.json`, `.vscode`): it
 holds the missing ones with placeholders, which `git add -A` fails on.
 
+## Docker
+
+Docker's daemon runs as root, so a program that can use its socket is root on
+your machine. With `"allow": ["docker"]`, `kronik sandbox` gives an agent a
+socket of Kronik's instead, which checks each request and passes on only what
+is allowed (`src/docker/policy.js` has the rules). It needs Docker 26 or later.
+
+An agent can pull and build images, and run, inspect, stop and remove
+containers, networks and volumes. `docker compose` works too. But:
+
+- It can only use containers, networks and volumes it made. It doesn't see
+  yours, and a compose project of yours that is up needs another name (`-p`).
+- Binds must be read-only (`:ro`), and from the directories the sandbox has.
+  For what a container writes, use a named volume. A bind shows up in
+  `docker inspect` as a volume, `kronik-bind-...`, one for each such directory.
+  They stay behind, and removing them leaves the directory as it is.
+- It can pull and build images, but not replace one you have, so it can't
+  refresh your `postgres:17` or build with `--pull`.
+- Refused are privileged containers, added capabilities, devices, security
+  options, sysctls, the host's network and other namespaces, volumes with
+  driver options, networks with a subnet of their own choice, and pruning.
+- Builds use the classic builder, not BuildKit, so a Dockerfile that needs
+  BuildKit (`RUN --mount`, say) doesn't build. A build can't take over the tag of
+  an image the agent didn't build.
+
+Containers keep running when the agent ends. What was refused is in
+`~/.local/state/kronik/docker/<account>.log`.
+
+Ownership goes by the agent's account, so a later agent with the same name gets
+what the earlier one made. What was made before Kronik had this, or by you or
+another agent, belongs to no agent: `docker compose up` fails on such a
+project's old containers, networks and volumes. Remove them on the host if their
+data can go, or have the agent use another project name (`-p`), which starts
+with empty volumes. To keep the data, copy it into the new volume on the host.
+
+When a network's settings change, `docker compose up` can't replace it under
+containers with `restart: always` or `on-failure`; run `docker compose down`
+first.
+
+What this doesn't prevent:
+
+- An agent sees the names of all your images, and can run them. It also sees in
+  its lists your containers of an image it put Kronik's label in, but can't use
+  them.
+- An agent can build an image, or make a volume or network, under a name you
+  don't have yet but use later. It can also build over an image you make while
+  its build runs, or that you build `FROM` one of its own.
+- Its containers can publish any port, on all interfaces, and on Docker's default
+  bridge they can reach yours and spoof their traffic. Networks of your own keep
+  yours apart.
+- Someone who can write the parent of the agent's directory, such as another
+  agent, can put something else in its place. A container that Docker itself
+  restarts would then bind that, read-only.
+- By swapping directories for links while it asks for a bind, an agent can find
+  out whether a path outside its directories exists, but not read it.
+- A build that asks for another platform than an image you have is for makes
+  Docker pull that image again, which moves its tag.
+- An agent can leave a stopped container that joins a network you later make
+  under the name of one it removed, once Docker itself restarts.
+
+`ALLOW_DOCKER=1` for `agent-sandbox.sh` or `src/srt/launch.js` run without
+Kronik still mounts the daemon's own socket.
+
 ## What it does NOT protect against
 
 - **Network exfiltration.** Agents need their model providers, so the network is

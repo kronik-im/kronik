@@ -1,0 +1,628 @@
+// The Docker proxy, in front of a daemon that records what reaches it.
+
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, request } from 'node:http';
+import { connect } from 'node:net';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { serveDocker } from '../src/docker/proxy.js';
+import { BUILDER, ENDPOINTS, OWNER, outermost } from '../src/docker/policy.js';
+import { idAt } from '../src/paths.js';
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
+const work = join(root, 'src/work');
+mkdirSync(join(work, 'conf'), { recursive: true });
+mkdirSync(join(root, 'secret'));
+writeFileSync(join(work, 'conf/a.yml'), 'a');
+symlinkSync(join(root, 'secret'), join(work, 'out'));
+symlinkSync('conf', join(work, 'in'));
+
+const ID = { mine: 'a'.repeat(64), theirs: 'b'.repeat(64), other: 'c'.repeat(64), net: 'd'.repeat(64), theirNet: 'e'.repeat(64) };
+const byRef = (all) => (ref) => all.find((o) => o.Id === ref || o.Name === ref || o.Id.startsWith(ref));
+const annotated = (account) => ({ HostConfig: { Annotations: account ? { [OWNER]: account } : null } });
+const mine = { Id: ID.mine, Name: 'mine', ...annotated('test-gizmo') };
+const containers = byRef([
+    mine,
+    // Run by the user, from an image an agent put the label in.
+    { Id: ID.theirs, Name: 'theirs', ...annotated(null), Config: { Labels: { [OWNER]: 'test-gizmo' } } },
+    { Id: ID.other, Name: 'other', ...annotated('test-bender') },
+]);
+const networks = byRef([{ Id: ID.net, Name: 'net', Labels: { [OWNER]: 'test-gizmo' } }, { Id: ID.theirNet, Name: 'their_net', Labels: {} }]);
+const ANONYMOUS = 'f'.repeat(64);
+const images = { 'reg.io/a/mine:1': { Config: { Labels: { [BUILDER]: 'test-gizmo' } } }, 'postgres:17': { Config: {}, RepoDigests: ['postgres@sha256:1'] }, 'local/only:latest': { Config: {}, RepoDigests: [] }, 'localhost:5000/x:1': { Config: {}, RepoDigests: ['localhost:5000/x@sha256:1'] } };
+const execs = { ['1'.repeat(64)]: ID.mine, ['2'.repeat(64)]: ID.theirs };
+
+const seen = [];
+let gate = null; // While set, the daemon's answers wait for it.
+let open;
+let listed = []; // What the daemon lists as containers with the agent's label.
+const volumes = new Map();
+const upstream = join(root, 'daemon.sock');
+const daemon = createServer({ maxHeaderSize: 1024 * 1024 }, async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const text = Buffer.concat(chunks).toString();
+    if (gate) { seen.push({ path: req.url.replace(/^\/v1\.\d+/, '') }); await gate; seen.pop(); }
+    const [path] = req.url.replace(/^\/v1\.\d+/, '').split('?');
+    const body = req.headers['content-type'] === 'application/json' && text ? JSON.parse(text) : text;
+    seen.push({ method: req.method, url: req.url, path, body, headers: req.headers });
+    const say = (status, value, headers = {}) => {
+        res.writeHead(status, { 'content-type': 'application/json', ...headers });
+        res.end(JSON.stringify(value));
+    };
+    const found = (o) => (o ? say(200, o) : say(404, { message: 'no such object' }));
+    let m;
+    if (path === '/_ping') return say(200, 'OK', { 'api-version': '1.99', 'builder-version': '2' });
+    if (path === '/version') return say(200, { ApiVersion: '1.99', Components: [{ Details: { ApiVersion: '1.99' } }] });
+    if (path === '/containers/json') return say(200, listed);
+    if (path === '/volumes/create') {
+        if (!volumes.has(body.Name)) volumes.set(body.Name, { Name: body.Name, Driver: body.Driver, Labels: body.Labels, Options: body.DriverOpts ?? null });
+        return say(201, volumes.get(body.Name));
+    }
+    if (req.method === 'GET' && (m = /^\/containers\/([^/]+)\/json$/.exec(path)) && m[1] !== 'json') return found(containers(m[1]));
+    if (req.method === 'GET' && (m = /^\/networks\/([^/]+)$/.exec(path))) return found(networks(m[1]));
+    if (req.method === 'GET' && (m = /^\/volumes\/([^/]+)$/.exec(path))) return found(volumes.get(m[1]));
+    if (req.method === 'GET' && (m = /^\/images\/(.+)\/json$/.exec(path))) return found(images[m[1]]);
+    if ((m = /^\/exec\/([^/]+)\/json$/.exec(path))) return found(execs[m[1]] && { ContainerID: execs[m[1]] });
+    if (path.endsWith('/logs')) {
+        res.writeHead(200, { 'content-type': 'application/vnd.docker.raw-stream' });
+        res.write('first');
+        return setTimeout(() => res.end('second'), 50);
+    }
+    return say(200, { Id: 'new' });
+});
+const streams = [];
+let openStreams = 0;
+daemon.on('upgrade', (req, socket) => {
+    // It isn't running: no stream.
+    if (req.url.includes('stream=0')) return socket.end('HTTP/1.1 409 Conflict\r\nContent-Length: 11\r\n\r\n{"message"}');
+    streams.push(req.url);
+    openStreams++;
+    socket.on('close', () => openStreams--);
+    socket.on('error', () => {});
+    socket.write('HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\nhello ');
+    let got = '';
+    socket.on('data', (d) => (got += d));
+    // The client's end says it is done sending; the answer still has to get back.
+    return socket.on('end', () => socket.end(`got ${got.slice(-5)}`));
+});
+volumes.set('their_data', { Name: 'their_data', Driver: 'local', Labels: null, Options: null });
+await new Promise((r) => daemon.listen(upstream, r));
+const path = join(root, 'run/docker.sock');
+const refusals = [];
+const server = await serveDocker({ path, upstream, account: 'test-gizmo', roots: [{ path: work, id: idAt(work) }], log: (l) => refusals.push(l) });
+after(() => [server, daemon].forEach((s) => (s.closeAllConnections(), s.close())));
+
+/** Ask the proxy: { status, body, headers, sent }, `sent` being what reached the daemon for it. */
+const ask = (method, url, body, headers = {}) =>
+    new Promise((resolve, reject) => {
+        seen.length = 0;
+        const text = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
+        const req = request({ socketPath: path, agent: false, method, path: url.startsWith('!') ? url.slice(1) : `/v1.50${url}`, headers: { ...(text && { 'content-type': 'application/json' }), ...headers } }, async (res) => {
+            let out = '';
+            for await (const c of res) out += c;
+            let parsed = out;
+            try {
+                parsed = JSON.parse(out);
+            } catch {
+                // Text.
+            }
+            resolve({ status: res.statusCode, body: parsed, headers: res.headers, sent: seen.at(-1), all: [...seen] });
+        });
+        req.on('error', reject);
+        req.end(text);
+    });
+const refused = async (why, ...args) => {
+    const r = await ask(...args);
+    assert.ok([400, 403].includes(r.status), `${args[1]} ${JSON.stringify(args[2])} gave ${r.status}`);
+    assert.match(r.body.message, why);
+    // Looking an object up is all that may have reached the daemon, nor may volumes be left behind.
+    for (const s of r.all) assert.ok(s.method === 'GET', `${s.method} ${s.url} was passed on`);
+    return r;
+};
+const create = (HostConfig, more = {}) => ['POST', '/containers/create', { Image: 'alpine', HostConfig, ...more }];
+const created = async (...args) => {
+    const r = await ask(...create(...args));
+    assert.equal(r.status, 200, r.body.message);
+    return r.sent.body;
+};
+
+test('only listed endpoints pass', async () => {
+    for (const p of ['/swarm/init', '/services/create', '/secrets/create', '/configs/create', '/plugins/pull', '/commit', '/auth', '/images/load', '/containers/mine/attach/ws']) await refused(/isn't allowed/, 'POST', p, {});
+    for (const p of ['/nodes', '/tasks', '/system/df', '/images/get', '/images/postgres:17/get', '/images/postgres:17/history']) await refused(/isn't allowed/, 'GET', p);
+    for (const p of ['containers', 'images', 'networks', 'volumes', 'build']) await refused(/pruning isn't allowed/, 'POST', `/${p}/prune`);
+    for (const p of ['/session', '/grpc', '!/grpc']) await refused(/DOCKER_BUILDKIT=0/, 'POST', p);
+    assert.equal((await ask('GET', '/info')).status, 200);
+});
+
+test("a path can't be spelled so that the daemon reads another", async () => {
+    for (const p of ['/containers/mine/../theirs/json', '/containers//theirs/json', '/containers/%74heirs/json', '/./info', '/images/a/../../info/json']) await refused(/isn't allowed/, 'GET', p);
+    await refused(/must name the API version/, 'GET', '!/info');
+    for (const v of ['1.44', '1.53', '1.24']) await refused(/API version/, 'GET', `!/v${v}/info`);
+    await refused(/must name the API version/, 'GET', '!/v2.0/info');
+});
+
+test('clients are told of no newer API than the rules cover, and no BuildKit', async () => {
+    const ping = await ask('GET', '!/_ping');
+    assert.equal(ping.headers['api-version'], '1.52');
+    assert.equal(ping.headers['builder-version'], '1');
+    const { body } = await ask('GET', '/version');
+    assert.deepEqual([body.ApiVersion, body.Components[0].Details.ApiVersion], ['1.52', '1.52']);
+});
+
+test('query parameters: only those listed, once, and none from a form', async () => {
+    await refused(/ps_args isn't allowed/, 'GET', '/containers/mine/top?ps_args=aux');
+    await refused(/checkpoint isn't allowed/, 'POST', '/containers/mine/start?checkpoint=x');
+    await refused(/there twice/, 'GET', '/containers/json?all=1&all=0');
+    await refused(/fromSrc isn't allowed/, 'POST', '/images/create?fromSrc=http://x/');
+    const r = await ask('POST', '/containers/mine/start', 'checkpoint=x', { 'content-type': 'application/x-www-form-urlencoded', 'x-other': '1' });
+    assert.equal(r.sent.body, '');
+    assert.deepEqual([r.sent.headers['content-type'], r.sent.headers['x-other']], [undefined, undefined]);
+});
+
+test('a container gets its owner, which the agent can neither set nor forge', async () => {
+    const body = await created({}, { Labels: { a: 'b' } });
+    assert.deepEqual(body.HostConfig.Annotations, { [OWNER]: 'test-gizmo' });
+    assert.deepEqual(body.Labels, { a: 'b', [OWNER]: 'test-gizmo' });
+    assert.ok((await ask('POST', '/containers/create', { Image: 'x' })).sent.body.HostConfig.Annotations, 'without a HostConfig too');
+    await refused(/Kronik's to set/, ...create({}, { Labels: { [OWNER]: 'test-bender' } }));
+    await refused(/Annotations isn't allowed/, ...create({ Annotations: { [OWNER]: 'test-bender' } }));
+    // It has the label, from its image, and not the annotation.
+    await refused(/isn't yours/, 'POST', '/containers/theirs/start');
+});
+
+test('options that reach into the host are refused', async () => {
+    const options = {
+        Privileged: true,
+        CapAdd: ['SYS_ADMIN'],
+        Devices: [{ PathOnHost: '/dev/sda' }],
+        DeviceRequests: [{ Count: -1 }],
+        DeviceCgroupRules: ['a *:* rwm'],
+        SecurityOpt: ['seccomp=unconfined'],
+        Sysctls: { a: '1' },
+        PidMode: 'host',
+        IpcMode: 'host',
+        UTSMode: 'host',
+        UsernsMode: 'host',
+        CgroupnsMode: 'host',
+        CgroupParent: '/x',
+        NetworkMode: 'host',
+        Runtime: 'other',
+        VolumeDriver: 'other',
+        StorageOpt: { size: '1' },
+        MaskedPaths: [],
+        ReadonlyPaths: [],
+        LogConfig: { Type: 'syslog' },
+        OomScoreAdj: -1000,
+        Links: ['theirs:x'],
+        SomethingNew: 1,
+    };
+    for (const [k, v] of Object.entries(options)) await refused(k === 'NetworkMode' ? /host's network/ : new RegExp(k), ...create({ [k]: v }));
+    await refused(/without a Type/, ...create({ LogConfig: { Type: '', Config: { 'syslog-address': 'x' } } }));
+    // Clients send all fields, empty.
+    const empty = await created({ Privileged: false, CapAdd: null, Devices: [], SecurityOpt: null, PidMode: '', MaskedPaths: null, SomethingNew: '', NetworkMode: 'default', Memory: 5 });
+    assert.deepEqual(Object.keys(empty.HostConfig).sort(), ['Annotations', 'Memory', 'Mounts', 'NetworkMode', 'PidMode']);
+});
+
+test("fields in another case, or there twice, don't get past the check", async () => {
+    await refused(/hostconfig isn't allowed/, 'POST', '/containers/create', { Image: 'x', hostconfig: { Privileged: true } });
+    await refused(/HostConfig.privileged isn't allowed/, ...create({ privileged: true }));
+    const r = await ask('POST', '/containers/create', '{"HostConfig":{"Privileged":true},"HostConfig":{"Memory":1}}');
+    assert.equal(r.sent.body.HostConfig.Privileged, undefined);
+    await refused(/isn't JSON/, 'POST', '/containers/create', '{');
+    await refused(/must be a JSON object/, 'POST', '/containers/create', '[]');
+});
+
+test('a bind becomes a subpath of a read-only volume of the directory it is in', async () => {
+    const bind = (Source, ReadOnly = true) => ({ Type: 'bind', Source, Target: '/m', ReadOnly });
+    const mounted = async (host) => (await created(host)).HostConfig.Mounts[0];
+    const mount = await mounted({ Binds: [`${work}/conf/a.yml:/m:ro`] });
+    assert.match(mount.Source, /^kronik-bind-/);
+    assert.deepEqual(mount, { Type: 'volume', Source: mount.Source, Target: '/m', ReadOnly: true, VolumeOptions: { NoCopy: true, Subpath: 'conf/a.yml' } });
+    assert.deepEqual(volumes.get(mount.Source).Options, { type: 'none', o: 'bind,ro', device: work });
+    assert.deepEqual(await mounted({ Mounts: [bind(join(work, 'conf/a.yml'))] }), mount);
+    assert.equal((await mounted({ Mounts: [bind(join(work, 'in/a.yml'))] })).VolumeOptions.Subpath, 'conf/a.yml');
+    assert.equal((await mounted({ Mounts: [bind(work)] })).VolumeOptions.Subpath, undefined);
+
+    for (const mode of ['', ':rw', ':z,ro', ':ro,shared']) await refused(/read-only|isn't allowed/, ...create({ Binds: [`${work}/conf:/m${mode}`] }));
+    await refused(/would be writable/, ...create({ Mounts: [bind(work, false)] }));
+    await refused(/would be writable/, ...create({ Binds: [`${work}:/m`] }));
+    for (const p of ['/', '/etc', join(root, 'secret'), root, `${work}2`, `${work}/../../secret`]) await refused(/isn't in one of this agent's directories/, ...create({ Mounts: [bind(p)] }));
+    // The same answer, or it would tell which files there are on the host.
+    const answers = [];
+    for (const name of ['out', 'nothing']) answers.push(await refused(/doesn't exist, or leads out of/, ...create({ Mounts: [bind(join(work, name))] })));
+    assert.equal(answers[0].body.message.replace('/out ', '/nothing '), answers[1].body.message);
+    assert.equal(answers[0].status, answers[1].status);
+    await refused(/type "image"/, ...create({ Mounts: [{ Type: 'image', Source: 'x', Target: '/m' }] }));
+    await refused(/Propagation/, ...create({ Mounts: [{ ...bind(work), BindOptions: { Propagation: 'rshared' } }] }));
+
+    // Another volume in the place of Kronik's.
+    const { Options } = volumes.get(mount.Source);
+    volumes.get(mount.Source).Options = { ...Options, device: '/' };
+    const other = await ask(...create({ Mounts: [bind(work)] }));
+    assert.match(other.body.message, /isn't the one Kronik makes/);
+    assert.equal(other.sent.path, '/volumes/create');
+    volumes.get(mount.Source).Options = Options;
+    // The directory itself, swapped for a link.
+    mine.Mounts = [{ Name: mount.Source }];
+    assert.equal((await ask('POST', '/containers/mine/start')).status, 200);
+    renameSync(work, `${work}.old`);
+    symlinkSync(join(root, 'secret'), work);
+    try {
+        await refused(/has moved since/, ...create({ Mounts: [bind(work)] }));
+        // Nor another directory, to which no link leads.
+        renameSync(work, `${work}.first`);
+        mkdirSync(work);
+        await refused(/has moved since/, ...create({ Mounts: [bind(work)] }));
+        await refused(/isn't a directory this agent binds from now/, 'POST', '/containers/mine/start');
+        renameSync(work, `${work}.new`);
+        renameSync(`${work}.first`, work);
+    } finally {
+        renameSync(work, `${work}.link`);
+        renameSync(`${work}.old`, work);
+    }
+    volumes.get(mount.Source).Options = { ...Options, device: '/elsewhere' };
+    for (const [method, what] of [['POST', 'restart'], ['HEAD', 'archive?path=/'], ['GET', 'archive?path=/'], ['PUT', 'archive?path=/']]) {
+        const r = await ask(method, `/containers/mine/${what}`);
+        assert.equal(r.status, 403, `${method} ${what}`);
+        assert.ok(r.all.every((s) => s.method === 'GET' && s.path.endsWith(s.path.startsWith('/volumes') ? mount.Source : '/json')));
+    }
+    // It's in a container of the agent's, and still not the agent's.
+    listed = [{ Id: ID.mine, Mounts: [{ Type: 'volume', Name: mount.Source }] }];
+    await refused(/isn't yours/, 'DELETE', `/volumes/${mount.Source}`);
+    await refused(/is Kronik's/, ...create({ Binds: [`${mount.Source}:/m`] }));
+    listed = [];
+    volumes.get(mount.Source).Options = Options;
+    delete mine.Mounts;
+});
+
+test('links are followed only as long as they stay inside', async () => {
+    const at = async (name) => ask(...create({ Binds: [`${join(work, name)}:/m:ro`] }));
+    const link = (target, name) => symlinkSync(target, join(work, name));
+    link(join(work, 'conf'), 'absolute');
+    link('absolute/../in/a.yml', 'chain');
+    link('loop', 'loop');
+    // Both lead back in, by way of a directory outside that is there, and one that isn't.
+    link(`${root}/secret/../src/work/conf`, 'by-secret');
+    link(`${root}/nothing/../src/work/conf`, 'by-nothing');
+    link('../../secret/../src/work/conf', 'up-and-back');
+    assert.equal((await at('absolute')).sent.body.HostConfig.Mounts[0].VolumeOptions.Subpath, 'conf');
+    assert.equal((await at('chain')).sent.body.HostConfig.Mounts[0].VolumeOptions.Subpath, 'conf/a.yml');
+    for (const name of ['by-secret', 'by-nothing', 'up-and-back', 'loop', 'conf/a.yml/x']) {
+        const r = await at(name);
+        assert.deepEqual([r.status, /doesn't exist, or leads out/.test(r.body.message)], [403, true], name);
+    }
+});
+
+test('a bind that has another filesystem inside is refused', async () => {
+    const other = await serveDocker({ path: join(root, 'run3/docker.sock'), upstream, account: 'test-gizmo', roots: [{ path: '/dev', id: idAt('/dev') }] });
+    const body = JSON.stringify({ HostConfig: { Binds: ['/dev:/m:ro'] } });
+    const text = await new Promise((resolve) => request({ socketPath: join(root, 'run3/docker.sock'), agent: false, method: 'POST', path: '/v1.50/containers/create' }, async (res) => resolve(Buffer.concat(await res.toArray()).toString())).end(body));
+    other.close();
+    assert.match(text, /another filesystem is mounted at \/dev\//);
+});
+
+test('a refused container leaves no volume behind', async () => {
+    await refused(/isn't in one/, ...create({ Binds: ['leftover:/d', '/etc:/x:ro'] }));
+    await refused(/Privileged/, ...create({ Binds: ['leftover:/d'], Privileged: true }));
+    assert.ok(!volumes.has('leftover'));
+});
+
+test('a container that replaces another can keep its anonymous volumes', async () => {
+    volumes.set(ANONYMOUS, { Name: ANONYMOUS, Driver: 'local', Labels: { 'com.docker.volume.anonymous': '' }, Options: null });
+    const again = create({ Mounts: [{ Type: 'volume', Source: ANONYMOUS, Target: '/d' }] });
+    await refused(/isn't yours/, ...again);
+    // In a container of the user's, which only has the label.
+    listed = [{ Id: ID.theirs, Mounts: [{ Type: 'volume', Name: ANONYMOUS }] }];
+    await refused(/isn't yours/, ...again);
+    listed = [{ Id: ID.mine, Mounts: [{ Type: 'volume', Name: ANONYMOUS }] }];
+    assert.equal((await ask(...again)).status, 200);
+    listed = [];
+});
+
+test("a container can't come to join a network of the user's by its name", async () => {
+    for (const [networks, NetworkMode, why] of [[{ their_net: {} }, 'default', /their_net isn't yours/], [{}, 'their_net', /their_net isn't yours/]]) {
+        Object.assign(mine, { NetworkSettings: { Networks: networks }, HostConfig: { ...mine.HostConfig, NetworkMode } });
+        for (const how of ['start', 'restart']) await refused(why, 'POST', `/containers/mine/${how}`);
+    }
+    Object.assign(mine, { NetworkSettings: { Networks: { net: {}, bridge: {} } }, HostConfig: { ...mine.HostConfig, NetworkMode: 'net' } });
+    assert.equal((await ask('POST', '/containers/mine/start')).status, 200);
+    delete mine.NetworkSettings;
+    delete mine.HostConfig.NetworkMode;
+    // Nor by a restart of the daemon's own, once the name is free.
+    const byName = { HostConfig: { NetworkMode: 'net' } };
+    for (const [c, restart] of [[{ State: 'exited', NetworkSettings: { Networks: { net: {} } } }], [{ State: 'running', ...byName }], [{ State: 'restarting', ...byName }], [{ State: 'exited', ...byName }, 'always'], [{ State: 'exited', ...byName }, 'on-failure'], [{ State: 'running', HostConfig: { NetworkMode: ID.net } }]]) {
+        listed = [{ Id: ID.mine, Names: ['/mine'], ...c }];
+        mine.HostConfig.RestartPolicy = { Name: restart ?? '' };
+        const r = await ask('DELETE', '/networks/net');
+        assert.equal(r.status, 409);
+        assert.equal(r.sent.method, 'GET');
+    }
+    // As compose leaves them when it replaces a network.
+    listed = [{ Id: ID.mine, State: 'exited', ...byName, NetworkSettings: { Networks: {} } }];
+    for (const Name of ['no', 'unless-stopped']) {
+        mine.HostConfig.RestartPolicy = { Name };
+        assert.equal((await ask('DELETE', '/networks/net')).status, 200);
+    }
+    listed = [];
+    delete mine.HostConfig.RestartPolicy;
+    await refused(/RestartPolicy/, 'POST', '/containers/mine/update', { RestartPolicy: { Name: 'always' } });
+    // What `docker update --memory` sends.
+    const update = await ask('POST', '/containers/mine/update', { Memory: 5, CpuShares: 0, Devices: [], RestartPolicy: { Name: '', MaximumRetryCount: 0 } });
+    assert.equal(update.status, 200, update.body.message);
+    assert.deepEqual(update.sent.body, { Memory: 5, CpuShares: 0 });
+});
+
+test("a pull doesn't replace an image the agent didn't build", async () => {
+    images['image:2'] = { Config: { Labels: { [BUILDER]: 'test-gizmo' } } };
+    const pull = (image, tag) => ['POST', `/images/create?${new URLSearchParams({ fromImage: image, ...(tag && { tag }) })}`];
+    for (const p of [pull('image', '2'), pull('postgres@sha256:12'), pull('new', 'latest'), pull('localhost:5000/new', '1'), pull('a', 'sha256:12')]) assert.equal((await ask(...p)).status, 200, p[1]);
+    // Also one with a digest, which some daemons give local builds.
+    for (const p of [pull('postgres', '17'), pull('postgres:17'), pull('local/only', 'latest')]) await refused(/didn't build/, ...p);
+    await refused(/didn't build/, ...pull('localhost:5000/x', '1'));
+    await refused(/name the tag/, ...pull('postgres'));
+    await refused(/name the tag/, ...pull('localhost:5000/x'));
+});
+
+test("inspecting an image by name goes on past containers", async () => {
+    for (const p of ['/containers/alpine:3/json', '/containers/reg.io/a/b@sha256:1/json', '/networks/a:1', '/volumes/a/b']) assert.equal((await ask('GET', p)).status, 404, p);
+    await refused(/isn't allowed/, 'POST', '/containers/a:1/start');
+});
+
+test("every endpoint for an object refuses one that isn't the agent's", async () => {
+    const theirs = { container: 'theirs', network: 'their_net', volume: 'their_data', exec: '2'.repeat(64), image: 'postgres:17' };
+    const own = { container: 'mine', network: 'net', volume: 'own_data', exec: '1'.repeat(64), image: 'reg.io/a/mine:1' };
+    volumes.set('own_data', { Name: 'own_data', Driver: 'local', Labels: { [OWNER]: 'test-gizmo' } });
+    let n = 0;
+    for (const key of Object.keys(ENDPOINTS)) {
+        const [, method, path, kind] = /^(\w+) (.*\{(\w+)\}.*)$/.exec(key) ?? [];
+        if (!kind || kind === 'any') continue;
+        n++;
+        const url = (names) => path.replace(/\{\w+\}/, names[kind]);
+        const bad = await ask(method, url(theirs));
+        assert.equal(bad.status, 403, key);
+        assert.ok(bad.all.every((s) => s.method === 'GET' && (s.path.endsWith('/json') || s.path.endsWith(`/${theirs[kind]}`))), key);
+        const good = await ask(method, url(own));
+        assert.equal(good.status, 200, `${key}: ${good.body.message}`);
+    }
+    assert.ok(n > 30);
+});
+
+test("a name in a body can't lead a lookup elsewhere", async () => {
+    for (const ref of ['../info', 'mine/json?x=', 'a b', '-x', '%6dine']) {
+        const bodies = [create({ PidMode: `container:${ref}` }), create({ VolumesFrom: [ref] }), create({ NetworkMode: ref }), create({ Mounts: [{ Type: 'volume', Source: ref, Target: '/d' }] }), ['POST', '/volumes/create', { Name: ref }], ['POST', '/networks/net/connect', { Container: ref }], ['POST', '/networks/net/disconnect', { Container: ref }]];
+        for (const b of bodies) {
+            const { all } = await refused(/isn't the name of|can't name/, ...b);
+            assert.ok(all.every((s) => s.path === '/networks/net'), JSON.stringify(b));
+        }
+    }
+    await refused(/theirs isn't yours/, 'POST', '/networks/net/disconnect', { Container: 'theirs' });
+});
+
+test('the smaller rules', async () => {
+    const label = { [OWNER]: 'x' };
+    const net = (more) => ['POST', '/networks/create', { Name: 'n', ...more }];
+    const vol = (VolumeOptions) => create({ Mounts: [{ Type: 'volume', Source: 'new', Target: '/d', VolumeOptions }] });
+    const cases = [
+        [/Kronik's to set/, create({}, { Labels: { 'IM.Kronik.agent': 'x' } })],
+        [/Kronik's to set/, net({ Labels: label })],
+        [/Kronik's to set/, ['POST', '/volumes/create', { Name: 'n', Labels: label }]],
+        [/Kronik's to set/, vol({ Labels: label })],
+        [/DriverConfig.Name/, vol({ DriverConfig: { Name: 'other' } })],
+        [/IPv4Address/, create({}, { NetworkingConfig: { EndpointsConfig: { net: { IPAMConfig: { IPv4Address: '1.2.3.4' } } } } })],
+        [/EndpointConfig.DriverOpts|DriverOpts/, ['POST', '/networks/net/connect', { Container: 'mine', EndpointConfig: { DriverOpts: { a: 'b' } } }]],
+        [/IPAM.Driver/, net({ IPAM: { Driver: 'other' } })],
+        [/IPAM.Options/, net({ IPAM: { Options: { a: 'b' } } })],
+        [/Scope/, net({ Scope: 'swarm' })],
+        [/Isolation/, create({ Isolation: 'hyperv' })],
+        [/VolumesFrom/, create({ VolumesFrom: ['mine:z'] })],
+        [/Mounts\[0\].Extra/, create({ Mounts: [{ Type: 'tmpfs', Target: '/d', Extra: 1 }] })],
+        [/both ro and rw/, create({ Binds: [`${work}:/m:ro,rw`] })],
+        [/too many parts/, create({ Binds: [`${work}:/m:ro:x`] })],
+    ];
+    for (const [why, args] of cases) await refused(why, ...args);
+    assert.deepEqual((await ask(...create({ Binds: {} }))).status, 200);
+    assert.equal(statSync(join(root, 'run')).mode & 0o777, 0o700);
+    const big = await ask('POST', '/containers/create', `{"Image":"${'x'.repeat(9 * 1024 * 1024)}"}`);
+    assert.equal(big.status, 413);
+});
+
+test('long build arguments pass, and what is too long is refused with a status', async () => {
+    const args = (n) => `/build?buildargs=${encodeURIComponent(JSON.stringify({ A: 'x'.repeat(n) }))}`;
+    assert.equal((await ask('GET', `/containers/json?filters=${encodeURIComponent(JSON.stringify({ name: ['x'.repeat(100_000)] }))}`)).status, 200);
+    const status = (n) => new Promise((resolve, reject) => request({ socketPath: path, agent: false, method: 'POST', path: `/v1.50${args(n)}` }, (res) => resolve(res.resume().statusCode)).on('error', reject).end());
+    assert.equal(await status(1_200_000), 431);
+    assert.ok(refusals.some((l) => l.includes(' 431 ') || l.startsWith('431 ')));
+});
+
+test("a client that has gone gets nothing passed on", async () => {
+    for (const head of ['GET /v1.50/containers/mine/logs?follow=1&stdout=1 HTTP/1.1\r\nHost: d\r\n\r\n', 'POST /v1.50/containers/mine/attach?stream=1 HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n']) {
+        const [before, logged] = [streams.length, refusals.length];
+        seen.length = 0;
+        gate = new Promise((r) => (open = r));
+        const socket = connect(path);
+        socket.write(head);
+        while (!seen.length) await new Promise((r) => setTimeout(r, 5));
+        socket.destroy();
+        await new Promise((r) => setTimeout(r, 30));
+        open();
+        gate = null;
+        await new Promise((r) => setTimeout(r, 60));
+        assert.deepEqual(seen.map((s) => s.path), ['/containers/mine/json']);
+        assert.equal(refusals.length, logged);
+        // One that ends like that may only be done sending, so its stream does open, and closes again.
+        assert.equal(streams.length - before, head.startsWith('POST') ? 1 : 0);
+        assert.equal(openStreams, 0);
+    }
+});
+
+test('what a command wrote arrives though it left its input unread', async () => {
+    // Processes of their own: in one, neither end runs while the other writes.
+    const dir = mkdtempSync(join(root, 'early-'));
+    const node = (code, ...args) => spawn(process.execPath, ['--input-type=module', '-e', code, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const early = node(`
+        import { createServer } from 'node:http';
+        const server = createServer((req, res) => res.end(JSON.stringify({ Id: 'a', HostConfig: { Annotations: { '${OWNER}': 'x' } } })));
+        server.on('upgrade', (req, socket) => {
+            socket.on('error', () => {});
+            socket.pause();
+            socket.write('HTTP/1.1 101 UPGRADED\\r\\nConnection: Upgrade\\r\\nUpgrade: tcp\\r\\n\\r\\n' + 'Z'.repeat(100000), () => socket.destroy());
+        });
+        server.listen(process.argv[1]);`, join(dir, 'daemon.sock'));
+    const proxy = node(`
+        import { serveDocker } from ${JSON.stringify(new URL('../src/docker/proxy.js', import.meta.url).href)};
+        await serveDocker({ path: process.argv[2], upstream: process.argv[1], account: 'x', roots: [] });`, join(dir, 'daemon.sock'), join(dir, 'run/docker.sock'));
+    try {
+        for (const f of ['daemon.sock', 'run/docker.sock']) while (!existsSync(join(dir, f))) await new Promise((r) => setTimeout(r, 20));
+        const counts = await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve) => {
+            const socket = connect({ path: join(dir, 'run/docker.sock'), allowHalfOpen: true });
+            let n = 0;
+            socket.on('data', (d) => (n += String(d).split('Z').length - 1)).on('error', () => {}).on('close', () => resolve(n)).on('end', () => socket.end());
+            socket.write('POST /v1.50/containers/a/attach?stream=1&stdin=1 HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
+            socket.write('i'.repeat(3_000_000));
+        })));
+        assert.deepEqual(counts, Array(6).fill(100000));
+    } finally {
+        early.kill();
+        proxy.kill();
+    }
+});
+
+test('directories inside others are bound from the outer one', () => {
+    assert.deepEqual(outermost(['/a/b', '/a', '/a', '/ab', '/c/d']), ['/a', '/ab', '/c/d']);
+});
+
+test("a volume must be the agent's own, or new", async () => {
+    const { HostConfig } = await created({ Binds: ['data:/d', '/anonymous'] });
+    assert.deepEqual(HostConfig.Mounts.map((m) => [m.Type, m.Source, m.ReadOnly]), [['volume', 'data', false], ['volume', undefined, false]]);
+    assert.equal(volumes.get('data').Labels[OWNER], 'test-gizmo');
+    await refused(/their_data isn't yours/, ...create({ Binds: ['their_data:/d:ro'] }));
+    await refused(/their_data isn't yours/, ...create({ Mounts: [{ Type: 'volume', Source: 'their_data', Target: '/d' }] }));
+    await refused(/their_data isn't yours/, 'POST', '/volumes/create', { Name: 'their_data' });
+    await refused(/their_data isn't yours/, 'DELETE', '/volumes/their_data');
+    await refused(/isn't yours/, 'DELETE', `/volumes/${[...volumes.keys()].find((k) => k.startsWith('kronik-bind-'))}`);
+    await refused(/is Kronik's/, 'POST', '/volumes/create', { Name: 'kronik-bind-x' });
+    const o = { type: 'none', o: 'bind', device: '/' };
+    await refused(/DriverOpts/, 'POST', '/volumes/create', { Name: 'x', DriverOpts: o });
+    await refused(/Driver "other"/, 'POST', '/volumes/create', { Name: 'x', Driver: 'other' });
+    await refused(/DriverConfig.Options/, ...create({ Mounts: [{ Type: 'volume', Source: 'x', Target: '/d', VolumeOptions: { DriverConfig: { Name: 'local', Options: o } } }] }));
+    await refused(/isn't allowed/, ...create({}, { Volumes: { '/etc:/x': {} } }));
+});
+
+test("other containers and networks can only be joined when they're the agent's", async () => {
+    for (const k of ['PidMode', 'IpcMode', 'NetworkMode']) {
+        assert.equal((await created({ [k]: 'container:mine' })).HostConfig[k], `container:${ID.mine}`);
+        await refused(/theirs isn't yours/, ...create({ [k]: 'container:theirs' }));
+    }
+    assert.deepEqual((await created({ VolumesFrom: ['mine:ro'] })).HostConfig.VolumesFrom, [`${ID.mine}:ro`]);
+    await refused(/theirs isn't yours/, ...create({ VolumesFrom: ['theirs'] }));
+    await refused(/their_net isn't yours/, ...create({ NetworkMode: 'their_net' }));
+    await refused(/their_net isn't yours/, ...create({}, { NetworkingConfig: { EndpointsConfig: { their_net: {} } } }));
+    await refused(/DriverOpts/, ...create({}, { NetworkingConfig: { EndpointsConfig: { net: { DriverOpts: { a: 'b' } } } } }));
+    const body = await created({ NetworkMode: 'net' }, { NetworkingConfig: { EndpointsConfig: { net: { Aliases: ['x'], IPAMConfig: {} } } } });
+    assert.deepEqual([body.HostConfig.NetworkMode, body.NetworkingConfig.EndpointsConfig.net.Aliases], ['net', ['x']]);
+    // The start of an id could mean another network later.
+    assert.equal((await created({ NetworkMode: 'ddd' })).HostConfig.NetworkMode, ID.net);
+    assert.deepEqual((await ask('POST', '/networks/net/connect', { Container: 'mine' })).sent, { ...seen.at(-1), path: `/networks/${ID.net}/connect`, body: { Container: ID.mine } });
+    await refused(/theirs isn't yours/, 'POST', '/networks/net/connect', { Container: 'theirs' });
+    await refused(/their_net isn't yours/, 'POST', '/networks/their_net/connect', { Container: 'mine' });
+});
+
+test('a network is a plain bridge', async () => {
+    const r = await ask('POST', '/networks/create', { Name: 'n', Driver: 'bridge', IPAM: { Driver: 'default', Config: [] }, Labels: { a: 'b' } });
+    assert.deepEqual(r.sent.body.Labels, { a: 'b', [OWNER]: 'test-gizmo' });
+    for (const more of [{ Driver: 'macvlan' }, { Driver: 'host' }, { Options: { 'com.docker.network.bridge.name': 'docker0' } }, { IPAM: { Config: [{ Subnet: '8.8.8.0/24' }] } }, { ConfigFrom: { Network: 'x' } }]) await refused(/isn't allowed/, 'POST', '/networks/create', { Name: 'n', ...more });
+});
+
+test("containers are used by id, and only the agent's own", async () => {
+    const uses = [['GET', 'json'], ['GET', 'logs?stdout=1'], ['GET', 'archive?path=/'], ['PUT', 'archive?path=/'], ['POST', 'stop'], ['POST', 'kill'], ['POST', 'rename?name=x'], ['POST', 'update'], ['POST', 'exec'], ['DELETE', '']];
+    for (const [method, what] of uses) {
+        const url = (name) => `/containers/${name}${what && `/${what}`}`;
+        const r = await ask(method, url('mine'));
+        assert.equal(r.status, 200, `${method} ${what}: ${r.body.message}`);
+        assert.ok(r.sent.path.startsWith(`/containers/${ID.mine}`), r.sent.path);
+        for (const name of ['theirs', 'other', ID.theirs, 'bbb']) await refused(/isn't yours/, method, url(name));
+    }
+    assert.equal((await ask('GET', '/containers/nothing/json')).status, 404);
+    await refused(/Privileged/, 'POST', '/containers/mine/exec', { Cmd: ['id'], Privileged: true });
+    await refused(/Devices/, 'POST', '/containers/mine/update', { Devices: [{}] });
+    assert.equal((await ask('POST', `/exec/${'1'.repeat(64)}/start`, { Detach: true })).status, 200);
+    await refused(/isn't yours/, 'POST', `/exec/${'2'.repeat(64)}/start`, { Detach: true });
+});
+
+test("lists and events are filtered to the agent's own", async () => {
+    const mine = `${OWNER}=test-gizmo`;
+    for (const p of ['/containers/json', '/networks', '/volumes', '/events']) {
+        const filters = async (given) => JSON.parse(new URLSearchParams((await ask('GET', `${p}?${new URLSearchParams(given)}`)).sent.url.split('?')[1]).get('filters'));
+        assert.deepEqual(await filters({}), { label: [mine] });
+        assert.deepEqual(await filters({ filters: '{"label":["a=b"],"name":{"x":true}}' }), { label: ['a=b', mine], name: ['x'] });
+        await refused(/filters/, 'GET', `${p}?filters=x`);
+    }
+});
+
+test("a build is a classic one, from a context, and leaves the user's images alone", async () => {
+    const build = (q) => ['POST', `/build?${q}`, 'tar', { 'content-type': 'application/x-www-form-urlencoded' }];
+    const r = await ask(...build('t=reg.io/a/mine:1&t=new&networkmode=default&securityopt=null&labels=%7B%22a%22%3A%22b%22%7D'));
+    assert.equal(r.status, 200, r.body.message);
+    const q = new URLSearchParams(r.sent.url.split('?')[1]);
+    assert.deepEqual([q.getAll('t'), JSON.parse(q.get('labels'))], [['reg.io/a/mine:1', 'new'], { a: 'b', [BUILDER]: 'test-gizmo' }]);
+    assert.equal(q.get('forcerm'), '1');
+    assert.deepEqual([r.sent.body, r.sent.headers['content-type']], ['tar', 'application/x-tar']);
+    for (const [q, why] of [['version=2', /DOCKER_BUILDKIT=0/], ['remote=https://x/', /remote/], ['pull=1', /pull/], ['networkmode=host', /host's network/], ['networkmode=their_net', /isn't yours/], ['securityopt=%5B%22a%22%5D', /securityopt/], ['cgroupparent=x', /cgroupparent/], ['outputs=x', /outputs/], ['t=postgres:17', /didn't build/], ['t=../info', /can't name/], [`labels=%7B%22${BUILDER}%22%3A%22x%22%7D`, /Kronik's/]]) await refused(why, ...build(q));
+    assert.equal((await ask('DELETE', '/images/reg.io/a/mine:1')).sent.path, '/images/reg.io/a/mine:1');
+    assert.equal(new URLSearchParams((await ask(...build('networkmode=net'))).sent.url.split('?')[1]).get('networkmode'), ID.net);
+    await refused(/isn't yours/, 'DELETE', '/images/postgres:17');
+});
+
+test('a followed log arrives as it is written', async () => {
+    const chunks = [];
+    await new Promise((resolve) => request({ socketPath: path, path: '/v1.50/containers/mine/logs?follow=1&stdout=1' }, (res) => res.on('data', (d) => chunks.push(String(d))).on('end', resolve)).end());
+    assert.deepEqual(chunks, ['first', 'second']);
+});
+
+/** An upgrade request, sent in pieces, and all that comes back. */
+const upgrade = async (url, body, ...rest) => {
+    const socket = connect({ path, allowHalfOpen: true });
+    let got = '';
+    socket.on('data', (d) => (got += d));
+    const ended = new Promise((resolve) => socket.on('end', resolve));
+    socket.write(`POST /v1.50${url} HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body.slice(0, 4)}`);
+    for (const piece of [body.slice(4), ...rest]) {
+        await new Promise((r) => setTimeout(r, 30));
+        socket.write(piece);
+    }
+    socket.end();
+    await ended;
+    return got;
+};
+
+test('attach and exec become a stream both ways, once checked', async () => {
+    const start = `/exec/${'1'.repeat(64)}/start`;
+    const got = await upgrade(start, '{"Detach":false,"Tty":false}', 'in', 'put');
+    assert.match(got, /^HTTP\/1\.1 101 UPGRADED\r\nContent-Type: application\/vnd\.docker\.raw-stream\r\n/);
+    assert.ok(got.endsWith('\r\n\r\nhello got input'), got);
+    // All in one piece, with input right after the body.
+    assert.ok((await upgrade('/containers/mine/attach?stream=1&stdin=1', '', 'input')).endsWith('got input'));
+    assert.match(await upgrade('/containers/mine/attach?stream=0', ''), /^HTTP\/1\.1 409 Conflict[^]*\{"message"\}$/);
+    const before = streams.length;
+    for (const [url, body, why] of [['/containers/theirs/attach?stream=1', '', /isn't yours/], [`/exec/${'2'.repeat(64)}/start`, '{}', /isn't yours/], [start, '{"Privileged":true}', /Privileged/], ['/session', '', /BUILDKIT/], ['/grpc', '', /BUILDKIT/], ['/containers/mine/stop', '', /can't become a stream/]]) {
+        const r = await upgrade(url, body);
+        assert.match(r, /^HTTP\/1\.1 40[03]/);
+        assert.match(r, why);
+    }
+    assert.equal(streams.length, before);
+});
+
+test('refusals are logged, and a daemon that is gone is said to be', async () => {
+    assert.ok(refusals.some((l) => /^403 POST "\/v1\.50\/swarm\/init": "kronik: /.test(l)));
+    const gone = await serveDocker({ path: join(root, 'run2/docker.sock'), upstream: join(root, 'nothing'), account: 'x', roots: [] });
+    const status = await new Promise((resolve) => request({ socketPath: join(root, 'run2/docker.sock'), path: '/_ping', agent: false }, (res) => resolve(res.resume().statusCode)).end());
+    gone.close();
+    assert.equal(status, 502);
+    // A name from a body can't make a line of its own.
+    await refused(/isn't/, ...create({ PidMode: 'container:a\n200 GET \u001b[2J' }));
+    assert.doesNotMatch(refusals.at(-1), /[\n\u001b]/);
+});

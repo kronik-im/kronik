@@ -143,6 +143,8 @@
 #                         sandbox. Off by default; use only for trusted local
 #                         testing. Prefer starting the stack on the host and
 #                         letting the sandbox reach it over localhost (README).
+#                         `kronik sandbox` never sets this: its agents get a
+#                         socket that checks each request (README, "Docker").
 #   DOCKER_SOCK=path      which host socket ALLOW_DOCKER binds (default: first
 #                         of /var/run/docker.sock, /run/docker.sock).
 #   NO_GPG_FORWARD=1      don't forward the host gpg-agent even when git is set to
