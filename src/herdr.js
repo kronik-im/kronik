@@ -45,6 +45,36 @@ export function createTab({ workspaceId, cwd, label, env = {} }) {
     return call(...args);
 }
 
+const closeTab = (id) => run(bin(), ['tab', 'close', id]);
+
+/** Type a command line into a new tab of any workspace, not focused. Returns a function that closes the tab. */
+function runInNewTab(commandLine, { cwd, label }) {
+    const workspaceId = ownWorkspaceId() ?? listWorkspaces()[0]?.workspace_id;
+    if (!workspaceId) throw new Error('Herdr has no workspace open');
+    const { tab, root_pane: pane } = createTab({ workspaceId, cwd, label });
+    const close = () => {
+        try {
+            closeTab(tab.tab_id);
+        } catch {
+            // The user closed it.
+        }
+    };
+    try {
+        runInPane(pane.pane_id, commandLine);
+    } catch (e) {
+        close();
+        throw e;
+    }
+    return close;
+}
+
+/**
+ * What opens a new tab: { kind, open }, with the name to call it by. Null
+ * without Herdr. In a Herdr pane it is given even if Herdr doesn't answer, so
+ * that opening one says why.
+ */
+export const newTabOpener = () => (inHerdr() || serverUp() ? { kind: 'Herdr tab', open: runInNewTab } : null);
+
 /** A new pane beside another one ("right" or "down" of it), not focused. Returns it. */
 export const splitPane = (paneId, { direction, cwd }) =>
     call('pane', 'split', '--pane', paneId, '--direction', direction, '--cwd', cwd, '--no-focus').pane;

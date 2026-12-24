@@ -14,6 +14,7 @@ import { sandboxCommand } from '../src/sandbox.js';
 import { startDockerProxy } from '../src/docker/start.js';
 import { setupSandbox } from '../src/setup.js';
 import { sandboxLines, setupWorkspace } from '../src/setup-workspace.js';
+import { checkNewTab } from '../src/new-tab.js';
 import { nameLines } from '../src/names.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
@@ -123,6 +124,13 @@ function fail(msg, code = 1) {
     process.exit(code);
 }
 
+/** The last of `kronik setup`: whether new tabs find what agents need. */
+async function reportNewTab() {
+    const { problems, hint } = await checkNewTab();
+    for (const p of problems) console.error(`kronik: ${p}`);
+    if (hint) console.log(hint);
+}
+
 const [cmd, ...args] = process.argv.slice(2);
 
 try {
@@ -230,12 +238,14 @@ try {
             if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --agents <n> [options]]', 2);
             if (!Object.keys(values).length) {
                 for (const line of sandboxLines(setupSandbox(positionals[0]))) console.log(line);
+                await reportNewTab();
                 break;
             }
             const { 'websocket-url': websocketUrl, 'invites-as': invitesAs, ...rest } = values;
             const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, invitesAs, ...rest });
             for (const line of lines) console.log(line);
             for (const p of problems) console.error(`kronik: ${p}`);
+            await reportNewTab();
             if (!ok) process.exitCode = 1;
             break;
         }

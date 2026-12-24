@@ -92,8 +92,23 @@ function newHome({ accounts = { me: ME }, config } = {}) {
     // A keyring that has the passwords of the JIDs in keys/.
     script('secret-tool', `#!/bin/sh\n[ -e "${home}/keys/$5" ] && echo hunter2\n`);
     script('security', `#!/bin/sh\n[ -e "${home}/keys/$5" ] && echo hunter2\n`);
-    // Herdr, with panes.json for its panes.
-    script('herdr', `#!/bin/sh\n[ "$1 $2" = "pane list" ] && cat "${home}/panes.json"\n`);
+    // What setup looks for in a new tab, besides converse.
+    script('kronik', '#!/bin/sh\n');
+    script('node', `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+    // Herdr, with panes.json for its panes, whose new tabs have bin/ on their PATH.
+    script(
+        'herdr',
+        `#!/bin/sh
+case "$1 $2" in
+"pane list") cat "${home}/panes.json";;
+"workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
+"tab create") echo '{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}}';;
+"pane run") sh -c "$4" >/dev/null 2>&1;;
+"tab close") ;;
+*) exit 1;;
+esac
+`,
+    );
     write(join(home, 'world.json'), { running: [], invites: true });
     const h = {
         home,

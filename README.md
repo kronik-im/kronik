@@ -46,8 +46,11 @@ herdr plugin install jcbrand/kronik
 npm install -g kronik @converse/cli
 ```
 
-Needs Node 22.15 or later. The startup hook says so if `kronik` or `converse` is
-missing.
+Needs Node 22.15 or later. With a version manager such as nvm, new tabs may get
+another Node than the one you installed these under, and not find them. In Herdr,
+`kronik setup` (below) opens a tab for a moment to check, and gives the command that
+fixes it. Elsewhere, run
+`node --version && kronik --version && converse --version` in a new terminal.
 
 ## Setup
 
