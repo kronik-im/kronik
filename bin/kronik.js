@@ -11,6 +11,7 @@ import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from '../src/rela
 import { loadConfig, workspaceConfig, notSetUp } from '../src/config.js';
 import * as herdr from '../src/herdr.js';
 import { sandboxCommand } from '../src/sandbox.js';
+import { startDockerProxy } from '../src/docker/start.js';
 import { setupSandbox } from '../src/setup.js';
 import { sandboxLines, setupWorkspace } from '../src/setup-workspace.js';
 import { agentNames } from '../src/names.js';
@@ -213,8 +214,10 @@ try {
         }
         case 'sandbox': {
             if (!args.length) fail('usage: kronik sandbox <harness> [-w [<name>]] [-- args]', 2);
-            const { file, argv, env, warnings, notice } = await sandboxCommand(args);
+            const { file, argv, env, warnings, notice, docker } = await sandboxCommand(args);
             for (const w of [...warnings, notice].filter(Boolean)) console.error(`kronik sandbox: ${w}`);
+            const warning = docker && (await startDockerProxy(docker));
+            if (warning) console.error(`kronik sandbox: ${warning}`);
             process.execve(file, argv, env);
             break;
         }
