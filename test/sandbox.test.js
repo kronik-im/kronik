@@ -971,12 +971,12 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
             for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (out += d));
             child.on('close', (code) => resolve({ code, out }));
         });
-    const socket = join(root, 'run/docker/test-tab-2/docker.sock');
+    const socket = join(root, 'run/.docker/test-tab-2/docker.sock');
     const probe = `echo "host=$DOCKER_HOST kit=$DOCKER_BUILDKIT allow=$ALLOW_DOCKER sock=$DOCKER_SOCK"; [ -S ${socket} ] && echo there; echo "ro=$RO_BINDS pass=$PASS_ENV"; echo "$SANDBOX_NOTE_EXTRA"`;
     const on = await start({}, `${probe}; curl -s --unix-socket ${socket} http://d/v1.50/swarm; curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"HostConfig":{"Binds":["/:/x:ro"]}}'`);
     assert.equal(on.code, 0, on.out);
     assert.ok(on.out.includes(`host=unix://${socket} kit=0 allow= sock=\nthere\n`), on.out);
-    assert.match(on.out, new RegExp(`ro=.*${join(root, 'run/docker/test-tab-2')}(:| )`));
+    assert.match(on.out, new RegExp(`ro=.*${join(root, 'run/.docker/test-tab-2')}(:| )`));
     assert.doesNotMatch(on.out, new RegExp(`ro=.*${daemon}`));
     assert.match(on.out, /pass=.*DOCKER_HOST DOCKER_BUILDKIT/);
     assert.match(on.out, /Docker works through a socket of Kronik's/);

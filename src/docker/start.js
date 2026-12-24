@@ -13,8 +13,8 @@ import { MIN_API } from './policy.js';
 
 const PARENT_CHECK_MS = 2_000;
 
-/** Where an agent's Docker socket is. Its directory is what a sandbox mounts. */
-export const dockerSocketPath = (account) => join(runtimeDir(), 'docker', account, 'docker.sock');
+/** Where an agent's Docker socket is. Its directory is what a sandbox mounts. No account's name starts with a dot, so none has the parent as its own. */
+export const dockerSocketPath = (account) => join(runtimeDir(), '.docker', account, 'docker.sock');
 
 /** The daemon's socket: DOCKER_SOCK, or where it usually is. Throws when there is none. */
 export function daemonSocket(env) {
