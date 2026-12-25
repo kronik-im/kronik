@@ -15,6 +15,9 @@ import { startDockerProxy } from '../src/docker/start.js';
 import { setupSandbox } from '../src/setup.js';
 import { sandboxLines, setupWorkspace } from '../src/setup-workspace.js';
 import { checkNewTab } from '../src/new-tab.js';
+import { ask } from '../src/ask.js';
+import { installSkills } from '../src/skills.js';
+import { installHooks } from '../src/claude-hooks.js';
 import { nameLines } from '../src/names.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
@@ -79,7 +82,10 @@ Commands:
                     which starts in the worktree (relative paths too)
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
-                    in Kronik's config, so its agents start sandboxed
+                    in Kronik's config, so its agents start sandboxed.
+                    Any setup also links Kronik's skills into Claude Code,
+                    Codex and OpenCode, and offers to add its hooks to
+                    Claude Code's settings.json
   setup [<workspace>] --room <jid> --agents <n> [options]
                     Also list the workspace in that config, write a converse
                     config for each of <n> agent accounts, and create the
@@ -124,8 +130,14 @@ function fail(msg, code = 1) {
     process.exit(code);
 }
 
-/** The last of `kronik setup`: whether new tabs find what agents need. */
-async function reportNewTab() {
+/** The last of `kronik setup`, whatever the workspace: the user's harnesses, and whether new tabs find what agents need. */
+async function setupUser() {
+    const terminal = process.stdin.isTTY && process.stdout.isTTY;
+    for (const install of [installSkills, () => installHooks(terminal ? ask : null)]) {
+        const { lines, problems } = await install();
+        for (const line of lines) console.log(line);
+        for (const p of problems) console.error(`kronik: ${p}`);
+    }
     const { problems, hint } = await checkNewTab();
     for (const p of problems) console.error(`kronik: ${p}`);
     if (hint) console.log(hint);
@@ -238,14 +250,14 @@ try {
             if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --agents <n> [options]]', 2);
             if (!Object.keys(values).length) {
                 for (const line of sandboxLines(setupSandbox(positionals[0]))) console.log(line);
-                await reportNewTab();
+                await setupUser();
                 break;
             }
             const { 'websocket-url': websocketUrl, 'invites-as': invitesAs, ...rest } = values;
             const { lines, problems, ok } = await setupWorkspace({ workspace: positionals[0], websocketUrl, invitesAs, ...rest });
             for (const line of lines) console.log(line);
             for (const p of problems) console.error(`kronik: ${p}`);
-            await reportNewTab();
+            await setupUser();
             if (!ok) process.exitCode = 1;
             break;
         }
