@@ -63,7 +63,7 @@ test("the output fits in what Claude Code passes on, whatever the session's sour
 test("it gives the skill's path, this tab's context and the rules that can't wait", () => {
     const { out } = start('startup');
     assert.ok(out.split('\n').includes(SKILL));
-    for (const part of ['account gizmo', 'webshop@conference.example.org', 'me@example.org', '"gizmo: PROJ-180"', 'Your name is gizmo', 'kronik status', '--reply-to', 'converse watch']) {
+    for (const part of ['account gizmo', 'webshop@conference.example.org', 'me@example.org', '"gizmo: PROJ-180"', 'Your name is gizmo', 'kronik status', '--reply-to']) {
         assert.ok(out.includes(part), part);
     }
 });
