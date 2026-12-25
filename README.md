@@ -218,8 +218,9 @@ relay's pid and log.
 The `coordination` skill (`skills/coordination`) tells agents what Kronik
 can't decide for them: what to post, when to hand off, whom to trust. The
 `handoff` skill (`skills/handoff`) hands tasks to new agents with
-`kronik handoff`. `kronik setup` links them into the skills directories of
-Claude Code, Codex and OpenCode, whichever you have.
+`kronik handoff`. The `converse-cli` skill, which comes with `@converse/cli`,
+tells them how to use `converse`. `kronik setup` links all three into the skills
+directories of Claude Code, Codex and OpenCode, whichever you have.
 
 Two Claude Code hooks in `agent-hooks/` go with the coordination skill.
 `kronik setup` shows what it would add to `~/.claude/settings.json` for them,

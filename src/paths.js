@@ -66,6 +66,18 @@ function readSmall(p) {
     }
 }
 
+/**
+ * The nearest directory at or above `from` for which `holds` is true,
+ * stopping below the home directory so that is never mounted whole.
+ */
+export function codeDir(from, holds) {
+    const home = realpathSync(homedir());
+    for (let dir = from; dir !== '/' && dir !== home; dir = dirname(dir)) {
+        if (holds(dir)) return dir;
+    }
+    return null;
+}
+
 /** Whether mounting `p`, a real path, would take in the whole home directory, or all of /. */
 export const holdsHome = (p) => under(realpathSync(homedir()), [p]);
 

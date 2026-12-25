@@ -1,12 +1,13 @@
 // The calls Kronik makes to the converse CLI. Each takes the account by name,
 // so one Kronik process can act for every agent.
 
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isAgentName } from './naming.js';
+import { codeDir } from './paths.js';
 import { onPath, run, runAsync, jsonLines } from './exec.js';
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';
@@ -174,6 +175,25 @@ export async function addMember(account, room, jid) {
 const clientPath = (cli) => createRequire(realpathSync(cli)).resolve('@converse/daemon/client');
 const clientModule = (cli) => import(pathToFileURL(clientPath(cli)).href);
 const cliPath = () => onPath(bin(), process.env.PATH) ?? bin();
+
+/**
+ * The skill that comes with the converse command: { cli, dir }, with `dir` null
+ * when it isn't in converse's own package (a wrapper script, say), or that
+ * has none. Null without a converse command.
+ */
+export function cliSkill() {
+    const cli = cliPath();
+    if (!isAbsolute(cli) || !existsSync(cli)) return null;
+    try {
+        const dir = codeDir(dirname(realpathSync(cli)), (d) => existsSync(join(d, 'package.json')));
+        const { name } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+        const skill = join(dir, 'skill');
+        if (name === '@converse/cli' && existsSync(join(skill, 'SKILL.md'))) return { cli, dir: realpathSync(skill) };
+    } catch {
+        // In no package, or one that can't be read.
+    }
+    return { cli, dir: null };
+}
 
 /** Throw when {@link approveContact} would find no client module, as beside a wrapper script or a version manager's shim. */
 export function checkClient() {

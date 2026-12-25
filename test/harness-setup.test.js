@@ -26,7 +26,7 @@ const no = async () => false;
 /** Make a new home, with these harness dirs, this process's own. */
 function newHome(...dirs) {
     const home = mkdtempSync(join(root, 'home-'));
-    for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'KRONIK_STATE_DIR']) delete process.env[name];
+    for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'KRONIK_STATE_DIR', 'KRONIK_CONVERSE_BIN']) delete process.env[name];
     Object.assign(process.env, { HOME: home, PATH: join(home, 'bin') });
     for (const d of dirs) mkdirSync(join(home, d), { recursive: true });
     return {
@@ -118,6 +118,93 @@ test("a dangling link of Kronik's is repaired, and any other left", () => {
     assert.equal(readlinkSync(h.at('.claude/skills/handoff')), join(SKILLS, 'handoff'));
     assert.equal(readlinkSync(h.at('.claude/skills/coordination')), '/gone/skills/coordination');
     assert.match(problems.join('\n'), /which isn't there/);
+});
+
+/** Install converse as npm does, under a Node version of this home's, and return its skill's directory. */
+function addConverse(h, { skill = true, node = 'v26' } = {}) {
+    const pkg = h.at('node', node, 'lib/node_modules/@converse/cli');
+    write(join(pkg, 'package.json'), JSON.stringify({ name: '@converse/cli' }));
+    write(join(pkg, 'bin/converse.js'), '#!/usr/bin/env node\n');
+    chmodSync(join(pkg, 'bin/converse.js'), 0o755);
+    if (skill) write(join(pkg, 'skill/SKILL.md'), '---\nname: converse-cli\n---\n');
+    mkdirSync(h.at('bin'), { recursive: true });
+    rmSync(h.at('bin/converse'), { force: true });
+    symlinkSync(join(pkg, 'bin/converse.js'), h.at('bin/converse'));
+    return join(pkg, 'skill');
+}
+
+test("converse's own skill is linked for each harness, by its name, and a second run changes nothing", () => {
+    const h = newHome('.claude', '.codex');
+    const skill = addConverse(h);
+    const { lines, problems, ok } = installSkills();
+    assert.deepEqual([problems, ok], [[], true]);
+    assert.match(lines[0], /^Linked the coordination, handoff and converse-cli skills into .* for Claude Code\.$/);
+    for (const dir of ['.claude/skills', '.codex/skills']) assert.equal(readlinkSync(h.at(dir, 'converse-cli')), skill);
+    const before = h.tree();
+    assert.deepEqual(installSkills(), NONE);
+    assert.deepEqual(h.tree(), before);
+});
+
+test('a converse-cli skill that is there already will do, whether or not converse has one', () => {
+    for (const skill of [true, false]) {
+        const h = newHome('.claude/skills', 'src/converse.js/src/cli/skill');
+        addConverse(h, { skill });
+        write(h.at('src/converse.js/src/cli/skill/SKILL.md'), '');
+        symlinkSync(h.at('src/converse.js/src/cli/skill'), h.at('.claude/skills/converse-cli'));
+        installSkills();
+        assert.deepEqual(installSkills(), NONE);
+        assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), h.at('src/converse.js/src/cli/skill'));
+    }
+});
+
+test('a converse-cli directory without a skill in it is reported', () => {
+    const h = newHome('.claude/skills/converse-cli');
+    addConverse(h);
+    const { problems, ok } = installSkills();
+    assert.match(problems[0], /converse-cli is there already/);
+    assert.equal(ok, false);
+    // Removing it helps only if converse has one to link.
+    const none = newHome('.claude/skills/converse-cli');
+    addConverse(none, { skill: false });
+    const r = installSkills();
+    assert.deepEqual(r.problems, []);
+    assert.match(r.lines.at(-1), /^Found no converse-cli skill/);
+});
+
+test("a dangling link to converse's skill is repaired, and any other left", () => {
+    for (const gone of ['/gone/node/v20/lib/node_modules/@converse/cli/skill', '/gone/converse.js/src/cli/skill']) {
+        const h = newHome('.claude/skills');
+        const skill = addConverse(h);
+        symlinkSync(gone, h.at('.claude/skills/converse-cli'));
+        assert.deepEqual(installSkills().problems, []);
+        assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), skill);
+    }
+    const h = newHome('.claude/skills');
+    addConverse(h);
+    symlinkSync('/gone/mine', h.at('.claude/skills/converse-cli'));
+    const { problems, ok } = installSkills();
+    assert.match(problems[0], /which isn't there, so it was left as it is\. To use converse's skill/);
+    assert.equal(ok, false);
+    assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), '/gone/mine');
+});
+
+test('a converse without a skill to be found is mentioned, and is no problem', () => {
+    const none = newHome('.claude', '.codex');
+    addConverse(none, { skill: false });
+    const wrapper = newHome('.claude');
+    write(wrapper.at('bin/converse'), '#!/bin/sh\n');
+    chmodSync(wrapper.at('bin/converse'), 0o755);
+    // Another package's skill isn't converse's.
+    write(wrapper.at('package.json'), '{"name":"mine"}');
+    write(wrapper.at('skill/SKILL.md'), '');
+    for (const h of [none, wrapper]) {
+        Object.assign(process.env, { HOME: h.home, PATH: h.at('bin') });
+        installSkills();
+        const { lines, problems, ok } = installSkills();
+        assert.deepEqual([lines.length, problems, ok], [1, [], false]);
+        assert.match(lines[0], /^Found no converse-cli skill to link: .*\/bin\/converse isn't in/);
+        assert.ok(!lstatSync(h.at('.claude/skills/converse-cli'), { throwIfNoEntry: false }));
+    }
 });
 
 test('agreeing adds the hooks beside what is there and turns them on, once', async () => {
@@ -366,4 +453,68 @@ test('kronik setup links the skills, prints the hooks without a terminal, and li
     assert.equal(r.status, 0, r.stderr);
     assert.doesNotMatch(r.stdout, /Linked/);
     assert.deepEqual(JSON.parse(readFileSync(h.at('.config/kronik/config.json'), 'utf8')).workspaces.Webshop.sandbox, {});
+});
+
+test("kronik setup lists no skill dir for converse's skill, so that the user's own are still found later", () => {
+    const h = newHome('.claude');
+    const skill = addConverse(h);
+    const config = h.at('.config/kronik/config.json');
+    write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
+    const setup = () => {
+        const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+        const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
+        assert.equal(r.status, 0, r.stderr);
+        return JSON.parse(readFileSync(config, 'utf8')).workspaces.Webshop.sandbox;
+    };
+    assert.deepEqual(setup(), {});
+    assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), skill);
+    const before = h.tree();
+    assert.deepEqual(setup(), {});
+    assert.deepEqual(h.tree(), before);
+    write(h.at('src/skills/mine/SKILL.md'), '');
+    symlinkSync(h.at('src/skills/mine'), h.at('.claude/skills/mine'));
+    assert.deepEqual(setup(), { skill_dirs: [h.at('src/skills')] });
+});
+
+test('after a change of Node version, setup moves the link to the converse in use, and lists neither', () => {
+    const h = newHome('.claude');
+    const config = h.at('.config/kronik/config.json');
+    write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
+    for (const node of ['v24', 'v26']) {
+        const skill = addConverse(h, { node });
+        const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+        const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
+        assert.deepEqual([r.status, r.stderr], [0, '']);
+        assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), skill);
+        assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).workspaces.Webshop.sandbox, {});
+    }
+});
+
+test("a link into converse's package is listed when converse is a wrapper, since setup leaves it", () => {
+    const h = newHome('.claude/skills');
+    const skill = addConverse(h);
+    rmSync(h.at('bin/converse'));
+    write(h.at('bin/converse'), '#!/bin/sh\n');
+    chmodSync(h.at('bin/converse'), 0o755);
+    symlinkSync(skill, h.at('.claude/skills/converse-cli'));
+    const config = h.at('.config/kronik/config.json');
+    write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
+    const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+    const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), skill);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).workspaces.Webshop.sandbox, { skill_dirs: [dirname(skill)] });
+});
+
+test("a skills dir that can't be read doesn't keep setup from the sandbox block", () => {
+    const h = newHome('.claude');
+    addConverse(h);
+    write(h.at('.claude/skills'), '');
+    const config = h.at('.config/kronik/config.json');
+    write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
+    const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+    const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /couldn't link the converse-cli skill/);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).workspaces.Webshop.sandbox, {});
 });

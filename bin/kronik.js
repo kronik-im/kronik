@@ -83,8 +83,8 @@ Commands:
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
                     in Kronik's config, so its agents start sandboxed.
-                    Any setup also links Kronik's skills into Claude Code,
-                    Codex and OpenCode, and offers to add its hooks to
+                    Any setup also links Kronik's skills and converse's into
+                    Claude Code, Codex and OpenCode, and offers to add its hooks to
                     Claude Code's settings.json
   setup [<workspace>] --room <jid> --agents <n> [options]
                     Also list the workspace in that config, write a converse

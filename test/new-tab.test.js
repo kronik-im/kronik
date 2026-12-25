@@ -25,6 +25,10 @@ function setup(tab, { herdr = '', env = {}, claude } = {}) {
     const [here, there] = [join(home, 'here'), join(home, '.local/bin')];
     mkdirSync(there, { recursive: true });
     for (const name of ['kronik', 'converse']) script(join(here, name), 'echo 1.0.0');
+    // Converse's own package, with its skill.
+    mkdirSync(join(here, 'skill'));
+    writeFileSync(join(here, 'skill/SKILL.md'), '');
+    writeFileSync(join(here, 'package.json'), '{"name":"@converse/cli"}');
     // All that the stand-in Herdr needs, since the system's directories may have a harness in them.
     symlinkSync('/usr/bin/env', join(here, 'env'));
     for (const [name, body] of Object.entries(tab)) script(join(there, name), body);
