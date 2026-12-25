@@ -481,8 +481,12 @@ export async function sandboxCommand(args, env = process.env) {
     const own = worktree?.harness === 'claude' ? ['--worktree', name] : [];
     if (worktree) args = [worktree.harness, dir, '--', ...worktree.before, ...own, ...worktree.after];
     const g = new Grants();
-    for (const dir of mine.ro) g.readOnly(dir);
     const out = { ...env, ...mine.set };
+    // The launcher sees to Claude's own state, which can't be read-only as a whole.
+    const state = args[0] === 'claude' && real(out.CLAUDE_SANDBOX_HOME || out.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+    // Nor may Docker bind it: the sandbox hides some of what is in it.
+    const [ro, known] = [mine.ro, mine.known].map((dirs) => dirs.filter((dir) => dir !== state));
+    for (const dir of ro) g.readOnly(dir);
     const memory = block?.shared_memory && isDir(workspace) ? grantMemory(g, workspace) : null;
     await grantConverse(g, agent);
     grantKronik(g, agent);
@@ -513,7 +517,7 @@ export async function sandboxCommand(args, env = process.env) {
     for (const name of ['RO_BINDS', 'REF_DIRS', 'RW_DIRS', 'EXTRA_PATH', 'PASS_ENV', 'SANDBOX_NOTE_EXTRA']) {
         if (!out[name]) delete out[name];
     }
-    const roots = upstream && bindRoots([workspace, ...mine.known], [out.PROJECT_ROOT, ...mine.ro, ...splitDirs(out.REF_DIRS), ...splitDirs(out.RW_DIRS)]);
+    const roots = upstream && bindRoots([workspace, ...known], [out.PROJECT_ROOT, ...ro, ...splitDirs(out.REF_DIRS), ...splitDirs(out.RW_DIRS)]);
     if (upstream && (start || (dir === process.cwd() ? dir : workspace)) !== workspace) throw movedError(dir);
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];

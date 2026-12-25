@@ -143,10 +143,9 @@ function readSettings() {
 }
 
 /**
- * Write the settings in place. Running sandboxes have the file mounted
- * read-only in a directory their agents can write, and one renamed over it
- * would undo that mount. As a write can be cut short, the old text is kept
- * first, where agents can't write.
+ * Write the settings in place. Running sandboxes have the file itself mounted,
+ * so they wouldn't see one renamed over it. As a write can be cut short, the
+ * old text is kept first, where agents can't write.
  */
 function writeSettings({ file, text, indent = 2 }, settings) {
     const json = `${JSON.stringify(settings, null, indent)}\n`;

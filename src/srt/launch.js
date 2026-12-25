@@ -72,7 +72,7 @@ function grantDirs({ policy, env, workspace }) {
     return dirs;
 }
 
-function noteFor({ env, workspace, tmp, ssh, gh, gui }) {
+function noteFor({ env, workspace, tmp, ssh, gh, gui, stateNote }) {
     if (env.SANDBOX_NOTE === '') return '';
     const push = ssh
         ? ` ssh authenticates through a forwarded agent socket, so git push works, but you cannot read or copy the key itself.${gh ? ' gh is logged in, so gh pr create works.' : ' gh is not logged in, so leave opening PRs to the human operator.'}`
@@ -82,7 +82,7 @@ function noteFor({ env, workspace, tmp, ssh, gh, gui }) {
         : ' There is no display, so a browser can only run headless, and Chromium only with its own sandbox off (--no-sandbox, as Playwright runs it). A browser window must be opened on the host by the human operator.';
     const note =
         env.SANDBOX_NOTE ??
-        `You are running inside a sandbox (Anthropic Sandbox Runtime, on bubblewrap) for safety. Your working directory (${workspace}) and the selected agent state are writable and persist after this session; use the workspace for durable project files. Use ${tmp} ($TMPDIR) for scratch and handoff files: it is private to this launch, has the same path on the host, and persists. The rest of /tmp and of your home directory is in memory: writes there succeed but are discarded when the session ends, and the human operator can't see them. Additional reference directories are READ-ONLY: read them freely, but writes there will fail. Everything else is not mounted, so most of the host (other projects, ~/.aws) is unavailable. The git hooks of your checkout are read-only too.${push}${browser} Permission prompts are disabled because the sandbox, not the prompts, is the safety boundary.`;
+        `You are running inside a sandbox (Anthropic Sandbox Runtime, on bubblewrap) for safety. Your working directory (${workspace}) and the selected agent state are writable and persist after this session; use the workspace for durable project files.${stateNote} Use ${tmp} ($TMPDIR) for scratch and handoff files: it is private to this launch, has the same path on the host, and persists. The rest of /tmp and of your home directory is in memory: writes there succeed but are discarded when the session ends, and the human operator can't see them. Additional reference directories are READ-ONLY: read them freely, but writes there will fail. Everything else is not mounted, so most of the host (other projects, ~/.aws) is unavailable. The git hooks of your checkout are read-only too.${push}${browser} Permission prompts are disabled because the sandbox, not the prompts, is the safety boundary.`;
     return [note, env.SANDBOX_NOTE_EXTRA].filter(Boolean).join(' ');
 }
 
@@ -144,14 +144,14 @@ function writeStart({ policy, workspace, tmp }, argv) {
     let n = 0;
     for (const [path, contents] of policy.copies) {
         // Into a dir the user has mounted there, it would write to the host.
-        if (policy.modeOf(path)) continue;
+        if (policy.hasHosts(path)) continue;
         writeFileSync(join(dir, `${n}`), contents, { mode: 0o600 });
         lines.push(`mkdir -p ${quote(join(path, '..'))} && cp ${quote(join(dir, `${n++}`))} ${quote(path)}`);
     }
     // Shortest first, as one may lead to what is asked for inside it. Nothing
     // the sandbox has at that path already is replaced.
     for (const [path, target] of [...policy.links].sort(([a], [b]) => a.length - b.length)) {
-        if (policy.modeOf(path)) continue;
+        if (policy.hasHosts(path)) continue;
         const below = policy.needed.has(path) && policy.grantBelow(path);
         if (below) throw new Error(`${target} can't take the place of ${path} in the sandbox, as ${below} is mounted inside it. Keep what links to that in ${target} itself`);
         lines.push(`[ -e ${quote(path)} ] || [ -L ${quote(path)} ] || { mkdir -p ${quote(join(path, '..'))} && ln -s ${quote(target)} ${quote(path)}; }`);
@@ -255,7 +255,8 @@ export async function launch(argv, env) {
     const program = findHarness(harness, (name) => onPath(name, env.PATH));
     grantSystem(policy);
     ctx.dirs = grantDirs(ctx);
-    const { skills } = adapter.grant(ctx);
+    const { skills, alongside, note } = adapter.grant(ctx);
+    ctx.stateNote = note ?? '';
     // Also when it's in the writable state, as Codex's own installer has it.
     policy.readOnly(program.dir, `${harness}'s directory`);
     grantToolchain(ctx);
@@ -275,9 +276,11 @@ export async function launch(argv, env) {
     if (env.NO_HERDR_HINT !== '1' && harness !== 'crush') childEnv.HERDR_AGENT = harness;
     const inWorktree = env.SANDBOX_WORKTREE ? ['/bin/sh', '-c', readFileSync(WORKTREE_SCRIPT, 'utf8'), 'sh', env.SANDBOX_WORKTREE] : [];
     const command = await wrap(SRT, ctx, writeStart(ctx, [...inWorktree, program.file, ...agentArgs]));
+    const stop = alongside?.();
     try {
         return await runSandboxed(command, childEnv);
     } finally {
+        stop?.();
         SRT.cleanupAfterCommand();
     }
 }

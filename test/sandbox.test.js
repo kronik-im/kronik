@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -501,7 +501,9 @@ test('shared memory follows the repository across worktrees and harnesses', () =
     assert.ok(codex.env.SANDBOX_NOTE_EXTRA.includes(memory));
     assert.match(codex.env.SANDBOX_NOTE_EXTRA, /MEMORY.md/);
     assert.equal(codex.env.SANDBOX_PINNED, `${repo}\n${memory}`);
-    assert.equal(existsSync(join(home, '.claude/projects')), false);
+    // Another test's launch may have made it.
+    const projects = join(home, '.claude/projects');
+    assert.deepEqual(existsSync(projects) ? readdirSync(projects) : [], []);
     writeFileSync(join(memory, 'MEMORY.md'), 'Existing notes\n');
 
     const claude = launch(['claude', '--', '--worktree', 'test'], worktree, { KRONIK_START_DIR: worktree });
@@ -683,6 +685,22 @@ test("a worktree's .git file the repo doesn't point back at, and a repo in $HOME
         assert.equal(r.status, 0, r.stderr);
         assert.equal(r.got.env.PROJECT_ROOT, undefined, dir);
     }
+});
+
+test("~/.claude in git isn't asked for read-only, which Claude couldn't start with", () => {
+    const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: {} } } });
+    const own = mkdtempSync(join(root, 'claude-in-git-'));
+    const skill = join(own, '.claude/skills/mine');
+    mkdirSync(skill, { recursive: true });
+    spawnSync('git', ['init', '-q', join(own, '.claude')]);
+    const env = { KRONIK_CONFIG_DIR: cfg, HOME: own, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' };
+    const ro = (harness) => {
+        const r = run([harness], env, skill);
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(r.got.env.RW_DIRS.split(' ').includes(join(own, '.claude/.git')), r.got.env.RW_DIRS);
+        return r.got.env.RO_BINDS.split(':').includes(join(own, '.claude'));
+    };
+    assert.deepEqual(['claude', 'codex'].map(ro), [false, true]);
 });
 
 test("npm's global dir is the workspace's, unless the user names one", () => {
@@ -971,11 +989,11 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     server.unref(); // A failure mustn't keep the run waiting.
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { allow: ['docker'], rw_dirs: [join(root, 'aws')] } } } });
     // This process has to serve the socket's daemon meanwhile, so no spawnSync.
-    const start = (env, body) =>
+    const start = (env, body, cwd = worktree) =>
         new Promise((resolve) => {
             const agent = join(root, 'docker-agent.sh');
             script(agent, `#!/bin/sh\n${body}\n`);
-            const child = spawn(process.execPath, [kronik, 'sandbox', 'claude'], { cwd: worktree, env: { ...baseEnv, KRONIK_CONFIG_DIR: cfg, DOCKER_SOCK: daemon, KRONIK_SANDBOX_SCRIPT: agent, ...env } });
+            const child = spawn(process.execPath, [kronik, 'sandbox', 'claude'], { cwd, env: { ...baseEnv, KRONIK_CONFIG_DIR: cfg, DOCKER_SOCK: daemon, KRONIK_SANDBOX_SCRIPT: agent, ...env } });
             let out = '';
             for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (out += d));
             child.on('close', (code) => resolve({ code, out }));
@@ -1002,6 +1020,15 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     };
     assert.ok(await gone());
     assert.match(on.out, /Docker daemon/, 'a daemon that gives no answer is reported');
+    // In a skill of a ~/.claude in git, not the rest of that: the sandbox hides some of it.
+    const own = mkdtempSync(join(root, 'docker-claude-'));
+    const skill = join(own, '.claude/skills/mine');
+    mkdirSync(skill, { recursive: true });
+    spawnSync('git', ['init', '-q', join(own, '.claude')]);
+    const bind = (dir) => `curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"HostConfig":{"Binds":["${dir}:/x:ro"]}}'; echo`;
+    const inSkill = await start({ HOME: own, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' }, [join(own, '.claude'), join(own, '.claude/skills'), skill].map(bind).join('\n'), skill);
+    const refused = inSkill.out.split('\n').filter((l) => l.startsWith('{"message"')).map((l) => l.includes("isn't in one of this agent's directories"));
+    assert.deepEqual(refused, [true, true, false], inSkill.out);
     const [off, asked, none, unset] = await Promise.all([
         start({ ALLOW_DOCKER: '0' }, probe),
         start({ KRONIK_CONFIG_DIR: config, ALLOW_DOCKER: '0' }, probe),

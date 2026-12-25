@@ -584,12 +584,16 @@ test_claude_config_is_read_only() {
   local home="$TEST_TMP/claude-config-home" output name
   mkdir -p "$home/.claude/skills/mine"
   printf '#!/bin/sh\n' > "$home/.claude/statusline.sh"
+  echo '{}' > "$home/.claude/settings.json"
   output="$(HOME="$home" run_agent claude "$TEST_TMP/workspace")"
-  [[ "$(mount_mode "$output" "$home/.claude")" == --bind ]] || fail "~/.claude isn't writable"
-  for name in settings.json hooks skills plugins agents commands statusline.sh; do
+  assert_sequence "$output" 0700 --tmpfs "$home/.claude"
+  for name in settings.json skills statusline.sh; do
     [[ "$(mount_mode "$output" "$home/.claude/$name")" == --ro-bind ]] || fail "~/.claude/$name isn't read-only"
   done
-  [[ "$(cat "$home/.claude/settings.json")" == '{}' ]] || fail "settings.json wasn't made"
+  for name in projects agent-memory history.jsonl; do
+    [[ "$(mount_mode "$output" "$home/.claude/$name")" == --bind ]] || fail "~/.claude/$name isn't writable"
+  done
+  assert_not_line "$output" "$home/.claude/settings.local.json"
   # A workspace inside one stays writable.
   output="$(HOME="$home" run_agent claude "$home/.claude/skills/mine")"
   assert_mounted_over "$output" "$home/.claude/skills" "$home/.claude/skills/mine"
@@ -599,7 +603,7 @@ test_claude_config_is_read_only() {
   ln -s "$home/dotfiles/settings.json" "$home/.claude/settings.json"
   refused "settings.json is a symlink" env HOME="$home" "$ROOT/agent-sandbox.sh" claude "$TEST_TMP/workspace"
   output="$(HOME="$home" CLAUDE_SANDBOX_HOME="$home/sandbox-state" run_agent claude "$TEST_TMP/workspace")"
-  assert_sequence "$output" --bind "$home/sandbox-state" "$home/.claude"
+  assert_sequence "$output" --bind "$home/sandbox-state/projects" "$home/.claude/projects"
   assert_not_line "$output" "$home/dotfiles/settings.json"
 }
 
@@ -726,9 +730,9 @@ test_npm_installed_agent_brings_its_node_modules() {
 
 test_claude_config_dir_is_used_where_it_is() {
   local home="$TEST_TMP/ccd-home" output
-  mkdir -p "$home/.config/claude"; echo '{}' > "$home/.claude.json"
+  mkdir -p "$home/.config/claude"; echo '{}' > "$home/.claude.json"; echo '{}' > "$home/.config/claude/settings.json"
   output="$(HOME="$home" CLAUDE_CONFIG_DIR="$home/.config/claude" run_agent claude "$TEST_TMP/workspace")"
-  assert_sequence "$output" --bind "$home/.config/claude" "$home/.config/claude"
+  assert_sequence "$output" 0700 --tmpfs "$home/.config/claude"
   assert_sequence "$output" --ro-bind "$home/.config/claude/settings.json" "$home/.config/claude/settings.json"
   assert_sequence "$output" --setenv CLAUDE_CONFIG_DIR "$home/.config/claude"
   assert_not_line "$output" "$home/.claude"
@@ -801,14 +805,10 @@ test_what_claude_settings_run_is_read_only() {
  "statusLine": {"type": "command", "command": "~/.claude/status --short"}}
 EOF
   output="$(HOME="$home" run_agent claude "$TEST_TMP/workspace" 2>&1)"
-  for name in tools status token guard; do
-    [[ "$(mount_mode "$output" "$c/$name")" == --ro-bind ]] || fail "~/.claude/$name, which the settings run, isn't read-only"
-  done
-  for name in projects other unnamed; do
-    [[ -z "$(mount_mode "$output" "$c/$name")" ]] || fail "~/.claude/$name is read-only"
+  for name in tools status token guard other unnamed; do
+    [[ "$(mount_mode "$output" "$c/$name")" == --ro-bind ]] || fail "~/.claude/$name isn't read-only"
   done
   grep -F "$c/projects, which Claude writes to" <<< "$output" >/dev/null || fail "a script in a dir Claude writes wasn't reported"
-  grep -F "$c/missing, which doesn't exist" <<< "$output" >/dev/null || fail "a missing script wasn't reported"
 }
 
 test_claude_json_is_a_copy() {
@@ -864,27 +864,11 @@ test_claude_config_dir_may_be_the_default_one() {
     fail "the host's .claude.json is writable"
 }
 
-test_missing_claude_instructions_cannot_be_planted() {
-  local home="$TEST_TMP/plant-home" output name
-  mkdir -p "$home"
-  output="$(HOME="$home" run_agent claude "$TEST_TMP/workspace")"
-  for name in CLAUDE.md rules output-styles settings.local.json; do
-    [[ "$(mount_mode "$output" "$home/.claude/$name")" == --ro-bind ]] || fail "~/.claude/$name can be made by the agent"
-  done
-  [[ ! -s "$home/.claude/CLAUDE.md" ]] || fail "the new CLAUDE.md isn't empty"
-}
-
-test_the_old_claude_json_name_is_taken() {
-  local home="$TEST_TMP/old-name-home" c output ccd
+test_the_old_claude_json_name() {
+  local home="$TEST_TMP/old-name-home" c output
   c="$home/.claude"; mkdir -p "$c"; echo '{"which":"new"}' > "$home/.claude.json"
-  output="$(HOME="$home" run_agent claude "$TEST_TMP/workspace")"
-  [[ -d "$c/.config.json" ]] || fail "~/.claude/.config.json can be made by the agent"
-  assert_sequence "$output" --ro-bind "$c/.config.json" "$c/.config.json"
-  ccd="$home/ccd"
-  output="$(HOME="$home" CLAUDE_CONFIG_DIR="$ccd" run_agent claude "$TEST_TMP/workspace")"
-  assert_sequence "$output" --ro-bind "$ccd/.config.json" "$ccd/.config.json"
   # One that is in use: a copy of it, under both names, and a warning.
-  rmdir "$c/.config.json"; echo '{"which":"old"}' > "$c/.config.json"
+  echo '{"which":"old"}' > "$c/.config.json"
   output="$(HOME="$home" run_agent claude "$TEST_TMP/workspace" 2>&1)"
   grep -F "WARNING: Claude uses $c/.config.json" <<< "$output" >/dev/null || fail "an old .config.json wasn't reported"
   local copy
@@ -1001,17 +985,13 @@ test_the_x_cookie_fits_the_sandbox_hostname() {
 
 test_what_claude_writes_and_runs_is_the_sandboxs_own() {
   local home="$TEST_TMP/private-home" output name
-  mkdir -p "$home/.claude/shell-snapshots"
+  mkdir -p "$home/.claude"/{shell-snapshots,session-env,rm-guard,jobs,daemon,chrome}
+  touch "$home/.claude"/{daemon.lock,.storage-write.lock,settings.json.tmp.12}
   output="$(HOME="$home" run_agent claude "$TEST_TMP/workspace")"
-  for name in shell-snapshots session-env rm-guard jobs daemon chrome; do
-    assert_sequence "$output" 0700 --tmpfs "$home/.claude/$name"
-    [[ -d "$home/.claude/$name" ]] || fail "~/.claude/$name can be made by the agent"
+  for name in shell-snapshots session-env rm-guard jobs daemon chrome daemon.lock .storage-write.lock settings.json.tmp.12; do
+    assert_not_line "$output" "$home/.claude/$name"
   done
-  for name in daemon.json workflows; do
-    [[ "$(mount_mode "$output" "$home/.claude/$name")" == --ro-bind ]] || fail "~/.claude/$name isn't read-only"
-  done
-  rmdir "$home/.claude/jobs"; ln -s "$home" "$home/.claude/jobs"
-  refused "jobs is a symlink" env HOME="$home" "$ROOT/agent-sandbox.sh" claude "$TEST_TMP/workspace"
+  refused "the workspace can't be $home/.claude" env HOME="$home" "$ROOT/agent-sandbox.sh" claude "$home/.claude"
 }
 
 # A home with a keyring, and a gpgconf that knows only the sockets in $fake.
@@ -1185,8 +1165,7 @@ test_what_claude_settings_run_is_read_only
 test_claude_json_is_a_copy
 test_a_venv_cannot_name_any_directory_as_its_python
 test_claude_config_dir_may_be_the_default_one
-test_missing_claude_instructions_cannot_be_planted
-test_the_old_claude_json_name_is_taken
+test_the_old_claude_json_name
 test_npm_installs_are_per_workspace
 test_a_workspace_inside_a_read_only_dir_stays_writable
 test_node_behind_a_shim_is_found

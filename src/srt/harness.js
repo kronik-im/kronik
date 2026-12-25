@@ -1,22 +1,22 @@
 // What each harness needs of a sandbox: its state, what of that is protected,
 // its skills, and its command line. An adapter is
 //
-//   grant({ policy, env, home, cache, workspace, dirs, warn }) -> { skills }
+//   grant({ policy, env, home, cache, workspace, dirs, warn }) -> { skills, alongside, note }
 //   args({ dirs, note, skip, args }) -> argv after the program's name
 //
 // where `skills` lists its skill directories and `dirs` the directories the
-// agent is pointed at.
+// agent is pointed at. `alongside`, if there is one, is called as the sandbox
+// starts, and returns what to call once it has ended. `note` is for the agent.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { keepLogin, prepare } from '../../sandbox/claude-login.mjs';
 import { holdsHome, isDir, isLink } from '../paths.js';
 
 const CLAUDE_JSON = fileURLToPath(new URL('../../sandbox/claude-json.mjs', import.meta.url));
-
-const isThere = (p) => existsSync(p) || isLink(p);
 
 /**
  * A state directory, writable, and at `inside` too when that is another path.
@@ -39,28 +39,43 @@ export const workspaceKey = (dir) => `${basename(dir)}-${createHash('sha256').up
 
 // --- Claude Code -------------------------------------------------------------
 
-// What the user's next Claude, unsandboxed, would run or obey: an agent that
-// could add a hook to settings.json would have a way out.
-const CLAUDE_DIRS = ['hooks', 'skills', 'plugins', 'agents', 'commands', 'rules', 'output-styles', 'workflows'];
-const CLAUDE_FILES = { 'settings.json': '{}\n', 'settings.local.json': '{}\n', 'daemon.json': '{}\n', 'CLAUDE.md': '' };
-const CLAUDE_CODE = ['local', 'scripts', 'bin'];
-// What Claude both writes and runs without asking.
-const CLAUDE_PRIVATE = ['shell-snapshots', 'session-env', 'rm-guard', 'jobs', 'daemon', 'chrome'];
-// What else it writes there, which can't be protected.
-const CLAUDE_OWN = [...CLAUDE_PRIVATE, 'backups', 'cache', 'debug', 'downloads', 'file-history', 'ide', 'paste-cache', 'plans', 'projects', 'sessions', 'state', 'statsig', 'tasks', 'teams', 'telemetry', 'todos', 'uploads'];
+// The sandbox has a ~/.claude of its own, in memory, with entries of the host's
+// mounted in it. Sharing the directory, with read-only mounts over what the
+// user's next Claude would run or obey, isn't enough: a program on the host
+// that replaces such a file, as Claude does with settings.json, takes the mount
+// away, and the agent could add a hook there and so have a way out. In a
+// directory of the sandbox's own, a mount stays. An entry is read-only unless
+// it's named here, so what a later Claude keeps there is too.
+
+// What Claude writes, for the host to keep.
+const CLAUDE_DIRS = ['agent-memory', 'backups', 'cache', 'debug', 'downloads', 'file-history', 'ide', 'paste-cache', 'plans', 'projects', 'sessions', 'state', 'statsig', 'tasks', 'teams', 'telemetry', 'todos', 'uploads'];
+// What it replaces, which a mount doesn't let it, and the host can do without.
+const CLAUDE_COPIED = ['.last-cleanup', '.last-update-result.json', 'gh-pr-status-cache.json', 'mcp-needs-auth-cache.json', 'stats-cache.json'];
+// What it both writes and runs without asking, its background service, locks,
+// and files on their way to replacing another: the sandbox starts without.
+const CLAUDE_PRIVATE = /^(shell-snapshots|session-env|rm-guard|jobs|chrome|daemon(\.(lock|log|status\.json))?|.*\.lock|.*\.lock\.owner|.*\.tmp(\..*)?)$/;
+// What the user configures, which an agent of before may have made a link.
+const CLAUDE_CONFIG = /^(settings\.json|settings\.local\.json|daemon\.json|CLAUDE\.md|hooks|skills|plugins|agents|commands|rules|output-styles|workflows|local|scripts|bin|.*\.(sh|bash|py|js|mjs|cjs|ts))$/;
+
+/** What the sandbox makes of an entry of ~/.claude. agent-sandbox.sh's claude_entry says the same, which a test checks. */
+export function claudeEntry(name) {
+    if (CLAUDE_DIRS.includes(name)) return 'dir';
+    if (name === 'history.jsonl') return 'file';
+    if (name === '.credentials.json') return 'login';
+    if (CLAUDE_COPIED.includes(name)) return 'copied';
+    if (CLAUDE_PRIVATE.test(name)) return 'private';
+    return CLAUDE_CONFIG.test(name) ? 'config' : 'other';
+}
 
 const COMMAND = /"(?:command|[A-Za-z]+Helper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh)"\s*:\s*"(?:[^"\\]|\\.)*"|"args"\s*:\s*\[[^\]]*\]/g;
 const PATH_IN_COMMAND = /(?:~|\$HOME|\$\{HOME\}|\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\})?\/[^\]\s"'\\;|&()<>]*/g;
 
-/**
- * What in the state dir its settings' commands (hooks, the status line, key
- * helpers) name, as the entry at its top: renaming a dir around a script would
- * be as good as writing it.
- */
-function commandEntries({ home, warn }, state) {
+/** Warn of what the settings' commands (hooks, the status line, key helpers) run from where the agent writes. */
+function checkCommands({ home, warn }, state) {
     const inside = join(home, '.claude');
     const names = new Set();
     for (const file of ['settings.json', 'settings.local.json']) {
+        if (!existsSync(join(state, file))) continue;
         for (const command of readFileSync(join(state, file), 'utf8').match(COMMAND) ?? []) {
             for (const word of command.match(PATH_IN_COMMAND) ?? []) {
                 const path = resolve(word.replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, home).replace(/^(\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\})(?=\/)/, inside));
@@ -69,40 +84,69 @@ function commandEntries({ home, warn }, state) {
             }
         }
     }
-    return [...names].filter((name) => {
-        if (CLAUDE_OWN.includes(name)) {
-            warn(`WARNING: Claude's settings run something in ${inside}/${name}, which Claude writes to, so a sandboxed agent can change it. Move it to ${inside}/hooks.`);
-            return false;
-        }
-        if (!isThere(join(state, name))) warn(`WARNING: Claude's settings run something in ${inside}/${name}, which doesn't exist, so a sandboxed agent can make it.`);
-        return true;
-    });
+    for (const name of names) {
+        if (claudeEntry(name) === 'dir') warn(`WARNING: Claude's settings run something in ${inside}/${name}, which Claude writes to, so a sandboxed agent can change it. Move it to ${inside}/hooks.`);
+    }
 }
 
-function protectClaude(ctx, state) {
-    for (const name of CLAUDE_DIRS) if (!isThere(join(state, name))) mkdirSync(join(state, name), { recursive: true }); // Another launch may just have.
-    for (const [name, empty] of Object.entries(CLAUDE_FILES)) if (!isThere(join(state, name))) writeFileSync(join(state, name), empty);
-    const refuseLink = (name) => {
-        if (isLink(join(state, name))) throw new Error(`${join(state, name)} is a symlink and cannot be protected in shared Claude state. Use a regular file or directory, or set CLAUDE_SANDBOX_HOME to separate state.`);
+/** The directory with Claude's login that sandboxes share (see claude-login.mjs). Returns what keeps it the host's. */
+function claudeLogin({ policy, cache, warn }, state) {
+    const top = join(cache, 'claude-login');
+    mkdirSync(top, { recursive: true, mode: 0o700 });
+    const login = join(realpathSync(top), workspaceKey(state), 'login');
+    prepare(state, login);
+    // Both, so that no agent can put another directory in its place.
+    policy.writable(dirname(login), "Claude's login");
+    policy.env.CLAUDE_SECURESTORAGE_CONFIG_DIR = policy.writable(login, "Claude's login");
+    // For what else reads it where it normally is.
+    policy.links.set(join(state, '.credentials.json'), join(login, '.credentials.json'));
+    return () => {
+        try {
+            return keepLogin(state, login);
+        } catch (e) {
+            warn(`WARNING: Claude's login in the sandbox isn't kept the same as yours (${e.message}), so one of the two may have to log in again`);
+            return undefined;
+        }
     };
-    // Before reading what the settings name.
-    for (const name of Object.keys(CLAUDE_FILES)) refuseLink(name);
-    const scripts = readdirSync(state).filter((name) => /\.(sh|bash|py|js|mjs|cjs|ts)$/.test(name));
-    for (const name of new Set([...CLAUDE_DIRS, ...Object.keys(CLAUDE_FILES), ...CLAUDE_CODE, ...scripts, ...commandEntries(ctx, state)])) {
-        refuseLink(name);
+}
+
+/** The sandbox's own ~/.claude, with what it has of the host's (see above). Returns the host's directory. */
+function claudeState(ctx) {
+    const { policy, env, home, workspace, warn } = ctx;
+    const inside = join(home, '.claude');
+    const given = env.CLAUDE_SANDBOX_HOME || inside;
+    mkdirSync(given, { recursive: true });
+    const state = realpathSync(given);
+    if (state === workspace) throw new Error(`the workspace can't be ${state}, Claude's own state, which the sandbox has only parts of. Start in a directory inside one of its own, such as ${join(state, 'skills/mine')}`);
+    if (policy.granted(state) === 'rw') warn(`WARNING: ${state} can't be made writable as a whole, so what an agent adds at its top is gone when it ends. Name the directories inside it instead.`);
+    if (policy.granted(join(state, '.credentials.json'))) throw new Error(`${join(state, '.credentials.json')} can't be mounted by itself: the sandbox has a copy of Claude's login that is kept the same as yours`);
+    policy.private(state, 'agent state');
+    if (inside !== state) {
+        policy.links.set(inside, state);
+        policy.needed.add(inside);
+    }
+    for (const name of CLAUDE_DIRS) if (!isLink(join(state, name)) && !existsSync(join(state, name))) mkdirSync(join(state, name), { recursive: true }); // Another launch may just have.
+    if (!isLink(join(state, 'history.jsonl'))) closeSync(openSync(join(state, 'history.jsonl'), 'a', 0o600));
+    for (const name of readdirSync(state)) {
         const path = join(state, name);
-        // A workspace in there (a skill being written, say) stays writable.
-        if (existsSync(path) && ctx.policy.modeOf(path) !== 'ro') ctx.policy.readOnly(path);
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        const kind = claudeEntry(name);
+        if (!stat || kind === 'private' || kind === 'login') continue;
+        if (name === '.config.json' && !stat.isDirectory()) {
+            throw new Error(`Claude uses ${path} instead of ~/.claude.json. If you didn't make it, an agent may have: check the MCP servers in it, and remove it.`);
+        }
+        if (stat.isSymbolicLink()) {
+            if (kind === 'config') throw new Error(`${path} is a symlink and cannot be protected in shared Claude state. Use a regular file or directory, or set CLAUDE_SANDBOX_HOME to separate state.`);
+            policy.links.set(path, readlinkSync(path));
+        } else if (!stat.isFile() && !stat.isDirectory()) continue;
+        // What the user asked for stands, but for making the configuration writable.
+        else if (policy.granted(path) && kind !== 'config') continue;
+        else if (kind === 'dir' || kind === 'file') policy.writable(path);
+        else if (kind === 'copied') policy.copies.set(path, readFileSync(path));
+        else policy.readOnly(path);
     }
-    // Claude takes a .config.json here, its file's old name, over .claude.json,
-    // so an agent that made one would choose the host's MCP servers. It passes
-    // over a directory, so a read-only one holds the name.
-    const old = join(state, '.config.json');
-    if (isLink(old) || (existsSync(old) && !isDir(old))) {
-        throw new Error(`Claude uses ${old} instead of ~/.claude.json. If you didn't make it, an agent may have: check the MCP servers in it, and remove it.`);
-    }
-    mkdirSync(old, { recursive: true });
-    ctx.policy.readOnly(old);
+    checkCommands(ctx, state);
+    return state;
 }
 
 /**
@@ -137,22 +181,17 @@ function claudeJson({ policy, home, cache, workspace, dirs, warn }) {
     policy.links.set(join(home, '.claude.json'), policy.writable(copy, "Claude's .claude.json"));
 }
 
+const CLAUDE_NOTE = " Of ~/.claude, only what Claude Code itself keeps there, such as projects, persists: its configuration is read-only, and anything new at its top is discarded.";
+
 const claude = {
     grant(ctx) {
-        const { policy, env, home } = ctx;
+        const { env } = ctx;
         if (env.CLAUDE_CONFIG_DIR && !env.CLAUDE_SANDBOX_HOME) {
             throw new Error("CLAUDE_CONFIG_DIR is set, which the srt backend can't sandbox yet: Claude keeps its .claude.json in there. Unset it, or set the sandbox's backend to bwrap");
         }
-        const state = stateDir(policy, env.CLAUDE_SANDBOX_HOME || join(home, '.claude'), join(home, '.claude'));
-        for (const name of CLAUDE_PRIVATE) {
-            const path = join(state, name);
-            if (isLink(path)) throw new Error(`${path} is a symlink, which a sandboxed agent could have made or could replace, and Claude runs what is in it; put the directory itself there`);
-            mkdirSync(path, { recursive: true });
-            policy.private(path);
-        }
-        protectClaude(ctx, state);
+        const state = claudeState(ctx);
         claudeJson(ctx);
-        return { skills: [join(state, 'skills')] };
+        return { skills: [join(state, 'skills')], alongside: claudeLogin(ctx, state), note: CLAUDE_NOTE };
     },
     args: ({ dirs, note, skip, args }) => [
         ...(skip ? ['--dangerously-skip-permissions'] : []),
@@ -243,7 +282,7 @@ export function grantSkills({ policy, home, env, warn }, roots) {
         if (holdsHome(existsSync(d) ? realpathSync(d) : resolve(d))) throw new Error(`SKILL_DIRS entry is too broad: ${d}`);
         known.push(resolve(d));
     }
-    const allowed = (path) => policy.modeOf(path) || known.some((d) => path === d || path.startsWith(`${d}/`));
+    const allowed = (path) => policy.hasHosts(path) || known.some((d) => path === d || path.startsWith(`${d}/`));
     const left = [];
     const grant = (link) => {
         let target;
