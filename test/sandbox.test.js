@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cliSkill } from '../src/converse.js';
+import { under } from '../src/paths.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-sandbox-'));
 const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
@@ -759,6 +761,9 @@ test('commands that run on Node get wrappers with the Node running Kronik, not t
         `#!/usr/bin/env node\nif (process.argv[2] === 'which') console.log(process.execPath, process.argv[3]);\n` +
             `else { const r = require('child_process').spawnSync('sh', ['-c', ${JSON.stringify(fake)}, 'sh', ...process.argv.slice(2)], { stdio: 'inherit' }); process.exit(r.status); }\n`,
     );
+    writeFileSync(join(pkgDir, 'package.json'), '{"name":"@converse/cli"}');
+    mkdirSync(join(pkgDir, 'skill'));
+    writeFileSync(join(pkgDir, 'skill/SKILL.md'), '');
     symlinkSync('../lib/cli/converse.js', join(prefix, 'bin/converse'));
     symlinkSync(kronik, join(prefix, 'bin/kronik'));
     symlinkSync(process.execPath, join(prefix, 'bin/node'));
@@ -768,6 +773,12 @@ test('commands that run on Node get wrappers with the Node running Kronik, not t
     assert.equal(got.env.EXTRA_PATH, dir);
     assert.ok(!got.env.RO_BINDS.split(':').includes(join(prefix, 'bin')));
     assert.ok(got.env.RO_BINDS.split(':').includes(dir));
+    // The skill that setup links is in a mounted dir, so it needs no skill_dirs.
+    process.env.KRONIK_CONVERSE_BIN = join(prefix, 'bin/converse');
+    const skill = cliSkill().dir;
+    delete process.env.KRONIK_CONVERSE_BIN;
+    assert.equal(skill, join(realpathSync(pkgDir), 'skill'));
+    assert.ok(under(skill, got.env.RO_BINDS.split(':')));
     const which = spawnSync(join(dir, 'converse'), ['which', "it's"], { encoding: 'utf8', env: { PATH: '/nonexistent' } });
     assert.equal(which.stdout, `${process.execPath} it's\n`);
     assert.match(spawnSync(join(dir, 'kronik'), ['--help'], { encoding: 'utf8' }).stdout, /Usage: kronik/);

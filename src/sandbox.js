@@ -26,7 +26,7 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForPane } from './agents.js';
 import { onPath } from './exec.js';
-import { gitDirs, holdsHome, idAt, isDir, projectOf, splitDirs, under } from './paths.js';
+import { codeDir, gitDirs, holdsHome, idAt, isDir, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
 import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
@@ -112,18 +112,6 @@ async function paneAgent(env, config, ws, worktree) {
         throw e;
     }
     throw new Error("this pane's XMPP account has no converse config");
-}
-
-/**
- * The nearest directory at or above `from` for which `holds` is true,
- * stopping below the home directory so that is never mounted whole.
- */
-function codeDir(from, holds) {
-    const home = realpathSync(homedir());
-    for (let dir = from; dir !== '/' && dir !== home; dir = dirname(dir)) {
-        if (holds(dir)) return dir;
-    }
-    return null;
 }
 
 /** What Kronik adds to the sandbox, gathered as agent-sandbox.sh's settings take it. */
