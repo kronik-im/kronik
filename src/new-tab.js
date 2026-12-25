@@ -90,8 +90,8 @@ export function tabProblems({ path, node, commands }, kind, home = homedir()) {
 
 /**
  * Check a new tab, if there is something to open one with: only Herdr for now.
- * Returns { problems, hint }, where the hint is how the user can check it
- * without that, which is no problem.
+ * Returns { problems, hint, ok }, where the hint is how the user can check it
+ * without that, which is no problem, and `ok` whether it was checked and is good.
  */
 export async function checkNewTab({ timeout = 20_000 } = {}) {
     const names = Object.keys(PACKAGES);
@@ -99,10 +99,11 @@ export async function checkNewTab({ timeout = 20_000 } = {}) {
     const hint =
         `To check that agents will find ${names.join(' and ')}, run this in a new ${opener?.kind ?? 'terminal'}: ` +
         `${['node', ...names].map((n) => `${n} --version`).join(' && ')}. Node must be ${NEEDS} or later.`;
-    if (!opener) return { problems: [], hint };
+    if (!opener) return { problems: [], hint, ok: false };
     try {
-        return { problems: tabProblems(await probe(opener.open, timeout), opener.kind) };
+        const problems = tabProblems(await probe(opener.open, timeout), opener.kind);
+        return { problems, ok: !problems.length };
     } catch (e) {
-        return { problems: [`couldn't check a new ${opener.kind}: ${e.message}`], hint };
+        return { problems: [`couldn't check a new ${opener.kind}: ${e.message}`], hint, ok: false };
     }
 }

@@ -19,15 +19,22 @@ const script = (file, body) => {
     chmodSync(file, 0o755);
 };
 
-/** Run `kronik setup Webshop` where new tabs have the commands in `tab`, and this shell has them all. */
-function setup(tab, { herdr = '', env = {} } = {}) {
+/** Run `kronik setup Webshop` where new tabs have the commands in `tab`, and this shell has them all. `claude` is Claude Code's settings, if it's there, with the hooks on. */
+function setup(tab, { herdr = '', env = {}, claude } = {}) {
     const home = mkdtempSync(join(root, 'home-'));
     const [here, there] = [join(home, 'here'), join(home, '.local/bin')];
     mkdirSync(there, { recursive: true });
     for (const name of ['kronik', 'converse']) script(join(here, name), 'echo 1.0.0');
+    // All that the stand-in Herdr needs, since the system's directories may have a harness in them.
+    symlinkSync('/usr/bin/env', join(here, 'env'));
     for (const [name, body] of Object.entries(tab)) script(join(there, name), body);
     mkdirSync(join(home, '.config/kronik'), { recursive: true });
     writeFileSync(join(home, '.config/kronik/config.json'), JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
+    if (claude) {
+        mkdirSync(join(home, '.claude'));
+        writeFileSync(join(home, '.claude/settings.json'), JSON.stringify(claude));
+        writeFileSync(join(home, '.claude/.coordination-always'), '');
+    }
     script(
         join(here, 'herdr'),
         `echo "$1 $2 $3" >> "${home}/calls"
@@ -40,7 +47,7 @@ function setup(tab, { herdr = '', env = {} } = {}) {
     );
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], {
         encoding: 'utf8',
-        env: { PATH: `${here}:/usr/bin:/bin`, HOME: home, HERDR_BIN_PATH: join(here, 'herdr'), KRONIK_STATE_DIR: join(home, 'state'), ...env },
+        env: { PATH: here, HOME: home, HERDR_BIN_PATH: join(here, 'herdr'), KRONIK_STATE_DIR: join(home, 'state'), ...env },
     });
     assert.equal(r.status, 0, r.stderr);
     const calls = existsSync(join(home, 'calls')) ? readFileSync(join(home, 'calls'), 'utf8') : '';
@@ -54,6 +61,28 @@ test('setup says nothing when a new Herdr tab finds both commands, and closes th
     const { stderr, calls } = setup({ node: NODE, kronik: OK, converse: OK });
     assert.equal(stderr, '');
     assert.match(calls, /tab create[^]*pane run w1:p9[^]*tab close w1:t9/);
+});
+
+const agentHook = (name) => [{ hooks: [{ type: 'command', command: `node ${new URL(`../agent-hooks/${name}.mjs`, import.meta.url).pathname}` }] }];
+const HOOKED = { hooks: { SessionStart: agentHook('session-start'), PostToolUse: agentHook('tab-reminder') } };
+const TAB = { node: NODE, kronik: OK, converse: OK };
+
+test('setup ends by saying that all is in order', () => {
+    const { stdout, stderr } = setup(TAB, { claude: HOOKED });
+    assert.equal(stderr, '');
+    assert.match(stdout, /\nSkills, hooks and new tabs: all in order\.\n$/);
+});
+
+test('the last line leaves out a part with a problem, and one that was not checked', () => {
+    const last = (...args) => setup(...args).stdout.trimEnd().split('\n').at(-1);
+    assert.equal(last({ node: NODE }, { claude: HOOKED }), 'Skills and hooks: all in order.');
+    assert.equal(last({}, { claude: HOOKED, herdr: 'exit 1' }), 'Skills and hooks: all in order.');
+    assert.equal(last(TAB, { claude: { ...HOOKED, disableAllHooks: true } }), 'Skills and new tabs: all in order.');
+    // There is no terminal to agree to the hooks in.
+    assert.equal(last(TAB, { claude: {} }), 'Skills and new tabs: all in order.');
+    // No harness at all.
+    assert.equal(last(TAB), 'New tabs: in order.');
+    assert.doesNotMatch(setup({ node: NODE }).stdout, /in order/);
 });
 
 test("setup reports a command that only this shell's PATH has, with the fix", () => {

@@ -19,7 +19,7 @@ process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 const SKILLS = fileURLToPath(new URL('../skills', import.meta.url));
 const HOOKS = fileURLToPath(new URL('../agent-hooks', import.meta.url));
-const NONE = { lines: [], problems: [] };
+const NONE = { lines: [], problems: [], ok: true };
 const yes = async () => true;
 const no = async () => false;
 
@@ -161,6 +161,7 @@ test('declining, or no terminal, leaves the settings untouched and says what to 
     const h = newHome('.claude');
     write(h.settings, '{"model":"opus"}');
     const before = h.tree();
+    assert.equal((await installHooks(no)).ok, false);
     assert.match((await installHooks(no)).lines.join('\n'), /Left .*settings\.json as it is.*touch .*\.coordination-always/);
     assert.match((await installHooks(null)).lines.join('\n'), /"SessionStart"[^]*session-start\.mjs[^]*no terminal[^]*touch/);
     assert.deepEqual(h.tree(), before);
@@ -175,8 +176,9 @@ test("Kronik's hooks under another path or matcher aren't added again", async ()
     };
     write(h.settings, JSON.stringify({ hooks }));
     // The user may have turned them off, so that is only said.
-    const { lines } = await installHooks(assert.fail);
+    const { lines, ok } = await installHooks(assert.fail);
     assert.match(lines[0], /in place but off/);
+    assert.equal(ok, false);
     assert.ok(!existsSync(h.flag));
     assert.deepEqual(h.read(), { hooks });
     // One of the two missing: only that one is added.
@@ -184,6 +186,39 @@ test("Kronik's hooks under another path or matcher aren't added again", async ()
     await installHooks(yes);
     assert.deepEqual(h.read().hooks.SessionStart, hooks.SessionStart);
     assert.equal(h.read().hooks.PostToolUse.length, 1);
+});
+
+test('only hooks whose scripts are surely there are said to be in order', async () => {
+    const h = newHome('.claude', 'my dir');
+    write(h.flag, '');
+    symlinkSync(HOOKS, h.at('my dir/agent-hooks'));
+    symlinkSync(HOOKS, h.at('agent-hooks'));
+    const run = async (command) => {
+        const group = (s) => [{ hooks: [typeof command === 'function' ? { type: 'command', ...command(s) } : { type: 'command', command: `${command.replace('SCRIPT', `agent-hooks/${s}`)}` }] }];
+        write(h.settings, JSON.stringify({ hooks: { SessionStart: group('session-start.mjs'), PostToolUse: group('tab-reminder.mjs') } }));
+        return installHooks(assert.fail);
+    };
+    for (const good of ['node ~/SCRIPT', 'node "$HOME/SCRIPT"', `${process.execPath} $HOME/SCRIPT`, `node '${h.at('my dir')}/SCRIPT'`, `node '${h.home}/SCRIPT'`, `f='${h.at('my dir')}/SCRIPT'; [ ! -f "$f" ] || node "$f"`, `node "${h.at('my dir')}/SCRIPT"`, 'f=~/SCRIPT; [ ! -f $f ] || node $f', (s) => ({ command: 'node', args: [h.at('agent-hooks', s)] })]) {
+        assert.deepEqual(await run(good), NONE, String(good));
+    }
+    for (const bad of ['node /gone/SCRIPT', 'node "~/SCRIPT"', 'mine.sh; node ~/SCRIPT', `node ${h.at('my dir')}/SCRIPT`, `f='${h.at('my dir')}/SCRIPT'; [ ! -f $f ] || node $f`, '/gone/bin/node ~/SCRIPT', 'cat ~/SCRIPT', (s) => ({ command: 'cat', args: [h.at('agent-hooks', s)] }), (s) => ({ command: 'node', args: [`/gone/agent-hooks/${s}`] })]) {
+        const { lines, problems, ok } = await run(bad);
+        assert.deepEqual([problems, ok], [[], false], String(bad));
+        assert.match(lines.join('\n'), /Can't tell whether the SessionStart hook .* finds session-start\.mjs[^]*PostToolUse/);
+    }
+    Object.assign(process.env, { HOME: h.at('my dir'), CLAUDE_CONFIG_DIR: h.at('.claude') });
+    assert.deepEqual(await run('node "$HOME/SCRIPT"'), NONE);
+    assert.match((await run('node $HOME/SCRIPT')).lines[0], /Can't tell/);
+});
+
+test("a hook setup can't read is mentioned too when the other one is missing", async () => {
+    for (const answer of [yes, no, null]) {
+        const h = newHome('.claude');
+        write(h.settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'mine.sh; node ~/agent-hooks/session-start.mjs' }] }] } }));
+        const { lines, ok } = await installHooks(answer);
+        assert.match(lines.at(-1), /Can't tell whether the SessionStart hook/);
+        assert.equal(ok, false);
+    }
 });
 
 test('a hook whose script is gone gets the new path, in its own entry', async () => {

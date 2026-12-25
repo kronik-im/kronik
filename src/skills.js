@@ -61,7 +61,8 @@ function otherSkill(path) {
 
 /**
  * Link Kronik's skills into the skills dir of each harness that is installed,
- * where it doesn't find them yet. Returns { lines, problems }.
+ * where it doesn't find them yet. Returns { lines, problems, ok }, with `ok`
+ * when every one has them now, and there is one.
  */
 export function installSkills() {
     const lines = [];
@@ -92,5 +93,5 @@ export function installSkills() {
         }
         if (linked.length) lines.push(`Linked the ${linked.join(' and ')} skill${linked.length > 1 ? 's' : ''} into ${own}, for ${HARNESSES[harness].name}.`);
     }
-    return { lines, problems: [...problems] };
+    return { lines, problems: [...problems], ok: installed.length > 0 && !problems.size };
 }

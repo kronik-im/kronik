@@ -133,14 +133,20 @@ function fail(msg, code = 1) {
 /** The last of `kronik setup`, whatever the workspace: the user's harnesses, and whether new tabs find what agents need. */
 async function setupUser() {
     const terminal = process.stdin.isTTY && process.stdout.isTTY;
-    for (const install of [installSkills, () => installHooks(terminal ? ask : null)]) {
-        const { lines, problems } = await install();
+    const parts = { skills: installSkills, hooks: () => installHooks(terminal ? ask : null), 'new tabs': checkNewTab };
+    const good = [];
+    for (const [name, check] of Object.entries(parts)) {
+        const { lines = [], problems, hint, ok } = await check();
         for (const line of lines) console.log(line);
         for (const p of problems) console.error(`kronik: ${p}`);
+        if (hint) console.log(hint);
+        if (ok) good.push(name);
     }
-    const { problems, hint } = await checkNewTab();
-    for (const p of problems) console.error(`kronik: ${p}`);
-    if (hint) console.log(hint);
+    // So that a run with nothing to change doesn't look as if it checked nothing.
+    if (good.length) {
+        const list = new Intl.ListFormat('en-GB').format(good);
+        console.log(`${list[0].toUpperCase()}${list.slice(1)}: ${good.length > 1 ? 'all ' : ''}in order.`);
+    }
 }
 
 const [cmd, ...args] = process.argv.slice(2);
