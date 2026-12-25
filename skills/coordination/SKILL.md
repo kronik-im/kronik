@@ -12,6 +12,8 @@ triggers:
 
 # coordination
 
+<!-- agent-hooks/session-start.mjs repeats the rules that hold from the start. Keep the two in step. -->
+
 Enable a coordination layer via an XMPP MUC that allows agents in a Herdr
 workspace to effectively collaborate on related tasks.
 

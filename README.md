@@ -229,8 +229,9 @@ setup again, in a workspace or with the name of one, after moving Kronik or
 removing the Node version it was installed under: it repairs its hooks' paths
 and its links, or says which to fix by hand.
 
-- **`session-start.mjs`** injects the skill, with the agent's XMPP account,
-  room and your JID, the agent's name, and the tab's label and rename command, and runs `kronik fresh`.
+- **`session-start.mjs`** tells the agent to read the skill, and gives it its
+  XMPP account, room and your JID, its name, and the tab's label and rename
+  command. It also runs `kronik fresh`.
   The account is `CONVERSE_ACCOUNT` when set (Kronik sets it in the tabs it
   starts), else `kronik account`, and the room and JID come from its converse
   config. In Claude Code it exports `CONVERSE_ACCOUNT`, `CONVERSE_ROOM` and
