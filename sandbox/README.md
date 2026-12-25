@@ -125,19 +125,48 @@ Kronik still mounts the daemon's own socket.
   submodules and of repos below a writable directory, `.envrc`, `.claude/settings.json`. In the agent's
   own state: the configs of Codex, OpenCode and Crush, and Claude's memory.
 
-  Claude's settings, hooks, skills, plugins, agents, commands, workflows, rules,
-  output styles and `CLAUDE.md` are read-only in the sandbox, and so is what its
-  settings run from `~/.claude`, so change those outside it. The launcher
-  refuses symlinks at protected paths in this shared state. Use regular files
-  and directories or set `CLAUDE_SANDBOX_HOME` to a separate state directory.
-  The dirs with scripts that Claude
-  writes and runs itself, such as `shell-snapshots`, are the sandbox's own and
-  gone when it ends. Its `~/.claude.json` is a copy, one
-  per agent running in a workspace directory, in
-  `~/.cache/agent-sandbox/claude-json`. Your MCP servers and login are copied
-  in at each launch, and nothing is copied back. An empty directory holds the
-  name `~/.claude/.config.json`, which Claude would use instead if an agent
-  made it.
+  The sandbox has a `~/.claude` of its own, in memory, with parts of yours in
+  it. What Claude writes for you to keep, such as `projects` and
+  `history.jsonl`, is writable. Everything else there (settings, hooks, skills,
+  plugins, `CLAUDE.md` and so on) is read-only, so change it outside the
+  sandbox, and what Claude writes and runs itself, such as `shell-snapshots`,
+  isn't there. Anything new an agent puts at the top of `~/.claude` is gone when
+  the sandbox ends. If a plugin keeps data in a directory of its own there, add
+  that to `rw_dirs`. `~/.claude` itself can't be the workspace.
+
+  A running sandbox keeps the `settings.json` and `CLAUDE.md` it started with
+  when a program replaces yours, as Claude does when you change a setting.
+  Restart the agent to get the new ones. In the same way, prompts from a running
+  sandbox stop reaching your `history.jsonl` once Claude trims it.
+
+  With `bwrap`, Claude doesn't start where the agent can write the directory that
+  holds this state, such as in a `~/dotfiles` that `~/.claude` links into: it
+  could change your settings and hooks there. `srt` protects them there too.
+
+  Sandboxes share Claude's login through a directory in
+  `~/.cache/agent-sandbox/claude-login`, which is kept the same as yours while
+  one runs (`claude-login.mjs`). Logging out on the host logs them out too, but
+  logging out in a sandbox doesn't last. This needs `node` on your `PATH`.
+
+  The launcher refuses symlinks in place of Claude's configuration. Use regular
+  files and directories or set `CLAUDE_SANDBOX_HOME` to a separate state
+  directory. `~/.claude.json` is a copy, one per agent running in a workspace
+  directory, in `~/.cache/agent-sandbox/claude-json`. Your MCP servers and login
+  are copied in at each launch, and nothing is copied back.
+- **Replacing a read-only path inside a writable directory.** When a program
+  outside the sandbox removes such a path, or renames it or another over it, the
+  mount over it is gone, and a running agent can write what is there now. That
+  goes for the directory or file mounted, not for the files in a directory:
+  replacing a git hook is fine, replacing `.git/hooks` isn't. These have to be in
+  directories that the agent and you both write, so they can't be protected as
+  `~/.claude` is:
+  - the git hooks directory, and the `.git` file of a worktree (`srt` only). Git
+    itself doesn't replace either.
+  - what you or Kronik mount read-only (`RO_BINDS`), such as Kronik's own
+    checkout, when it's inside one of the `rw_dirs`.
+  - an agent's program inside its own state, such as Codex's in `~/.codex`.
+
+  Restart the agents that were running if you replace one of these.
 
 ## One-time host setup (Ubuntu 23.10+/24.04)
 

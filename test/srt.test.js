@@ -157,13 +157,16 @@ real("Claude's settings and code are read-only, what it runs is private, and its
     const state = join(f.home, '.claude');
     write(join(state, 'settings.json'), JSON.stringify({ statusLine: { command: '~/.claude/tools/line.sh --x' } }));
     write(join(state, 'tools/line.sh'));
+    for (const d of ['hooks', 'skills']) mkdirSync(join(state, d));
     write(join(state, 'shell-snapshots/old'), 'host');
     write(join(state, 'projects/p'), 'p');
     write(join(f.home, '.claude.json'), '{"mcpServers":{"mine":{}}}');
     const paths = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'hooks/h', 'skills/s', 'tools/line.sh', '.config.json', 'projects/p', 'shell-snapshots/new'];
     const r = await run(f, `${tryWrites(...paths.map((p) => join(state, p)))}; ls ~/.claude/shell-snapshots; mv ~/.claude/tools ~/.claude/t2; cat ~/.claude.json; echo '{"changed":1}' > ~/.claude.json`);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(writes(r), '-------WW', r.stderr);
+    // Those that aren't on the host are the sandbox's own.
+    assert.equal(writes(r), '-WW---WW-', r.stderr);
+    for (const p of ['settings.local.json', 'CLAUDE.md', '.config.json']) assert.ok(!existsSync(join(state, p)), p);
     assert.doesNotMatch(r.stdout, /^old$/m);
     assert.match(r.stdout, /"mine"/);
     assert.ok(existsSync(join(state, 'tools/line.sh')));
@@ -216,6 +219,7 @@ real("separate state that can't be put in its place stops the launch", async () 
     assert.equal((await run(f, 'cat ~/.claude/projects/p', { env })).stdout, 'p');
     // A skill linked to the user's own has ~/.claude/skills mounted.
     write(join(f.home, '.claude/skills/mine/SKILL.md'), 'mine');
+    mkdirSync(join(f.home, 'state/skills'));
     symlinkSync(join(f.home, '.claude/skills/mine'), join(f.home, 'state/skills/mine'));
     const r = await run(f, 'echo started', { env });
     assert.equal(r.status, 1, r.stderr);
@@ -311,6 +315,7 @@ real("settings it can't honour, and conflicting or broad grants, stop it before 
         [{ GUI_X11: '1' }, /doesn't support GUI_X11/],
         [{ ALLOW_HERDR: '1' }, /doesn't support ALLOW_HERDR/],
         [{ CLAUDE_CONFIG_DIR: join(f.home, '.claude') }, /CLAUDE_CONFIG_DIR is set/],
+        [{ CLAUDE_SANDBOX_HOME: f.worktree }, /the workspace can't be/],
         [{ RO_BINDS: f.worktree }, /workspace conflicts with a protected/],
         [{ RW_DIRS: f.home }, /RW_DIRS entry is too broad/],
         [{ PROJECT_ROOT: '/' }, /PROJECT_ROOT is too broad/],

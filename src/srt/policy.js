@@ -68,14 +68,26 @@ export class Policy {
     /** Let the agent read `p`, if it's there and no grant covers it already. */
     readable(p) {
         const path = real(p);
-        if (!path || holdsHome(path) || this.modeOf(path)) return path;
+        if (!path || holdsHome(path) || this.hasHosts(path)) return path;
         this.#modes.set(path, 'ro');
         return path;
     }
 
-    /** An empty directory of the sandbox's own over `p`, gone when it ends. */
-    private(p) {
-        this.#modes.set(realpathSync(p), 'private');
+    /** An empty directory of the sandbox's own over `p`, gone when it ends. What is granted in it is there. */
+    private(p, what = 'directory') {
+        const path = this.#resolve(what, p);
+        if (this.#protected.has(path)) throw new Error(`${what} conflicts with a protected read-only path: ${path}`);
+        this.#modes.set(path, 'private');
+    }
+
+    /** The mode asked for at the real path `path` itself, or undefined. */
+    granted(path) {
+        return this.#modes.get(path);
+    }
+
+    /** Whether the sandbox has something of the host's at `path`, rather than nothing or a directory of its own. */
+    hasHosts(path) {
+        return !['private', null].includes(this.modeOf(path));
     }
 
     #nearest(path) {
@@ -91,12 +103,12 @@ export class Policy {
         return at && this.#modes.get(at);
     }
 
-    /** The paths granted that are pinned, a pinned git dir's hooks, or inside the pinned workspace. */
+    /** The host's paths granted that are pinned, a pinned git dir's hooks, or inside the pinned workspace. */
     pinnedGrants() {
         const [workspace] = this.#pinned;
         if (!workspace) return [];
         const hooks = (p) => basename(p) === 'hooks' && this.#pinned.has(dirname(p));
-        return [...this.#modes.keys()].filter((p) => this.#pinned.has(p) || hooks(p) || under(p, [workspace]));
+        return [...this.#modes.keys()].filter((p) => this.hasHosts(p)).filter((p) => this.#pinned.has(p) || hooks(p) || under(p, [workspace]));
     }
 
     /** A grant below `path`, which makes it a directory in the sandbox, or undefined. */
