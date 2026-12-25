@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import { configDir, loadConfig, workspaceConfig, notSetUp, addWorkspaceSandbox } from './config.js';
+import { HARNESSES, KRONIK_SKILLS, defaultSkillDirs, ownSkillDir } from './skills.js';
 
 /** The config entry's key: the one named, else this Herdr workspace's. */
 function entryFor(name, config) {
@@ -21,18 +22,16 @@ function entryFor(name, config) {
     return ws.label;
 }
 
-const SKILLS = ['.claude/skills', '.codex/skills', '.agents/skills', '.config/opencode/skills', '.config/crush/skills'];
-
 /**
  * The dirs holding the skills that links in the harnesses' skills dirs lead
- * to, or that such a dir itself links to, outside those dirs, which the
- * sandbox knows. Only a target with a SKILL.md counts, since a sandboxed agent
- * may have made the link.
+ * to, or that such a dir itself links to, outside those dirs and Kronik's own,
+ * which the sandbox knows. Only a target with a SKILL.md counts, since a
+ * sandboxed agent may have made the link.
  */
-export function linkedSkillDirs(home = homedir()) {
-    const known = SKILLS.map((s) => join(realpathSync(home), s));
-    const roots = SKILLS.map((s) => join(home, s));
-    if (process.env.CLAUDE_CONFIG_DIR) roots.push(join(process.env.CLAUDE_CONFIG_DIR, 'skills'));
+export function linkedSkillDirs() {
+    const home = homedir();
+    const known = [...defaultSkillDirs(realpathSync(home)), KRONIK_SKILLS];
+    const roots = new Set([...defaultSkillDirs(home), ...Object.keys(HARNESSES).map(ownSkillDir)]);
     const dirs = new Set();
     const add = (dir) => {
         // A skill right in $HOME would list all of it.

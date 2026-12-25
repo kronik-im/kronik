@@ -24,11 +24,12 @@ import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExite
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { agentName, composeLabel, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openNewBreakout } from './breakout.js';
+import { HARNESSES as KNOWN, skillDirs } from './skills.js';
 import { giveTitle, noteTitle, refreshTitle } from './titles.js';
 
 export class UsageError extends Error {}
 
-const HARNESSES = ['claude', 'codex', 'opencode'];
+const HARNESSES = Object.keys(KNOWN);
 const SPLITS = ['right', 'down'];
 
 /** Quote an argument for a POSIX shell. */
@@ -42,18 +43,7 @@ function skillRef(harness, name) {
 }
 
 function skillInstalled(harness, name, cwd) {
-    const h = homedir();
-    const roots = {
-        claude: [join(process.env.CLAUDE_CONFIG_DIR || join(h, '.claude'), 'skills'), join(cwd, '.claude/skills')],
-        codex: [join(process.env.CODEX_HOME || join(h, '.codex'), 'skills'), join(h, '.agents/skills'), join(cwd, '.agents/skills')],
-        opencode: [
-            join(process.env.XDG_CONFIG_HOME || join(h, '.config'), 'opencode/skills'),
-            join(h, '.claude/skills'),
-            join(h, '.agents/skills'),
-            join(cwd, '.opencode/skills'),
-            join(cwd, '.claude/skills'),
-        ],
-    }[harness];
+    const roots = [...skillDirs(harness), ...KNOWN[harness].project.map((d) => join(cwd, d))];
     return roots.some((r) => existsSync(join(r, name, 'SKILL.md')));
 }
 

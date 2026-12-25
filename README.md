@@ -218,35 +218,16 @@ relay's pid and log.
 The `coordination` skill (`skills/coordination`) tells agents what Kronik
 can't decide for them: what to post, when to hand off, whom to trust. The
 `handoff` skill (`skills/handoff`) hands tasks to new agents with
-`kronik handoff`. Link them into your harness's skill directory:
+`kronik handoff`. `kronik setup` links them into the skills directories of
+Claude Code, Codex and OpenCode, whichever you have.
 
-```sh
-ln -s ~/src/xmpp/kronik/skills/coordination ~/.claude/skills/coordination
-ln -s ~/src/xmpp/kronik/skills/handoff ~/.claude/skills/handoff
-```
-
-Two Claude Code hooks in `agent-hooks/` go with the coordination skill. They
-do nothing unless `~/.claude/.coordination-always` exists and `kronik check`
-passes, nor where the Kronik checkout isn't mounted (a sandbox, say):
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume|clear|compact",
-        "hooks": [{ "type": "command", "command": "f=/path/to/kronik/agent-hooks/session-start.mjs; [ ! -f $f ] || node $f" }]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "f=/path/to/kronik/agent-hooks/tab-reminder.mjs; [ ! -f $f ] || node $f" }]
-      }
-    ]
-  }
-}
-```
+Two Claude Code hooks in `agent-hooks/` go with the coordination skill.
+`kronik setup` shows what it would add to `~/.claude/settings.json` for them,
+and asks first. They run only while `~/.claude/.coordination-always` exists,
+which agreeing creates, and in workspaces where `kronik check` passes. Run
+setup again, in a workspace or with the name of one, after moving Kronik or
+removing the Node version it was installed under: it repairs its hooks' paths
+and its links, or says which to fix by hand.
 
 - **`session-start.mjs`** injects the skill, with the agent's XMPP account,
   room and your JID, the agent's name, and the tab's label and rename command, and runs `kronik fresh`.
