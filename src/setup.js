@@ -52,7 +52,10 @@ export function linkedSkillDirs() {
     return [...dirs].sort();
 }
 
-/** Give the workspace a sandbox block. Returns { workspace, file, added, skillDirs, launcher }. */
+/**
+ * Give the workspace a sandbox block, unless the user turned its sandbox off.
+ * Returns { workspace, file, off, added, skillDirs, launcher }.
+ */
 export function setupSandbox(name) {
     const key = entryFor(name, loadConfig());
     return { workspace: key, file: join(configDir(), 'config.json'), ...addWorkspaceSandbox(key, linkedSkillDirs()) };
