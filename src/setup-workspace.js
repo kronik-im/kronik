@@ -134,8 +134,6 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     return {
         key,
         listed: Object.hasOwn(config.workspaces, key),
-        // Only `kronik setup` on its own, which is about the sandbox, turns it back on.
-        sandboxOff: config.workspaces[key]?.sandbox === false,
         kept,
         user,
         // What makes the accounts, or why nothing can.
@@ -236,10 +234,8 @@ export async function setupWorkspace(opts) {
     }
     if (Object.keys(p.kept).length) addToWorkspace(p.key, p.kept);
     if (p.listed && p.kept.room) lines.push(`Added the room of "${p.key}" to ${configFile()}.`);
-    if (!p.sandboxOff) {
-        const sandbox = setupSandbox(p.key);
-        if (sandbox.added || sandbox.skillDirs.length) lines.push(...sandboxLines(sandbox));
-    }
+    const sandbox = setupSandbox(p.key);
+    if (sandbox.added || sandbox.skillDirs.length) lines.push(...sandboxLines(sandbox));
 
     // Before their configs are there for an agent to be given.
     const marked = unfinishedAccounts();
@@ -315,6 +311,7 @@ export async function setupWorkspace(opts) {
 
 /** What `kronik setup` says about a sandbox block (see setupSandbox). */
 export function sandboxLines(r) {
+    if (r.off) return [`The sandbox of "${r.workspace}" is off, and stays off. To turn it on, remove "sandbox": false from its entry in ${r.file} and run this again.`];
     const lines = [
         r.added
             ? `Gave "${r.workspace}" a sandbox block in ${r.file}: its handed off agents start with \`kronik sandbox\`. Add its directories and opt-ins there.`

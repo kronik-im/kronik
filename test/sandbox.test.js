@@ -945,6 +945,15 @@ test('kronik setup gives the workspace a sandbox block, and says when a launcher
     assert.match(r.stdout, /has a sandbox block .* already/);
     assert.deepEqual(JSON.parse(readFileSync(join(config, 'config.json'), 'utf8')).workspaces.Test, { room: 'test@muc.example.org', sandbox: { allow: ['ssh'] } });
 
+    // So does a sandbox the user turned off, until they remove that.
+    const off = JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: false } } });
+    writeFileSync(join(config, 'config.json'), off);
+    r = setup(['Test']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /The sandbox of "Test" is off.*remove "sandbox": false from its entry in .*config\.json and run this again/);
+    assert.doesNotMatch(r.stdout, /sandbox block/);
+    assert.equal(readFileSync(join(config, 'config.json'), 'utf8'), off);
+
     // Only a workspace Kronik already has.
     r = setup(['Nope']);
     assert.equal(r.status, 1);

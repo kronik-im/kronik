@@ -196,8 +196,9 @@ export function addToWorkspace(key, settings) {
 /**
  * Give the config entry `key`, which must exist, a sandbox block if it has
  * none, and the block `skillDirs` if neither it nor the top one lists any.
- * Returns { added, skillDirs, launcher }: whether the block was added, the
- * skill dirs that were, and the entry's own launcher, which goes first.
+ * `"sandbox": false` is the user's choice, and stays. Returns { off, added,
+ * skillDirs, launcher }: whether it is off like that, whether the block was
+ * added, the skill dirs that were, and the entry's own launcher, which goes first.
  */
 export function addWorkspaceSandbox(key, skillDirs = []) {
     // A linked config.json (a dotfiles repo's, say) is written where it is.
@@ -207,13 +208,14 @@ export function addWorkspaceSandbox(key, skillDirs = []) {
     if (!Object.hasOwn(entries, key)) throw new Error(`there is no workspace "${key}" in ${file}; add it there first`);
     const entry = entries[key] ?? {};
     const launcher = entry.launcher ?? null;
-    const added = entry.sandbox === undefined || entry.sandbox === false;
+    if (entry.sandbox === false) return { off: true, added: false, skillDirs: [], launcher };
+    const added = entry.sandbox === undefined;
     const block = added ? {} : checkSandbox(`of workspace "${key}"`, entry.sandbox);
     if (block.skill_dirs || raw.sandbox?.skill_dirs) skillDirs = [];
-    if (!added && !skillDirs.length) return { added, skillDirs, launcher };
+    if (!added && !skillDirs.length) return { off: false, added, skillDirs, launcher };
     entries[key] = { ...entry, sandbox: { ...block, ...(skillDirs.length && { skill_dirs: skillDirs }) } };
     writeJson(file, raw);
-    return { added, skillDirs, launcher };
+    return { off: false, added, skillDirs, launcher };
 }
 
 /** Write a JSON config file whole, keeping its mode. Only the user can read a new one. */
