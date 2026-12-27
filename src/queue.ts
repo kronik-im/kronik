@@ -6,13 +6,22 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync
 import { join } from 'node:path';
 import { stateDir } from './config.js';
 
-const dir = (account) => join(stateDir(), 'queue', account);
+interface Queued {
+    id: string;
+    text: string;
+    postedAt?: string | null;
+}
+
+const dir = (account: string) => join(stateDir(), 'queue', account);
+
+/** A queued message, by its file's name. Its type is Kronik's own word, which wrote it. */
+const read = (account: string, file: string): Queued => JSON.parse(readFileSync(join(dir(account), file), 'utf8'));
 
 // Several messages may be queued in one millisecond, and must keep their order.
 let lastStamp = 0;
 
 /** Queue a message. `postedAt` is a room post's time, for {@link dropRoomPostsBefore}. */
-export function enqueue(account, id, text, { postedAt } = {}) {
+export function enqueue(account: string, id: string, text: string, { postedAt }: Pick<Queued, 'postedAt'> = {}): void {
     const d = dir(account);
     mkdirSync(d, { recursive: true });
     lastStamp = Math.max(Date.now(), lastStamp + 1);
@@ -21,7 +30,7 @@ export function enqueue(account, id, text, { postedAt } = {}) {
     renameSync(join(d, `.${name}`), join(d, name));
 }
 
-export function pending(account) {
+export function pending(account: string): string[] {
     try {
         return readdirSync(dir(account))
             .filter((f) => f.endsWith('.json') && !f.startsWith('.'))
@@ -32,11 +41,11 @@ export function pending(account) {
 }
 
 /** Drop the queued room posts from before `since` (ms): they were for an earlier agent. */
-export function dropRoomPostsBefore(account, since) {
+export function dropRoomPostsBefore(account: string, since: number): void {
     for (const f of pending(account)) {
-        const path = join(dir(account), f);
         try {
-            if (Date.parse(JSON.parse(readFileSync(path, 'utf8')).postedAt) < since) rmSync(path, { force: true });
+            const { postedAt } = read(account, f);
+            if (postedAt && Date.parse(postedAt) < since) rmSync(join(dir(account), f), { force: true });
         } catch {
             // Delivered meanwhile, or junk, which flush removes.
         }
@@ -49,7 +58,7 @@ export function dropRoomPostsBefore(account, since) {
  * time (the lock is a directory, which mkdir makes atomically); a second
  * returns at once and leaves it to the first.
  */
-export function flush(account, deliver) {
+export function flush(account: string, deliver: (text: string) => void): number {
     const files = pending(account);
     if (!files.length) return 0;
     const lock = join(dir(account), '.lock');
@@ -65,10 +74,10 @@ export function flush(account, deliver) {
         return 0;
     }
     try {
-        const items = [];
+        const items: (Queued & { f: string })[] = [];
         for (const f of pending(account)) {
             try {
-                items.push({ f, ...JSON.parse(readFileSync(join(dir(account), f), 'utf8')) });
+                items.push({ f, ...read(account, f) });
             } catch {
                 rmSync(join(dir(account), f), { force: true });
             }

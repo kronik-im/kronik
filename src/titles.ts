@@ -9,15 +9,18 @@
 
 import * as herdr from './herdr.js';
 import { withLock } from './accounts.js';
-import { agentsIn, titleOf, LABELS } from './agents.js';
+import { agentsIn, titleOf, LABELS, type Agent } from './agents.js';
 import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
 
 const SHARED = 'shared-titles';
+const sharedTitle = (tabId: string) => readState<string | null>(recordFile(SHARED, tabId), null);
 
-const namesOf = (agents) => agents.map((a) => a.nick).join(' + ');
+type Titled = Pick<Agent, 'tab' | 'pane' | 'ws' | 'nick'>;
+
+const namesOf = (agents: readonly { nick: string | null }[]) => agents.map((a) => a.nick).join(' + ');
 
 /** Note the title an agent has given its tab. Whether that worked. */
-export function noteTitle(paneId, title) {
+export function noteTitle(paneId: string, title: string): boolean {
     try {
         writeState(recordFile(LABELS, paneId), title);
         return true;
@@ -27,21 +30,21 @@ export function noteTitle(paneId, title) {
 }
 
 /** Put the agents' names on a tab. The record comes last, so that a failed rename leaves none. */
-function share(tab, names) {
+function share(tab: { tab_id: string; label: string | null }, names: string): string {
     if (tab.label !== names) herdr.renameTab(tab.tab_id, names);
-    if (readState(recordFile(SHARED, tab.tab_id), null) !== names) writeState(recordFile(SHARED, tab.tab_id), names);
+    if (sharedTitle(tab.tab_id) !== names) writeState(recordFile(SHARED, tab.tab_id), names);
     return names;
 }
 
-/** An agent ({ tab, pane, ws, nick }) gives its tab a title. Returns the one the tab gets. */
-export function giveTitle(agent, title) {
+/** An agent gives its tab a title. Returns the one the tab gets. */
+export function giveTitle(agent: Titled, title: string): string {
     if (noteTitle(agent.pane.pane_id, title)) return withLock(() => titleNow(agent, title));
     herdr.renameTab(agent.tab.tab_id, title);
     return title;
 }
 
 /** Call it with the lock, or a refresh meanwhile would take the new title for the user's. */
-function titleNow({ tab, pane, ws, nick }, title) {
+function titleNow({ tab, pane, ws, nick }: Titled, title: string): string {
     const order = herdr.listPanes(tab.workspace_id).map((p) => p.pane_id);
     // It is there itself, though Herdr may not show it yet.
     const others = agentsIn(tab, ws).filter((a) => a.pane.pane_id !== pane.pane_id);
@@ -54,15 +57,15 @@ function titleNow({ tab, pane, ws, nick }, title) {
 }
 
 /** Bring a tab's title in line with the agents in it, unless the user chose it. */
-export const refreshTitle = (tabId) => withLock(() => refresh(tabId));
+export const refreshTitle = (tabId: string): void => withLock(() => refresh(tabId));
 
-function refresh(tabId) {
-    const shared = readState(recordFile(SHARED, tabId), null);
+function refresh(tabId: string): void {
+    const shared = sharedTitle(tabId);
     const tabs = herdr.listTabs();
     if (!tabs.length) return; // Herdr may not have restored them.
     const tab = tabs.find((t) => t.tab_id === tabId);
     const ws = tab && workspaceConfig(loadConfig(), herdr.getWorkspace(tab.workspace_id));
-    if (!ws || (shared !== null && tab.label !== shared)) return removeRecord(SHARED, tabId);
+    if (!tab || !ws || (shared !== null && tab.label !== shared)) return removeRecord(SHARED, tabId);
     const agents = agentsIn(tab, ws);
     if (agents.length > 1) {
         // From before Kronik kept these: the title says whose it is.
@@ -78,6 +81,6 @@ function refresh(tabId) {
 }
 
 /** The same for every shared tab, after an agent has gone from one. */
-export function refreshShared() {
+export function refreshShared(): void {
     for (const [tabId] of readRecords(SHARED)) refreshTitle(tabId);
 }

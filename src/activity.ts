@@ -43,7 +43,7 @@ sleepily smoothly softly solemnly stylishly swiftly tenderly valiantly warmly
 whimsically wistfully
 `.trim().split(/\s+/);
 
-const pick = (words) => words[randomInt(words.length)];
+const pick = (words: readonly string[]) => words[randomInt(words.length)];
 
 /** A random activity, such as "polishing-thrusters-gladly". */
-export const activity = () => `${pick(VERBS)}-${pick(NOUNS)}-${pick(ADVERBS)}`;
+export const activity = (): string => `${pick(VERBS)}-${pick(NOUNS)}-${pick(ADVERBS)}`;

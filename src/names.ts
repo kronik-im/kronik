@@ -9,7 +9,7 @@
 // "names" in Kronik's config replaces the list.
 
 import * as converse from './converse.js';
-import { loadConfig, noRoom, workspacesOf } from './config.js';
+import { loadConfig, noRoom, workspacesOf, type Config } from './config.js';
 import { isAgentName } from './naming.js';
 
 const NAMES = `
@@ -28,32 +28,46 @@ feynman hawking sagan hubble planck euclid hypatia noether mendel lovelace
 zorp bleep snork wibble
 `.trim().split(/\s+/);
 
+/** An agent's account in a configured workspace. */
+export interface NamedAccount {
+    workspace: string;
+    room: string | null;
+    account: string;
+    jid: string | null | undefined;
+    name: string;
+    /** Whether another account has that name too. */
+    shared: boolean;
+}
+
 /** The names to give out: the config's, or Kronik's own. Throws on one that can't be used. */
-export function nameList(config) {
-    const names = config.names ?? NAMES;
+export function nameList(config: Pick<Config, 'names'>): string[] {
+    const names: unknown = config.names ?? NAMES;
     if (!Array.isArray(names)) throw new Error('"names" in the config must be a list of names');
-    const bad = names.filter((n) => !isAgentName(n));
+    const bad = names.filter((n: unknown) => !isAgentName(n));
     if (bad.length) throw new Error(`"names" in the config has ${bad.map((n) => JSON.stringify(n)).join(', ')}; a name is 3 to 8 letters, a to z`);
     const twice = names.filter((n, i) => names.indexOf(n) !== i);
     if (twice.length) throw new Error(`"names" in the config has ${[...new Set(twice)].join(', ')} more than once`);
-    return names;
+    return names.filter(isAgentName);
 }
 
 /**
  * The names in use, and those left to give out: { agents, free }. `agents` has
- * the agents' accounts in every configured workspace: [{ workspace, room,
- * account, jid, name, shared }], with `shared` true when another account has
- * that name too. No name is free that would give a new account the name, or
- * the JID, of another: it could log in to that with the password in the keyring.
+ * the agents' accounts in every configured workspace. No name is free that
+ * would give a new account the name, or the JID, of another: it could log in to
+ * that with the password in the keyring.
  */
-export function planNames(config, accounts, nickOf) {
-    const localpart = (jid) => jid?.trim().toLowerCase().split('@')[0];
+export function planNames(
+    config: Config,
+    accounts: readonly converse.Account[],
+    nickOf: (account: string) => string | null | undefined,
+): { agents: NamedAccount[]; free: string[] } {
+    const localpart = (jid?: string | null) => jid?.trim().toLowerCase().split('@')[0];
     const nicks = new Map(accounts.map(({ name }) => [name, nickOf(name)?.toLowerCase()]));
     const agents = workspacesOf(config).flatMap((ws) =>
         converse.agentAccounts(ws, accounts).map((account) => {
-            const name = nicks.get(account);
+            const name = nicks.get(account)!; // An agent's account has one: see accountRole.
             const shared = accounts.some((b) => b.name !== account && nicks.get(b.name) === name);
-            return { workspace: ws.label, room: ws.room, account, jid: accounts.find((a) => a.name === account).jid, name, shared };
+            return { workspace: ws.label, room: ws.room, account, jid: accounts.find((a) => a.name === account)?.jid, name, shared };
         }),
     );
     const taken = new Set(accounts.flatMap((a) => [a.name.toLowerCase(), localpart(a.jid), nicks.get(a.name)]));
@@ -61,15 +75,16 @@ export function planNames(config, accounts, nickOf) {
 }
 
 /** The next of the names left, which is then no longer. */
-export function takeName(free) {
-    if (!free.length) throw new Error('there are more agent accounts than names: add some to "names" in the config');
-    return free.shift();
+export function takeName(free: string[]): string {
+    const name = free.shift();
+    if (name === undefined) throw new Error('there are more agent accounts than names: add some to "names" in the config');
+    return name;
 }
 
 /** What `kronik names` prints: each workspace with its room, and under it its agents, by name. */
-export function nameLines({ config = loadConfig() } = {}) {
+export function nameLines({ config = loadConfig() }: { config?: Config } = {}): string[] {
     const accounts = converse.listAccounts();
-    const { agents } = planNames(config, accounts, (a) => converse.accountConfig(a, accounts).nick);
+    const { agents } = planNames(config, accounts, (a) => converse.accountConfig(a, accounts)?.nick);
     const blocks = workspacesOf(config).map(({ label, room }) => {
         if (!room) return [noRoom(label)];
         const own = agents.filter((a) => a.workspace === label).sort((a, b) => (a.name < b.name ? -1 : 1));

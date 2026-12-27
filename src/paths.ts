@@ -1,10 +1,11 @@
 // Questions about paths that decide what a sandbox mounts.
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { codeOf } from './json.js';
 
-export const isDir = (p) => {
+export const isDir = (p: string): boolean => {
     try {
         return statSync(p).isDirectory();
     } catch {
@@ -12,7 +13,7 @@ export const isDir = (p) => {
     }
 };
 
-export const isFile = (p) => {
+export const isFile = (p: string): boolean => {
     try {
         return statSync(p).isFile();
     } catch {
@@ -20,20 +21,20 @@ export const isFile = (p) => {
     }
 };
 
-export const isLink = (p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+export const isLink = (p: string): boolean => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
 /** Whether `p` is one of `dirs` or inside one. */
-export const under = (p, dirs) => dirs.some((d) => p === d || p.startsWith(d === '/' ? d : `${d}/`));
+export const under = (p: string, dirs: readonly string[]): boolean => dirs.some((d) => p === d || p.startsWith(d === '/' ? d : `${d}/`));
 
 /** The directories in a REF_DIRS or RW_DIRS setting: split at spaces, or at line breaks if there are any. */
-export const splitDirs = (list = '') => list.split(list.includes('\n') ? '\n' : /\s+/).filter(Boolean);
+export const splitDirs = (list = ''): string[] => list.split(list.includes('\n') ? '\n' : /\s+/).filter(Boolean);
 
 /**
  * What is at the real path `p`, as "<device>:<inode>", or null when `p` leads
  * elsewhere. Both come from one open file, so no swap of `p` can come between.
  */
-export function idAt(p) {
-    let fd;
+export function idAt(p: string): string | null {
+    let fd: number | undefined;
     try {
         fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
         if (readlinkSync(`/proc/self/fd/${fd}`) !== p) return null;
@@ -52,8 +53,8 @@ export function idAt(p) {
  * so nothing is made elsewhere when one is swapped for a link meanwhile. Throws
  * when `dir` has moved, or one of them is there and isn't a directory.
  */
-export function makeDirsIn(dir, names) {
-    const open = (p) => openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+export function makeDirsIn(dir: string, names: readonly string[]): void {
+    const open = (p: string) => openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     let fd = open(dir);
     try {
         if (readlinkSync(`/proc/self/fd/${fd}`) !== dir) throw new Error(`${dir} has moved`);
@@ -62,7 +63,7 @@ export function makeDirsIn(dir, names) {
             try {
                 mkdirSync(at);
             } catch (e) {
-                if (e.code !== 'EEXIST') throw e;
+                if (codeOf(e) !== 'EEXIST') throw e;
             }
             const next = open(at);
             closeSync(fd);
@@ -80,7 +81,7 @@ const MAX_GIT_FILE = 8 * 1024;
  * The text of a small regular file. Throws on anything else: an agent could
  * put a pipe or a device in a file's place, and reading that would never end.
  */
-function readSmall(p) {
+function readSmall(p: string): string {
     const fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
         if (!fstatSync(fd).isFile()) throw new Error(`${p} is not a file`);
@@ -97,7 +98,7 @@ function readSmall(p) {
  * The nearest directory at or above `from` for which `holds` is true,
  * stopping below the home directory so that is never mounted whole.
  */
-export function codeDir(from, holds) {
+export function codeDir(from: string, holds: (dir: string) => boolean): string | null {
     const home = realpathSync(homedir());
     for (let dir = from; dir !== '/' && dir !== home; dir = dirname(dir)) {
         if (holds(dir)) return dir;
@@ -106,13 +107,13 @@ export function codeDir(from, holds) {
 }
 
 /** Whether mounting `p`, a real path, would take in the whole home directory, or all of /. */
-export const holdsHome = (p) => under(realpathSync(homedir()), [p]);
+export const holdsHome = (p: string): boolean => under(realpathSync(homedir()), [p]);
 
 /** The nearest checkout marker, regardless of what its contents say. */
-function gitMarker(dir) {
+function gitMarker(dir: string): { top: string; dot: string; stat: Stats } | null {
     for (let d = dir; ; d = dirname(d)) {
         const dot = join(d, '.git');
-        let stat = null;
+        let stat: Stats | null = null;
         try {
             stat = lstatSync(dot);
         } catch {
@@ -121,6 +122,12 @@ function gitMarker(dir) {
         if (stat) return { top: d, dot, stat };
         if (d === '/') return null;
     }
+}
+
+export interface GitDirs {
+    top: string;
+    common: string;
+    linked: boolean;
 }
 
 /**
@@ -135,7 +142,7 @@ function gitMarker(dir) {
  * it. Any other `.git` file, a submodule's included, gives nothing. Nor does a
  * `.git` that is a symlink, which an agent could aim at any directory.
  */
-export function gitDirs(dir) {
+export function gitDirs(dir: string): GitDirs | null {
     const marker = gitMarker(dir);
     if (!marker) return null;
     const { top, dot, stat } = marker;
@@ -143,7 +150,7 @@ export function gitDirs(dir) {
     return stat.isFile() ? linkedGitDirs(dot) : null;
 }
 
-function linkedGitDirs(dot) {
+function linkedGitDirs(dot: string): GitDirs | null {
     try {
         const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot));
         if (!m) return null;
@@ -161,13 +168,18 @@ function linkedGitDirs(dot) {
     }
 }
 
+export interface GitGuard {
+    path: string;
+    dir: string | null;
+}
+
 /**
  * What the host would act on in the checkouts `dirs` are in, and an agent
  * mustn't change: git's hooks, and a linked worktree's `.git` file, which says
  * where its repo is. Each as { path, dir }, `dir` being the git dir that hooks
  * are in, and null for a file. Not those of repos further down.
  */
-export function gitGuards(dirs) {
+export function gitGuards(dirs: readonly string[]): GitGuard[] {
     return dirs.flatMap((d) => {
         const git = gitDirs(d);
         if (!git) return [];
@@ -177,7 +189,7 @@ export function gitGuards(dirs) {
 }
 
 /** Make the directory of one of {@link gitGuards} if it isn't there, or an agent could, with hooks of its own. */
-export function makeGuarded({ path, dir }) {
+export function makeGuarded({ path, dir }: GitGuard): void {
     if (dir && !existsSync(path)) mkdirSync(path, { recursive: true });
 }
 
@@ -187,7 +199,7 @@ export function makeGuarded({ path, dir }) {
  * a repo, where {@link gitDirs} trusts nothing it finds, or when a link leads
  * to `dir`, which an agent could have put there. Runs no git.
  */
-export function repoOf(dir) {
+export function repoOf(dir: string | null | undefined): string | null {
     try {
         if (!dir || realpathSync(dir) !== dir) return null;
         const git = gitDirs(dir);
@@ -204,7 +216,7 @@ export function repoOf(dir) {
  * A submodule or other checkout with an untrusted .git file can still use
  * the directory containing that marker as its identity.
  */
-export function projectOf(dir) {
+export function projectOf(dir: string): string {
     const repo = repoOf(dir);
     const marker = repo ? null : gitMarker(dir);
     const project = repo ?? (marker?.stat.isFile() ? marker.top : null);
@@ -213,4 +225,4 @@ export function projectOf(dir) {
 }
 
 /** Whether git would take `dir` for a repo's git dir. */
-const isGitDir = (dir) => existsSync(join(dir, 'HEAD')) && isDir(join(dir, 'objects')) && isDir(join(dir, 'refs'));
+const isGitDir = (dir: string) => existsSync(join(dir, 'HEAD')) && isDir(join(dir, 'objects')) && isDir(join(dir, 'refs'));

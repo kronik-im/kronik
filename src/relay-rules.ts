@@ -11,17 +11,40 @@
 // and only from room members and the user's JID. Everything else stays in the
 // room, and so does what was posted there before the agent started.
 
+import type { Message, Occupant } from './converse.js';
+
 const MEMBER_AFFILIATIONS = new Set(['member', 'admin', 'owner']);
 
-const bare = (jid) => (jid ?? '').split('/')[0].toLowerCase();
-const resource = (jid) => {
-    const i = (jid ?? '').indexOf('/');
-    return i < 0 ? '' : jid.slice(i + 1);
+/** What a message is judged by. In a breakout room, `occupants` are that room's. */
+export interface RelayContext {
+    /** The agent's name, its room nickname (bender). */
+    nick: string;
+    /** The workspace room's JID. */
+    room: string;
+    /** The user's bare JID. */
+    owner?: string | null;
+    occupants?: ReadonlyMap<string, Occupant>;
+    /** The ids of the agent's own messages. */
+    ownIds?: ReadonlySet<string>;
+    /** The bare JIDs of the agents this one handed work to. */
+    delegates?: ReadonlySet<string>;
+    /** When the agent started, in ms, or null when not known. */
+    since?: number | null;
+    /** The JIDs of the breakout rooms the agent is in. */
+    breakouts?: ReadonlySet<string>;
+}
+
+type Jid = string | null | undefined;
+
+const bare = (jid: Jid) => (jid ?? '').split('/')[0].toLowerCase();
+const resource = (jid: Jid) => {
+    const [, ...rest] = (jid ?? '').split('/');
+    return rest.join('/');
 };
-const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Does the text name nick as a whole word ("bender" but not "benders")? */
-export function namesNick(body, nick) {
+export function namesNick(body: string | null | undefined, nick: string): boolean {
     return new RegExp(`(^|[^\\w-])@?${escape(nick)}(?![\\w-])`, 'i').test(body ?? '');
 }
 
@@ -30,7 +53,7 @@ export function namesNick(body, nick) {
  * user, which needs no lookup, 'room' for one to judge by the room's
  * occupants, or null for one that isn't relayed whoever sent it.
  */
-export function candidate(msg, ctx) {
+export function candidate(msg: Message | null | undefined, ctx: RelayContext): 'dm' | 'room' | null {
     if (!msg || msg.direction !== 'incoming' || msg.retracted) return null;
     const owner = bare(ctx.owner);
     if (!isBreakout(msg, ctx) && bare(msg.conversation) !== bare(ctx.room)) {
@@ -38,13 +61,13 @@ export function candidate(msg, ctx) {
         return owner && bare(msg.from) === owner ? 'dm' : null;
     }
     // Meant for an earlier agent, whose name and account this one has now.
-    if (ctx.since && Date.parse(msg.time) < ctx.since) return null;
+    if (ctx.since && Date.parse(msg.time ?? '') < ctx.since) return null;
     const nick = senderNick(msg);
     return nick && nick !== ctx.nick ? 'room' : null;
 }
 
 // Why a room message is for the agent, whoever sent it.
-function addressed(msg, ctx) {
+function addressed(msg: Message, ctx: RelayContext): 'breakout' | 'named' | 'reply' | null {
     // A breakout room holds only the agents talking there, and the user.
     if (isBreakout(msg, ctx)) return 'breakout';
     if (namesNick(msg.body, ctx.nick)) return 'named';
@@ -57,54 +80,40 @@ function addressed(msg, ctx) {
  * the room any more. Their nickname alone doesn't say who they were: someone
  * else may have had it since it was last seen, and the message doesn't say.
  */
-export const senderGone = (msg, ctx) =>
+export const senderGone = (msg: Message, ctx: RelayContext): boolean =>
     candidate(msg, ctx) === 'room' &&
     !ctx.occupants?.has(senderNick(msg)) &&
     Boolean(addressed(msg, ctx) || ctx.delegates?.size);
 
 // Whose messages may be relayed: a member's, and the user's.
-const trusted = (occupant, ctx) =>
-    MEMBER_AFFILIATIONS.has(occupant?.affiliation) || Boolean(ctx.owner && occupant && bare(occupant.jid) === bare(ctx.owner));
+const trusted = (occupant: Occupant, ctx: RelayContext) =>
+    MEMBER_AFFILIATIONS.has(occupant.affiliation ?? '') || Boolean(ctx.owner && bare(occupant.jid) === bare(ctx.owner));
 
 /**
  * The occupant who sent a message that is kept from the agent only because
  * they aren't a member of the room, or null.
  */
-export function senderNoMember(msg, ctx) {
+export function senderNoMember(msg: Message, ctx: RelayContext): Occupant | null {
     if (candidate(msg, ctx) !== 'room') return null;
     const occupant = ctx.occupants?.get(senderNick(msg));
     return occupant && !trusted(occupant, ctx) && addressed(msg, ctx) ? occupant : null;
 }
 
-/**
- * Why a message is relayed to the agent, or null if it isn't.
- *
- * ctx:
- *   nick        the agent's name, its room nickname (bender)
- *   room        the workspace room's JID
- *   owner       the user's bare JID
- *   occupants   Map of nick to { jid, affiliation } for the room
- *   ownIds      Set of the ids of the agent's own messages
- *   delegates   Set of the bare JIDs of agents this one handed work to
- *   since       when the agent started, in ms, or null when not known
- *   breakouts   Set of the JIDs of the breakout rooms the agent is in
- *
- * In a breakout room, `occupants` are that room's.
- */
-export function relayReason(msg, ctx) {
+/** Why a message is relayed to the agent, or null if it isn't. */
+export function relayReason(msg: Message, ctx: RelayContext): 'dm' | 'breakout' | 'named' | 'reply' | 'delegate' | null {
     const kind = candidate(msg, ctx);
     if (kind !== 'room') return kind;
     const occupant = ctx.occupants?.get(senderNick(msg));
-    if (!trusted(occupant, ctx)) return null;
+    if (!occupant || !trusted(occupant, ctx)) return null;
     return addressed(msg, ctx) ?? (ctx.delegates?.has(bare(occupant.jid)) ? 'delegate' : null);
 }
 
-const senderNick = (msg) => msg.nick ?? resource(msg.from);
+const senderNick = (msg: Message) => msg.nick ?? resource(msg.from);
 
-const isBreakout = (msg, ctx) => Boolean(ctx.breakouts?.has(bare(msg.conversation)));
+const isBreakout = (msg: Message, ctx: RelayContext) => Boolean(ctx.breakouts?.has(bare(msg.conversation)));
 
 /** The text typed into the pane: a marker saying where it came from, then the body. */
-export function formatForPane(msg, ctx) {
+export function formatForPane(msg: Message, ctx: RelayContext): string {
     const body = (msg.body ?? '').replace(/\s*\n\s*/g, ' ').trim();
     if (isBreakout(msg, ctx)) {
         return `[breakout ${bare(msg.conversation)} ${msg.nick ?? resource(msg.from)} ${msg.id}]: ${body}`;
