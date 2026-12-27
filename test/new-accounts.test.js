@@ -46,7 +46,7 @@ const run = () => {
         put('keys', jid);
         if (has('server', jid)) die(11, 'exists', 'conflict');
         put('server', jid); out({ jid });
-    } else if (line.startsWith('rooms config set')) { for (const j of JSON.parse(fs.readFileSync(0)).affiliations.member) put('members', j); out({ changes: [], kept: fail.banned ? [{ affiliation: 'outcast' }] : [] }); }
+    } else if (line.startsWith('rooms config set')) { const asked = JSON.parse(fs.readFileSync(0)).affiliations.member; for (const j of asked) put('members', j); out({ changes: [], kept: fail.banned ? asked.map((jid) => ({ jid, affiliation: 'outcast' })) : [] }); }
     else if (line.startsWith('contacts add')) put('approved', jidOf(as) + ' ' + argv[2]);
 };
 for (const [cmd, code] of Object.entries(fail)) if (line.startsWith(cmd)) { if (code < 0) run(); die(Math.abs(code), 'injected'); }

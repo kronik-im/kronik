@@ -9,7 +9,7 @@ export const MAX_LABEL_TEXT = 20;
 const NAME = /^[a-z]{3,8}$/;
 
 /** Whether `name` can name an agent: it goes into room addresses, paths and titles. */
-export const isAgentName = (name) => typeof name === 'string' && NAME.test(name);
+export const isAgentName = (name: unknown): name is string => typeof name === 'string' && NAME.test(name);
 
 /**
  * The new title for a tab: the agent's name, then text. Text given with the
@@ -17,7 +17,7 @@ export const isAgentName = (name) => typeof name === 'string' && NAME.test(name)
  * doesn't double it. Throws when the text is too long, since all tabs share
  * one line of the tab bar.
  */
-export function composeLabel(nick, text) {
+export function composeLabel(nick: string | null | undefined, text: string): string {
     let bare = String(text).replace(/^\d+\.\s*/, '').trim();
     if (nick && bare.toLowerCase().startsWith(`${nick.toLowerCase()}:`)) bare = bare.slice(nick.length + 1).trim();
     if (!bare) throw new Error('the label text is empty');
@@ -34,4 +34,4 @@ export function composeLabel(nick, text) {
  * account's config still knows it when the account is named after it, as those
  * that Kronik makes are. Null when neither can be a name.
  */
-export const agentName = (account, nick) => [nick, account].find(isAgentName) ?? null;
+export const agentName = (account: string, nick: string | null | undefined): string | null => [nick, account].find(isAgentName) ?? null;

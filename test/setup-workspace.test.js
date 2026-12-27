@@ -101,8 +101,8 @@ function newHome({ accounts = { me: ME }, config } = {}) {
         `#!/bin/sh
 case "$1 $2" in
 "pane list") cat "${home}/panes.json";;
-"workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
-"tab create") echo '{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}}';;
+"workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1","label":"Shop"}]}}';;
+"tab create") echo '{"result":{"tab":{"tab_id":"w1:t9","workspace_id":"w1","label":"Kronik"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}';;
 "pane run") sh -c "$4" >/dev/null 2>&1;;
 "tab close") ;;
 *) exit 1;;
@@ -316,7 +316,7 @@ test("a changed account's daemon restarts only when Herdr shows its agent idle",
     }
     // The third has no agent in its pane, and the fourth no daemon.
     write(join(h.home, 'world.json'), { running: ['bender', 'gizmo', 'einstein'] });
-    const pane = (n, agent_status) => ({ pane_id: `p${n}`, ...(agent_status && { agent: 'claude', agent_status }) });
+    const pane = (n, agent_status) => ({ pane_id: `p${n}`, tab_id: `t${n}`, workspace_id: 'w2', ...(agent_status && { agent: 'claude', agent_status }) });
     write(join(h.home, 'panes.json'), { result: { panes: [pane(1, 'idle'), pane(2, 'working'), pane(3), pane(4, 'idle')] } });
     const r = h.setup(4);
     ok(r);
