@@ -38,7 +38,7 @@ export const HARNESSES: Record<Harness, HarnessInfo> = {
         project: ['.opencode/skills', '.claude/skills'],
     },
 };
-const isHarness = (x: string): x is Harness => Object.hasOwn(HARNESSES, x);
+export const isHarness = (x: string): x is Harness => Object.hasOwn(HARNESSES, x);
 const OURS = ['coordination', 'handoff'];
 /** The skill in converse's package, whose directory there is called `skill`. */
 const CONVERSE_SKILL = 'converse-cli';

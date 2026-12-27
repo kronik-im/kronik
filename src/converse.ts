@@ -361,6 +361,24 @@ export const watch = (account: string) =>
         stdio: ['ignore', 'pipe', 'pipe'],
     });
 
+/**
+ * The message in a line that {@link watch} printed, or null when the line has
+ * none, or one without an id, which the server may leave out. Throws when it
+ * isn't as it should be.
+ */
+export function watchedMessage(line: string): Message | null {
+    let event: unknown;
+    try {
+        event = JSON.parse(line);
+    } catch {
+        return null;
+    }
+    if (!isObject(event) || event.type !== 'message' || !event.message) return null;
+    const { message } = event;
+    if (isObject(message) && (message.id ?? null) === null) return null;
+    return fields(message, "converse's message", ['id'], ['conversation', 'direction', 'from', 'nick', 'body', 'time', 'reply_to']);
+}
+
 // A breakout room: members only, with the members' JIDs shown to everyone in
 // it (so the relay can tell who wrote), kept when empty, and not listed.
 const BREAKOUT_SETTINGS = ['membersonly=true', 'whois=anyone', 'persistentroom=true', 'publicroom=false'];

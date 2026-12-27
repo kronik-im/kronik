@@ -9,12 +9,25 @@ import { fields, isObject, listOf, type Fields, type JsonObject } from './json.j
 // schema` gives all of it.
 export type Workspace = Fields<'workspace_id' | 'label'>;
 export type Tab = Fields<'tab_id' | 'workspace_id' | 'label'>;
-export type Pane = Fields<'pane_id' | 'tab_id' | 'workspace_id', 'agent' | 'agent_status' | 'cwd' | 'foreground_cwd'>;
+export type Pane = Fields<'pane_id' | 'tab_id' | 'workspace_id', 'agent' | 'agent_status' | 'cwd' | 'foreground_cwd'> & { focused?: unknown; scroll?: unknown };
+/** What an event says, as the plugin's hooks get it. */
+export type EventData = Fields<never, 'tab_id' | 'pane_id' | 'previous_pane_id' | 'agent_status'> & { released?: unknown; pane?: Pane | null };
 
 const workspaceOf = (x: unknown): Workspace => fields(x, "Herdr's workspace", ['workspace_id', 'label']);
 const tabOf = (x: unknown): Tab => fields(x, "Herdr's tab", ['tab_id', 'workspace_id', 'label']);
 const paneOf = (x: unknown): Pane =>
     fields(x, "Herdr's pane", ['pane_id', 'tab_id', 'workspace_id'], ['agent', 'agent_status', 'cwd', 'foreground_cwd']);
+
+/** The data of an event, from the JSON that Herdr gives a hook. */
+export function eventData(json: string): EventData {
+    const event: unknown = JSON.parse(json);
+    if (!isObject(event)) throw new Error("Herdr's event is not an object");
+    const data: Omit<EventData, 'pane'> & { pane?: unknown } = fields(event.data ?? {}, "Herdr's event", [], ['tab_id', 'pane_id', 'previous_pane_id', 'agent_status']);
+    return { ...data, pane: data.pane ? paneOf(data.pane) : null };
+}
+
+/** How many rows of a pane show, if Herdr says. */
+export const paneRows = ({ scroll }: Pane): number | null => (isObject(scroll) && typeof scroll.viewport_rows === 'number' ? scroll.viewport_rows : null);
 
 const bin = () => process.env.HERDR_BIN_PATH || 'herdr';
 

@@ -118,6 +118,28 @@ test('an answer of converse without what Kronik needs is an error that says so',
     }
 });
 
+test('a line of converse watch gives its message, nothing when it has none, and an error when the message is malformed', () => {
+    const line = (message) => JSON.stringify({ type: 'message', message });
+    const message = { id: 'm1', nick: 'gizmo', body: null, reply_to: null, reactions: {} };
+    assert.deepEqual(converse.watchedMessage(line(message)), message);
+    for (const none of ['', 'x', 'null', '[]', '{"type":"presence"}', line(null), line({ body: 'hi' }), line({ id: null })]) assert.equal(converse.watchedMessage(none), null, none);
+    assert.throws(() => converse.watchedMessage(line({ id: 7 })), /message has no "id"/);
+    assert.throws(() => converse.watchedMessage(line({ id: 'm1', body: 's3cret', nick: {} })), (e) => /"nick" that isn't a string/.test(e.message) && !e.message.includes('s3cret'));
+});
+
+test("the data of Herdr's event is checked, and may be missing", () => {
+    const pane = { pane_id: 'p1', tab_id: 't2', workspace_id: 'w1', agent: null };
+    assert.deepEqual(herdr.eventData(JSON.stringify({ data: { previous_pane_id: 'p0', pane } })), { previous_pane_id: 'p0', pane });
+    assert.deepEqual(herdr.eventData('{}'), { pane: null });
+    for (const [event, error] of [
+        [null, /event is not an object/],
+        [{ data: { pane_id: 7 } }, /event has a "pane_id" that isn't a string/],
+        [{ data: { pane: { pane_id: 'p1' } } }, /pane has no "tab_id"/],
+    ]) {
+        assert.throws(() => herdr.eventData(JSON.stringify(event)), error);
+    }
+});
+
 test('an account config that is malformed is unreadable, and its error does not quote it', () => {
     const config = join(dir, 'bender.json');
     const accounts = [{ name: 'bender', config }];

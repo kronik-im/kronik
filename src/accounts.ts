@@ -139,8 +139,17 @@ const records = () => readRecords<PaneRecord>(AGENTS).filter((e): e is Entry => 
 const write = (paneId: string, { account, at, exited, pid }: PaneRecord) =>
     writeState(recordFile(AGENTS, paneId), { account, at, ...(exited && { exited }), ...(pid && { pid }) });
 
+/** What is kept of an account that isn't finished (see new-accounts.js). */
+export interface UnfinishedMark {
+    pid?: number;
+    at?: number;
+    token?: string;
+    registered?: boolean;
+    stuck?: boolean | number;
+}
+
 /** The accounts that aren't finished, by name, with their marks. */
-export const unfinishedAccounts = (): Map<string, unknown> => new Map(readRecords(UNFINISHED));
+export const unfinishedAccounts = (): Map<string, UnfinishedMark | null> => new Map(readRecords<UnfinishedMark>(UNFINISHED));
 
 /** The panes that have an account, by their ids. */
 export const panesWithAccounts = (): [paneId: string, record: { account: string }][] => records().filter(([id]) => !isReservation(id));

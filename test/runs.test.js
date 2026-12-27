@@ -208,6 +208,21 @@ test('what was posted while the daemon was down waits until it has joined the ro
     assert.match(world.log(), /dropped m2 from guest \(guest@example\.org\) in \S+: not a member \(affiliation none\)/);
 });
 
+test('a message that is malformed is left out, and the relay goes on', async () => {
+    const time = iso(Date.now());
+    const world = fakeWorld('malformed', {
+        unseen: [
+            { id: 7, nick: 'tab-2', body: 'bender: a number for an id', time },
+            { nick: 'tab-2', body: ['bender: a list'], time },
+            { nick: 'tab-2', body: 'bender: hello', time },
+        ],
+    });
+    world.setRun(Date.now() - 3_600_000);
+    assert.deepEqual(await world.relay('m2]'), ['[room tab-2 m2]: bender: hello']);
+    assert.match(world.log(), /ignored a message: converse's message has no "id"/);
+    assert.match(world.log(), /ignored a message: .* "body" that isn't a string/);
+});
+
 test('a relay that restarts goes on with the messages it held, once each', async () => {
     const world = fakeWorld('restarted', { unseen: missed(), refusals: 1 });
     world.setRun(Date.now() - 3_600_000);

@@ -3,48 +3,54 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForPane, closedPanes, forgetPanes, forgetTitle, freeSplit, labelsOf, markVacated, ownPaneAgent, ownPaneId, panesInUse, tabsOf } from './agents.js';
+import { agentForPane, closedPanes, forgetPanes, forgetTitle, freeSplit, labelsOf, markVacated, ownPaneAgent, ownPaneId, panesInUse, tabsOf, type Agent, type PaneAgent } from './agents.js';
 import { noteExited, paneOfAccount, panesWithAccounts } from './accounts.js';
 import { giveTitle, refreshShared } from './titles.js';
 import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
 import { composeLabel } from './naming.js';
-import { showFor, isWaitingOnUser } from './presence.js';
-import { request, unreachable, NoAnswerError, viaRelay } from './relay-socket.js';
+import { showFor, isWaitingOnUser, type Show } from './presence.js';
+import { messageOf } from './json.js';
+import { request, unreachable, NoAnswerError, viaRelay, type Results, type Show as AgentShow } from './relay-socket.js';
 
-const presenceFile = (account) => `presence/${account}.json`;
-export const readPresence = (account) => readState(presenceFile(account), { show: null, text: '' });
+interface Presence {
+    show: string | null;
+    text: string;
+}
+
+const presenceFile = (account: string) => `presence/${account}.json`;
+export const readPresence = (account: string): Presence => readState<Presence>(presenceFile(account), { show: null, text: '' });
 
 /**
  * Set the show and record it, for the bridge. The text is left to the daemon,
  * which keeps the one it has: the agent may have set it from where Kronik's
  * state can't be written, so Kronik never writes it back.
  */
-function setShow(account, show) {
+function setShow(account: string, show: Show): void {
     converse.setPresence(account, show);
     writeState(presenceFile(account), { ...readPresence(account), show });
 }
 
 /** Record an agent's show and text, for the bridge. */
-export const recordPresence = (account, show, text) => writeState(presenceFile(account), { show, text });
+export const recordPresence = (account: string, show: string, text: string): void => writeState(presenceFile(account), { show, text });
 
-const warn = (msg) => process.stderr.write(`kronik: ${msg}\n`);
+const warn = (msg: string) => process.stderr.write(`kronik: ${msg}\n`);
 
 /**
  * This agent's account and room, or null when Kronik doesn't apply. With
  * KRONIK_SOCKET they come from its environment, since a sandboxed agent may
  * reach neither Herdr nor the converse configs; else from its pane.
  */
-function ownAgent() {
+function ownAgent(): Pick<PaneAgent, 'account' | 'room' | 'fromEnv'> | null {
     if (process.env.KRONIK_SOCKET) {
         const account = process.env.CONVERSE_ACCOUNT;
-        return account ? { account, room: process.env.CONVERSE_ROOM, fromEnv: true } : null;
+        return account ? { account, room: process.env.CONVERSE_ROOM ?? null, fromEnv: true } : null;
     }
     return herdr.inHerdr() && process.env.HERDR_PANE_ID ? ownPaneAgent({ assign: true }) : null;
 }
 
 // What an agent learns of its own tab: { tab, label, account, nick, workspace }.
-export const describe = (tab, agent) => ({
+export const describe = (tab: herdr.Tab, agent: Pick<Agent, 'account' | 'nick' | 'ws'> | null): Results['tab'] => ({
     tab: tab.tab_id,
     label: tab.label,
     account: agent?.account ?? null,
@@ -57,19 +63,19 @@ export const describe = (tab, agent) => ({
  * has its socket. Returns the title the tab got, which in a tab it shares with
  * other agents is their names (see titles.js).
  */
-export async function renameOwnTab(label) {
+export async function renameOwnTab(label: string): Promise<string> {
     composeLabel('', label); // Bad text is refused before anything is asked.
     const result = await viaRelay(
         'rename',
         { label },
         () => {
             const paneId = ownPaneId();
-            let agent = null;
+            let agent: Agent | null = null;
             try {
                 agent = ownPaneAgent({ assign: true });
             } catch (e) {
                 // The title is still worth setting without the name.
-                warn(`this pane's agent has no name: ${e.message}`);
+                warn(`this pane's agent has no name: ${messageOf(e)}`);
             }
             if (agent) return { label: giveTitle(agent, composeLabel(agent.nick, label)) };
             const newLabel = composeLabel(null, label);
@@ -87,7 +93,7 @@ export async function renameOwnTab(label) {
  * none, and with `assign` it gets one: an agent may ask before Herdr has said
  * that it's there.
  */
-export const ownTab = ({ assign = false } = {}) =>
+export const ownTab = ({ assign = false } = {}): Promise<Results['tab']> =>
     viaRelay(
         'tab',
         {},
@@ -98,21 +104,21 @@ export const ownTab = ({ assign = false } = {}) =>
         { timeout: 10_000 },
     );
 
-function herdrWorkspaceId() {
+function herdrWorkspaceId(): string {
     const id = herdr.ownWorkspaceId();
     if (!id) throw new Error('not in a Herdr workspace');
     return id;
 }
 
 /** The labels of the tabs in this agent's workspace, through the relay when it has its socket. */
-export const workspaceTabs = async () =>
+export const workspaceTabs = async (): Promise<string[]> =>
     (await viaRelay('tabs', {}, () => ({ tabs: labelsOf(herdrWorkspaceId()) }), { timeout: 10_000 })).tabs;
 
 /**
  * The tabs in this agent's workspace with the agents in each, as `tabsOf` in
  * agents.js gives them, through the relay when it has its socket.
  */
-export const workspaceTabDetails = async () =>
+export const workspaceTabDetails = async (): Promise<Results['tab_details']['tabs']> =>
     (
         await viaRelay(
             'tab_details',
@@ -128,7 +134,7 @@ export const workspaceTabDetails = async () =>
  * The rename comes first and doesn't depend on XMPP, so the tab bar stays
  * right when the room can't be reached.
  */
-export async function postStatus(message, label) {
+export async function postStatus(message: string, label: string): Promise<void> {
     console.log(`Renamed tab to "${await renameOwnTab(label)}"`);
 
     const agent = ownAgent();
@@ -149,14 +155,14 @@ export async function postStatus(message, label) {
     try {
         converse.setPresence(account, show, message);
     } catch (e) {
-        warn(`the presence was not set: ${e.message}`);
+        warn(`the presence was not set: ${messageOf(e)}`);
         return;
     }
     await record(agent.account, show, message);
 }
 
 /** `kronik fresh`: a new session, looking for work (show chat, no text). */
-export async function markFresh() {
+export async function markFresh(): Promise<void> {
     const agent = ownAgent();
     if (!agent) return;
     converse.setPresence(process.env.CONVERSE_SOCKET ? null : agent.account, 'chat', '');
@@ -169,7 +175,7 @@ export async function markFresh() {
  * out of reach. The room shows the presence either way, so a failure here is
  * only a warning.
  */
-async function record(account, show, text) {
+async function record(account: string, show: AgentShow, text: string): Promise<void> {
     const socket = process.env.KRONIK_SOCKET;
     if (!socket) {
         try {
@@ -182,7 +188,7 @@ async function record(account, show, text) {
     try {
         // Short: this runs in hooks, which mustn't hang on a stalled relay.
         const answer = await request(socket, 'presence', { show, text }, { timeout: 5_000 });
-        if (!answer.ok) warn(`the relay did not record the presence: ${answer.error?.message}`);
+        if (!answer.ok) warn(`the relay did not record the presence: ${answer.error.message}`);
     } catch (e) {
         if (unreachable(e)) {
             // No relay: record it here, where Kronik's state can be written.
@@ -195,8 +201,8 @@ async function record(account, show, text) {
         }
         warn(
             e instanceof NoAnswerError
-                ? `Kronik's relay may not have recorded the presence: ${e.message}`
-                : `Kronik's relay can't be reached at ${socket}, so it did not record the presence: ${e.message}`,
+                ? `Kronik's relay may not have recorded the presence: ${messageOf(e)}`
+                : `Kronik's relay can't be reached at ${socket}, so it did not record the presence: ${messageOf(e)}`,
         );
     }
 }
@@ -205,7 +211,7 @@ async function record(account, show, text) {
  * The status bridge, for pane.agent_status_changed: Herdr's agent status to
  * the agent's presence show, keeping its text. Returns the agent, or null.
  */
-export function bridgeStatus(paneId, agentStatus) {
+export function bridgeStatus(paneId: string, agentStatus: string | null | undefined): PaneAgent | null {
     const agent = agentForPane(paneId);
     if (!agent) return null;
     // No agent left in the pane, or nothing to set for this status: leave
@@ -224,7 +230,7 @@ export function bridgeStatus(paneId, agentStatus) {
             setShow(agent.account, show);
         } catch (e) {
             // Most often: the account's policy.presence is off.
-            warn(`${agent.account}: ${e.message}`);
+            warn(`${agent.account}: ${messageOf(e)}`);
         }
     }
     return agent;
@@ -236,15 +242,15 @@ export function bridgeStatus(paneId, agentStatus) {
  * When the agent exited, its pane keeps its name, and is noted as one a
  * handoff may use again; when it closed, all that is kept of it goes.
  */
-export function agentGone({ paneId, tabId, exited = false }) {
+export function agentGone({ paneId, tabId, exited = false }: { paneId?: string; tabId?: string; exited?: boolean }): void {
     // Herdr sends no pane.closed for the panes of a tab that closed, and
     // nothing at all for some.
-    let closed = new Set();
+    let closed = new Set<string>();
     try {
         closed = closedPanes(tabId);
     } catch (e) {
         if (!paneId) throw e;
-        warn(`could not look for other panes that closed: ${e.message}`);
+        warn(`could not look for other panes that closed: ${messageOf(e)}`);
     }
     const gone = new Set(paneId ? [paneId, ...closed] : closed);
     // First: once its pane is marked vacated, a handoff may start the next run.
@@ -252,31 +258,31 @@ export function agentGone({ paneId, tabId, exited = false }) {
     // Also one that is marked as exited already: that may be an earlier agent's
     // exit, or a failed handoff's, which logs nothing out.
     const left = panesWithAccounts().filter(([id]) => gone.has(id));
-    if (exited) {
+    if (exited && paneId) {
         // Before the slow logout, or it could undo the start of an agent the
         // user runs there next.
         try {
             forgetTitle(paneId);
             noteExited(paneId);
         } catch (e) {
-            warn(`could not note that the agent in ${paneId} exited: ${e.message}`);
+            warn(`could not note that the agent in ${paneId} exited: ${messageOf(e)}`);
         }
     }
     try {
         refreshShared();
     } catch (e) {
-        warn(`could not update the titles of shared tabs: ${e.message}`);
+        warn(`could not update the titles of shared tabs: ${messageOf(e)}`);
     }
     for (const [id, { account }] of left) {
         // Another pane may have the account already, and an agent logged in.
         if ([null, id].includes(paneOfAccount(account))) logOut(account);
     }
     forgetPanes(exited ? closed : gone);
-    if (!exited) return;
+    if (!exited || !paneId) return;
     try {
         freeSplit(paneId);
     } catch (e) {
-        warn(`could not note that --split may use ${paneId} again: ${e.message}`);
+        warn(`could not note that --split may use ${paneId} again: ${messageOf(e)}`);
     }
     try {
         const tab = herdr.getTab(herdr.getPane(paneId).tab_id);
@@ -288,11 +294,11 @@ export function agentGone({ paneId, tabId, exited = false }) {
     }
 }
 
-function logOut(account) {
+function logOut(account: string): void {
     try {
         converse.stopDaemon(account);
     } catch (e) {
-        warn(`could not stop the daemon of ${account}: ${e.message}`);
+        warn(`could not stop the daemon of ${account}: ${messageOf(e)}`);
     }
     writeState(presenceFile(account), { show: null, text: '' });
 }

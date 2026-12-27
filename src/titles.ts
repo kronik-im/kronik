@@ -15,7 +15,7 @@ import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRec
 const SHARED = 'shared-titles';
 const sharedTitle = (tabId: string) => readState<string | null>(recordFile(SHARED, tabId), null);
 
-type Titled = Pick<Agent, 'tab' | 'pane' | 'ws' | 'nick'>;
+type Titled = Pick<Agent, 'tab' | 'ws' | 'nick'> & { pane: Pick<herdr.Pane, 'pane_id'> };
 
 const namesOf = (agents: readonly { nick: string | null }[]) => agents.map((a) => a.nick).join(' + ');
 

@@ -11,10 +11,10 @@ import { assignRunning, movedWithAgent, panesWithAccounts } from './accounts.js'
 import { refreshShared, refreshTitle } from './titles.js';
 import { ensureRuns, endRuns, moveRun } from './runs.js';
 
-const onPath = (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
+const onPath = (cmd: string) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0;
 
 /** At startup: tell the user what's missing, then start the relay. */
-function startup() {
+function startup(): void {
     const missing = ['kronik', 'converse'].filter((c) => !onPath(c));
     if (missing.length) {
         const pkgs = missing.map((c) => (c === 'converse' ? '@converse/cli' : c)).join(' ');
@@ -43,7 +43,7 @@ function startup() {
  * has a new id, and the agents that start in it are that workspace's. The one
  * that runs there still goes by what it was started with.
  */
-function paneMoved({ previous_pane_id: was, pane }) {
+function paneMoved(was: string | null | undefined, pane: herdr.Pane): void {
     if (was && was !== pane.pane_id) {
         const known = panesWithAccounts().some(([id]) => id === was);
         if (movedWithAgent(was)) endRuns((run) => run.pane !== was);
@@ -56,12 +56,15 @@ function paneMoved({ previous_pane_id: was, pane }) {
     refreshTitle(pane.tab_id);
 }
 
-export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.env.HERDR_PLUGIN_EVENT_JSON) {
+export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.env.HERDR_PLUGIN_EVENT_JSON): void {
     if (!Object.keys(loadConfig().workspaces).length) return; // Not set up anywhere.
     if (event === 'startup') return startup();
 
-    const data = json ? (JSON.parse(json).data ?? {}) : {};
-    if (event === 'tab.closed') return data.tab_id && agentGone({ tabId: data.tab_id });
+    const data: herdr.EventData = json ? herdr.eventData(json) : {};
+    if (event === 'tab.closed') {
+        if (data.tab_id) agentGone({ tabId: data.tab_id });
+        return;
+    }
     const pane = data.pane_id ?? data.pane?.pane_id;
     if (!pane) return;
     switch (event) {
@@ -85,7 +88,8 @@ export function runHook(event = process.env.HERDR_PLUGIN_EVENT, json = process.e
             refreshTitle(herdr.getPane(pane).tab_id);
             return;
         case 'pane.moved':
-            return paneMoved(data);
+            if (!data.pane) throw new Error("Herdr's event doesn't say where the pane moved to");
+            return paneMoved(data.previous_pane_id, data.pane);
         case 'pane.closed':
             agentGone({ paneId: pane });
             return;
