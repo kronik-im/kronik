@@ -492,6 +492,18 @@ test('the accounts named with --as and --invites-as are kept for later, and one 
     assert.match(h.setup(2, '--as', 'there').stderr, /has the "owner_account" "me"/);
 });
 
+test('an account of the user in the config that is null counts as not set, and one that is no name is refused', () => {
+    const h = newHome();
+    ok(h.setup(1));
+    const config = read(h.config);
+    const set = (owner_account) => write(h.config, { ...config, workspaces: { Webshop: { ...config.workspaces.Webshop, owner_account } } });
+    set(null);
+    ok(h.setup(1, '--as', 'me'));
+    assert.equal(read(h.config).workspaces.Webshop.owner_account, 'me');
+    set(7);
+    assert.match(h.setup(1).stderr, /"owner_account" of "Webshop" in .* must be the name of a converse account/);
+});
+
 test("an account in the room that isn't an agent's is left alone, and named unless it is the user's", () => {
     const admin = { ...ME, jid: 'admin@example.org', nick: 'admin', policy: { rooms: [ROOM] } };
     const h = newHome({ accounts: { me: ME, admin, one: agent('Shop 1'), two: agent('yoda', { mode: undefined }), rooms: { ...ME, mode: 'bot' } } });

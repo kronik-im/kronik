@@ -16,9 +16,11 @@ import { createRequire } from 'node:module';
 import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { NetworkConfig, SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { idAt, isDir, splitDirs } from '../paths.js';
-import { Policy, grantSystem } from './policy.js';
-import { HARNESSES, findHarness, grantSkills } from './harness.js';
+import { exitOf, messageOf } from '../json.js';
+import { Policy, grantSystem, type Launch } from './policy.js';
+import { HARNESSES, findHarness, grantSkills, isHarness } from './harness.js';
 import { grantDocker, grantGpg, grantGui, grantSsh, grantToolchain, makeTmp, onPath, protectGit, warnOfOpenX } from './host.js';
 
 const USAGE = 'usage: kronik sandbox <claude|codex|opencode|crush> [workspace-dir] [--] [agent args...]';
@@ -27,15 +29,15 @@ const PROVIDER_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_A
 // Settings of agent-sandbox.sh that this one has no answer to.
 const ONLY_BWRAP = ['GUI_X11', 'GUI_GPU', 'GUI_PROFILE', 'GUI_PROFILE_COPY', 'GUI_DBUS', 'ALLOW_HERDR'];
 
-const warn = (message) => process.stderr.write(`${message}\n`);
-const quote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+const warn = (message: string): void => void process.stderr.write(`${message}\n`);
+const quote = (s: string): string => `'${String(s).replaceAll("'", `'\\''`)}'`;
 
 /** The workspace and the agent's arguments: the first is a dir when it's spelled like a path or names one. */
-export function parseArgs(args, cwd) {
+export function parseArgs(args: readonly string[], cwd: string): { harness?: string; workspace: string; args: string[] } {
     const [harness, ...rest] = args;
     let workspace = cwd;
     if (rest[0] && !rest[0].startsWith('-') && (rest[0].includes('/') || rest[0] === '.' || rest[0] === '..' || isDir(resolve(cwd, rest[0])))) {
-        workspace = resolve(cwd, rest.shift());
+        workspace = resolve(cwd, rest.shift()!);
     }
     if (rest[0] === '--') rest.shift();
     if (!isDir(workspace)) throw new Error(`workspace not found: ${workspace}`);
@@ -47,7 +49,7 @@ export function parseArgs(args, cwd) {
  * Each must be at that very path, with no link on the way: another agent may
  * be able to swap one for a link while this starts.
  */
-function checkPinned(pinned, workspace) {
+function checkPinned(pinned: readonly string[], workspace: string): void {
     if (!pinned.length) return;
     if (workspace !== pinned[0]) throw new Error(`the workspace has moved: it was to be ${pinned[0]}, and is ${workspace}`);
     for (const p of pinned) {
@@ -55,10 +57,11 @@ function checkPinned(pinned, workspace) {
     }
 }
 
-function grantDirs({ policy, env, workspace }) {
-    const dirs = [];
-    const add = (dir) => dirs.includes(dir) || dirs.push(dir);
-    const wantDir = (what, d) => {
+/** The directories the user names. Returns those to point the agent at. */
+function grantDirs({ policy, env, workspace }: Launch): string[] {
+    const dirs: string[] = [];
+    const add = (dir: string) => dirs.includes(dir) || dirs.push(dir);
+    const wantDir = (what: string, d: string) => {
         if (existsSync(d) && !isDir(d)) throw new Error(`${what} isn't a directory: ${d}`);
         return d;
     };
@@ -72,7 +75,17 @@ function grantDirs({ policy, env, workspace }) {
     return dirs;
 }
 
-function noteFor({ env, workspace, tmp, ssh, gh, gui, stateNote }) {
+interface NoteOptions extends Launch {
+    tmp: string;
+    ssh: boolean;
+    gh: boolean;
+    gui: boolean;
+    /** What the harness's adapter has to say. */
+    stateNote: string;
+}
+
+/** What the agent is told about the sandbox. */
+function noteFor({ env, workspace, tmp, ssh, gh, gui, stateNote }: NoteOptions): string {
     if (env.SANDBOX_NOTE === '') return '';
     const push = ssh
         ? ` ssh authenticates through a forwarded agent socket, so git push works, but you cannot read or copy the key itself.${gh ? ' gh is logged in, so gh pr create works.' : ' gh is not logged in, so leave opening PRs to the human operator.'}`
@@ -86,8 +99,8 @@ function noteFor({ env, workspace, tmp, ssh, gh, gui, stateNote }) {
     return [note, env.SANDBOX_NOTE_EXTRA].filter(Boolean).join(' ');
 }
 
-function agentEnv({ policy, env, harness, home, tmp }) {
-    const out = {
+function agentEnv({ policy, env, harness, home, tmp }: Launch & { harness: string; tmp: string }): Record<string, string> {
+    const out: Record<string, string> = {
         HOME: home,
         USER: env.USER || userInfo().username,
         TERM: env.TERM || 'xterm-256color',
@@ -101,8 +114,9 @@ function agentEnv({ policy, env, harness, home, tmp }) {
     const passed = (env.PASS_ENV ?? '').split(/\s+/).filter(Boolean);
     for (const name of passed) {
         if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error(`invalid PASS_ENV name: ${name}`);
-        if (env[name] === undefined) throw new Error(`PASS_ENV variable is unset: ${name}`);
-        out[name] = env[name];
+        const value = env[name];
+        if (value === undefined) throw new Error(`PASS_ENV variable is unset: ${name}`);
+        out[name] = value;
     }
     const dropped = PROVIDER_KEYS.filter((k) => env[k] && !passed.includes(k));
     if (dropped.length) warn(`note: ${dropped.join(' ')} is set here but doesn't reach the sandbox; add it to PASS_ENV if ${harness} needs it.`);
@@ -116,10 +130,10 @@ function agentEnv({ policy, env, harness, home, tmp }) {
  * won't do: through a link, the mount is made elsewhere, and the name may show
  * the right directory again, in the mount of the one around it.
  */
-function mountChecks(policy) {
+function mountChecks(policy: Policy): string[] {
     const paths = policy.pinnedGrants();
     if (!paths.length) return [];
-    const inMountinfo = (p) => p.replace(/[ \t\n\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`);
+    const inMountinfo = (p: string) => p.replace(/[ \t\n\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`);
     return [
         // Not the agent's PATH, which has directories agents can write.
         'mounted() { [ "$(PATH=/usr/bin:/bin stat -c %d:%i "$1")" = "$2" ] || return 1',
@@ -137,7 +151,7 @@ function mountChecks(policy) {
  * empty home and /run, then becomes the agent. It's read from the launch's own
  * temporary directory, and removes itself and the copies.
  */
-function writeStart({ policy, workspace, tmp }, argv) {
+function writeStart({ policy, workspace, tmp }: Launch & { tmp: string }, argv: readonly string[]): string {
     const dir = join(tmp, '.sandbox-start');
     mkdirSync(dir, { mode: 0o700 });
     const lines = [...mountChecks(policy), 'mask=$(umask); umask 077'];
@@ -162,12 +176,12 @@ function writeStart({ policy, workspace, tmp }, argv) {
 }
 
 /** SRT, from Kronik's own install, or that of the `kronik` on PATH, when a linked checkout has no dependencies. */
-async function loadSrt(env) {
+async function loadSrt(env: NodeJS.ProcessEnv): Promise<typeof SandboxManager> {
     const name = '@anthropic-ai/sandbox-runtime';
     const want = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).dependencies[name];
     const cli = onPath('kronik', env.PATH);
-    for (const from of [import.meta.url, cli && pathToFileURL(realpathSync(cli))].filter(Boolean)) {
-        let file;
+    for (const from of [import.meta.url, ...(cli ? [pathToFileURL(realpathSync(cli))] : [])]) {
+        let file: string;
         try {
             file = createRequire(from).resolve(name);
         } catch {
@@ -175,12 +189,12 @@ async function loadSrt(env) {
         }
         // How its mounts are ordered matters to the policy, so only the version tested.
         const { version } = JSON.parse(readFileSync(join(file, '../../package.json'), 'utf8'));
-        if (version === want) return (await import(pathToFileURL(file))).SandboxManager;
+        if (version === want) return (await import(pathToFileURL(file).href)).SandboxManager;
     }
     throw new Error(`${name} ${want} isn't installed. Run \`npm install\` in Kronik's checkout, or \`npm install -g kronik\`. Or set "backend": "bwrap" in the sandbox block of Kronik's config`);
 }
 
-async function wrap(SRT, { policy, env }, command) {
+async function wrap(SRT: typeof SandboxManager, { policy, env }: Launch, command: string): Promise<string> {
     const bwrapPath = env.BWRAP_BIN || onPath('agent-bwrap', env.PATH) || onPath('bwrap', env.PATH);
     if (!bwrapPath) throw new Error('bwrap is not installed or not on PATH');
     // SRT also protects files by name in its working directory (.bashrc,
@@ -191,9 +205,10 @@ async function wrap(SRT, { policy, env }, command) {
     process.chdir('/usr');
     // Without allowed domains the network is the host's, as it is for
     // agent-sandbox.sh. That needs updateConfig: initialize() starts SRT's
-    // filtering proxies, which nothing here would use.
+    // filtering proxies, which nothing here would use. SRT's type has the lists
+    // of domains as required, but an empty one would block everything.
     SRT.updateConfig({
-        network: { allowAllUnixSockets: true },
+        network: { allowAllUnixSockets: true } as NetworkConfig,
         filesystem: policy.filesystem(),
         // SRT lets every sandbox write here, so two could meet in it.
         credentials: { files: [{ path: '/tmp/claude', mode: 'deny' }], envVars: [] },
@@ -204,7 +219,7 @@ async function wrap(SRT, { policy, env }, command) {
 }
 
 /** Every process under `pid`, as the host sees them. */
-function descendants(pid) {
+function descendants(pid: number): number[] {
     try {
         return readdirSync(`/proc/${pid}/task`)
             .flatMap((t) => readFileSync(`/proc/${pid}/task/${t}/children`, 'utf8').split(' ').filter(Boolean).map(Number))
@@ -214,14 +229,15 @@ function descendants(pid) {
     }
 }
 
-function runSandboxed(command, env) {
+/** Resolves to the exit code. */
+function runSandboxed(command: string, env: Record<string, string>): Promise<number | null> {
     return new Promise((done, failed) => {
         const child = spawn('/bin/bash', ['-c', command], { stdio: 'inherit', env });
         // SIGCONT too: an agent that suspends itself on ctrl+z can't stop the
         // job it's in. The user's next ctrl+z does, and `fg` then wakes us.
-        for (const signal of ['SIGWINCH', 'SIGCONT']) {
+        for (const signal of ['SIGWINCH', 'SIGCONT'] as const) {
             process.on(signal, () => {
-                for (const pid of descendants(child.pid)) {
+                for (const pid of child.pid ? descendants(child.pid) : []) {
                     try {
                         process.kill(pid, signal);
                     } catch {
@@ -231,17 +247,16 @@ function runSandboxed(command, env) {
             });
         }
         // The terminal sends these to the sandbox too: wait for it to end.
-        for (const signal of ['SIGINT', 'SIGQUIT']) process.on(signal, () => {});
-        for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
+        for (const signal of ['SIGINT', 'SIGQUIT'] as const) process.on(signal, () => {});
+        for (const signal of ['SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal));
         child.on('error', failed);
         child.on('exit', (code, signal) => done(signal ? 1 : code));
     });
 }
 
-export async function launch(argv, env) {
+export async function launch(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number | null> {
     const { harness, workspace, args } = parseArgs(argv, process.cwd());
-    const adapter = Object.hasOwn(HARNESSES, harness ?? '') ? HARNESSES[harness] : null;
-    if (!adapter) throw Object.assign(new Error(`unsupported agent: ${harness}\n${USAGE}`), { exit: 2 });
+    if (harness === undefined || !isHarness(harness)) throw Object.assign(new Error(`unsupported agent: ${harness}\n${USAGE}`), { exit: 2 });
     if (process.platform !== 'linux') throw new Error("Kronik's sandbox only runs on Linux so far");
     const refused = ONLY_BWRAP.filter((name) => env[name] && env[name] !== '0');
     if (refused.length) throw new Error(`the srt backend doesn't support ${refused.join(', ')}. Unset ${refused.length > 1 ? 'them' : 'it'}, or set "backend": "bwrap" in the sandbox block of Kronik's config`);
@@ -251,31 +266,31 @@ export async function launch(argv, env) {
     const pinned = (env.SANDBOX_PINNED ?? '').split('\n').filter(Boolean);
     checkPinned(pinned, workspace);
     const policy = new Policy(pinned);
-    const ctx = { policy, env, home, workspace, warn, cache: env.SANDBOX_CACHE_HOME || join(home, '.cache/agent-sandbox') };
+    const adapter = HARNESSES[harness];
+    const ctx: Launch = { policy, env, home, workspace, warn, cache: env.SANDBOX_CACHE_HOME || join(home, '.cache/agent-sandbox') };
     const program = findHarness(harness, (name) => onPath(name, env.PATH));
     grantSystem(policy);
-    ctx.dirs = grantDirs(ctx);
-    const { skills, alongside, note } = adapter.grant(ctx);
-    ctx.stateNote = note ?? '';
+    const dirs = grantDirs(ctx);
+    const { skills, alongside, note } = adapter.grant({ ...ctx, dirs });
     // Also when it's in the writable state, as Codex's own installer has it.
     policy.readOnly(program.dir, `${harness}'s directory`);
     grantToolchain(ctx);
     grantSkills(ctx, skills);
     grantDocker(ctx);
-    ctx.gui = grantGui(ctx);
+    const gui = grantGui(ctx);
     warnOfOpenX(ctx);
     grantGpg(ctx);
-    Object.assign(ctx, grantSsh(ctx));
-    ctx.tmp = makeTmp(harness, ctx);
-    policy.writable(ctx.tmp, 'temporary directory');
-    warn(`Sandbox $TMPDIR is available on the host at: ${ctx.tmp}`);
+    const { ssh, gh } = grantSsh(ctx);
+    const tmp = makeTmp(harness, ctx);
+    policy.writable(tmp, 'temporary directory');
+    warn(`Sandbox $TMPDIR is available on the host at: ${tmp}`);
 
-    const agentArgs = adapter.args({ dirs: ctx.dirs, note: noteFor(ctx), skip: env.NO_SKIP !== '1', args });
-    const childEnv = agentEnv({ ...ctx, harness });
+    const agentArgs = adapter.args({ dirs, note: noteFor({ ...ctx, tmp, ssh, gh, gui, stateNote: note ?? '' }), skip: env.NO_SKIP !== '1', args });
+    const childEnv = agentEnv({ ...ctx, harness, tmp });
     // Herdr reads which agent a pane runs from this, on the host's side of it.
     if (env.NO_HERDR_HINT !== '1' && harness !== 'crush') childEnv.HERDR_AGENT = harness;
     const inWorktree = env.SANDBOX_WORKTREE ? ['/bin/sh', '-c', readFileSync(WORKTREE_SCRIPT, 'utf8'), 'sh', env.SANDBOX_WORKTREE] : [];
-    const command = await wrap(SRT, ctx, writeStart(ctx, [...inWorktree, program.file, ...agentArgs]));
+    const command = await wrap(SRT, ctx, writeStart({ ...ctx, tmp }, [...inWorktree, program.file, ...agentArgs]));
     const stop = alongside?.();
     try {
         return await runSandboxed(command, childEnv);
@@ -289,7 +304,7 @@ if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
     try {
         process.exitCode = await launch(process.argv.slice(2), process.env);
     } catch (e) {
-        warn(`kronik sandbox: ${e.message}`);
-        process.exitCode = e.exit ?? 1;
+        warn(`kronik sandbox: ${messageOf(e)}`);
+        process.exitCode = exitOf(e) ?? 1;
     }
 }

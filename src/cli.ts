@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { postStatus, markFresh, renameOwnTab, ownTab, workspaceTabs, workspaceTabDetails } from './status.js';
 import { handoff, validate, exitCodeFor } from './handoff.js';
-import { request, NoAnswerError, unreachable } from './relay-socket.js';
+import { request, NoAnswerError, unreachable, type Answer, type Results } from './relay-socket.js';
 import { runHook } from './hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from './relay.js';
 import { loadConfig, noRoom, workspaceConfig, notSetUp } from './config.js';
@@ -18,6 +18,7 @@ import { ask } from './ask.js';
 import { installSkills } from './skills.js';
 import { installHooks } from './claude-hooks.js';
 import { nameLines } from './names.js';
+import { codeOf, exitOf, fields, messageOf } from './json.js';
 
 const USAGE = `Usage: kronik <command> [arguments]
 
@@ -124,16 +125,24 @@ Exit codes: 0 ok, 1 error, 2 bad usage, 3 no XMPP account for another
 agent: each has a running one, or there are none.
 `;
 
-function fail(msg, code = 1) {
+/** What a part of `kronik setup` says. */
+interface Report {
+    lines?: string[];
+    problems: string[];
+    hint?: string;
+    ok: boolean;
+}
+
+function fail(msg: string, code = 1): never {
     process.stderr.write(`kronik: ${msg}\n`);
     process.exit(code);
 }
 
 /** The last of `kronik setup`, whatever the workspace: the user's harnesses, and whether new tabs find what agents need. */
-async function setupUser() {
+async function setupUser(): Promise<void> {
     const terminal = process.stdin.isTTY && process.stdout.isTTY;
-    const parts = { skills: installSkills, hooks: () => installHooks(terminal ? ask : null), 'new tabs': checkNewTab };
-    const good = [];
+    const parts: Record<string, () => Report | Promise<Report>> = { skills: installSkills, hooks: () => installHooks(terminal ? ask : null), 'new tabs': checkNewTab };
+    const good: string[] = [];
     for (const [name, check] of Object.entries(parts)) {
         const { lines = [], problems, hint, ok } = await check();
         for (const line of lines) console.log(line);
@@ -210,26 +219,26 @@ try {
             if (socket) {
                 // The relay hands off for this agent, from outside any sandbox.
                 validate(opts);
-                let answer;
+                let answer: Answer;
                 try {
                     answer = await request(socket, 'handoff', opts);
                 } catch (e) {
                     if (e instanceof NoAnswerError) {
-                        fail(`${e.message}. The handoff may still start, so check the tabs before trying again.`);
+                        fail(`${messageOf(e)}. The handoff may still start, so check the tabs before trying again.`);
                     }
-                    if (!unreachable(e)) fail(`Kronik's relay can't be reached at ${socket}: ${e.message}`);
+                    if (!unreachable(e)) fail(`Kronik's relay can't be reached at ${socket}: ${messageOf(e)}`);
                     // No relay: hand off here, which works where Kronik's
                     // state can be read.
-                    const why = `Kronik's relay can't be reached at ${socket} (${e.message})`;
+                    const why = `Kronik's relay can't be reached at ${socket} (${messageOf(e)})`;
                     try {
                         console.log((await handoff(opts)).output);
                     } catch (local) {
-                        fail(`${why}, and handing off here failed: ${local.message}`, exitCodeFor(local));
+                        fail(`${why}, and handing off here failed: ${messageOf(local)}`, exitCodeFor(local));
                     }
                     break;
                 }
                 if (!answer.ok) fail(answer.error?.message ?? 'the relay refused the handoff', answer.error?.exit ?? 1);
-                console.log(answer.result.output);
+                console.log(fields(answer.result, "the relay's answer", ['output']).output);
             } else {
                 console.log((await handoff(opts)).output);
             }
@@ -238,19 +247,25 @@ try {
         case 'sandbox': {
             if (!args.length) fail('usage: kronik sandbox <harness> [-w [<name>]] [-- args]', 2);
             const { file, argv, env, warnings, notice, docker } = await sandboxCommand(args);
-            for (const w of [...warnings, notice].filter(Boolean)) console.error(`kronik sandbox: ${w}`);
+            for (const w of notice ? [...warnings, notice] : warnings) console.error(`kronik sandbox: ${w}`);
             const warning = docker && (await startDockerProxy(docker));
             if (warning) console.error(`kronik sandbox: ${warning}`);
-            process.execve(file, argv, env);
+            process.execve!(file, argv, env);
             break;
         }
         case 'setup': {
             const { values, positionals } = parseArgs({
                 args,
                 allowPositionals: true,
-                options: Object.fromEntries(
-                    ['room', 'agents', 'as', 'invites-as', 'owner', 'domain', 'websocket-url'].map((o) => [o, { type: 'string' }]),
-                ),
+                options: {
+                    room: { type: 'string' },
+                    agents: { type: 'string' },
+                    as: { type: 'string' },
+                    'invites-as': { type: 'string' },
+                    owner: { type: 'string' },
+                    domain: { type: 'string' },
+                    'websocket-url': { type: 'string' },
+                },
             });
             if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --agents <n> [options]]', 2);
             if (!Object.keys(values).length) {
@@ -278,7 +293,7 @@ try {
             const ws = workspaceConfig(config, workspace);
             if (!ws) fail(notSetUp(config, workspace), 1);
             if (!ws.room) fail(noRoom(ws.label), 1);
-            if (ws.label !== workspace.label) {
+            if (workspace && ws.label !== workspace.label) {
                 console.error(`kronik: workspace "${workspace.label}" uses the config entry "${ws.label}", from before it was renamed`);
             }
             break;
@@ -290,7 +305,7 @@ try {
         }
         case 'name':
         case 'account': {
-            let tab = {};
+            let tab: Partial<Results['tab']> = {};
             try {
                 tab = await ownTab({ assign: true });
             } catch (e) {
@@ -331,5 +346,5 @@ try {
             fail(`unknown command "${cmd}"; see kronik --help`, 2);
     }
 } catch (e) {
-    fail(e.message, e.code?.startsWith?.('ERR_PARSE_ARGS') ? 2 : (e.exit ?? exitCodeFor(e)));
+    fail(messageOf(e), codeOf(e)?.startsWith('ERR_PARSE_ARGS') ? 2 : (exitOf(e) ?? exitCodeFor(e)));
 }

@@ -65,6 +65,13 @@ class StuckError extends Error {
 }
 const isStuck = (mark: Mark) => mark?.stuck === true || (typeof mark?.stuck === 'number' && mark.stuck > Date.now());
 
+/** The user's converse account that a workspace's entry names, if it does. */
+export function accountSetting(config: Config, label: string, key: 'owner_account' | 'invite_account'): string | undefined {
+    const name = entryOf(config.workspaces, label)[key] ?? undefined;
+    if (name !== undefined && typeof name !== 'string') throw new Error(`"${key}" of "${label}" in ${configFile()} must be the name of a converse account`);
+    return name;
+}
+
 /**
  * The user's accounts that make agents' accounts: { owner, inviter }, by name.
  * `owner` owns the room, and `inviter` asks the agents' server for invites,
@@ -78,14 +85,8 @@ export function makersFor({ config, label, accounts, jid, as, invitesAs }: Omit<
     as?: string;
     invitesAs?: string;
 }): Makers {
-    const entry = entryOf(config.workspaces, label);
-    const named = (key: 'owner_account' | 'invite_account') => {
-        const name = entry[key] ?? undefined;
-        if (name !== undefined && typeof name !== 'string') throw new Error(`"${key}" of "${label}" in ${configFile()} must be the name of a converse account`);
-        return name;
-    };
-    const owner = userAccount(as ?? named('owner_account'), accounts, config);
-    const inviter = userAccount(invitesAs ?? named('invite_account') ?? owner.name, accounts, config);
+    const owner = userAccount(as ?? accountSetting(config, label, 'owner_account'), accounts, config);
+    const inviter = userAccount(invitesAs ?? accountSetting(config, label, 'invite_account') ?? owner.name, accounts, config);
     if (domainOf(norm(inviter.jid ?? '')) !== domainOf(jid)) {
         throw new Error(
             `the agents' server, ${domainOf(jid)}, gives invites only to accounts of its own, and "${inviter.name}" is ${inviter.jid}; ` +

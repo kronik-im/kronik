@@ -24,32 +24,44 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForPane } from './agents.js';
+import { agentForPane, type PaneAgent } from './agents.js';
 import { onPath } from './exec.js';
+import { messageOf } from './json.js';
 import { codeDir, gitDirs, gitGuards, holdsHome, idAt, isDir, isLink, makeGuarded, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
 import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
 import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
-import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
+import type { Root } from './docker/policy.js';
+import type { ProxySpec } from './docker/proxy.js';
+import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS, type Config, type SandboxBackend, type SandboxSettings, type WorkspaceSettings } from './config.js';
 
 // How each backend is started. Both take the same arguments and settings.
-const BACKENDS = {
+const BACKENDS: Record<SandboxBackend, string[]> = {
     srt: [process.execPath, fileURLToPath(new URL('./srt/launch.js', import.meta.url))],
     bwrap: [fileURLToPath(new URL('../sandbox/agent-sandbox.sh', import.meta.url))],
 };
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 // What agent-sandbox.sh always puts on the sandbox PATH.
-const SANDBOX_PATH = () => [join(homedir(), '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
+const SANDBOX_PATH = (): string[] => [join(homedir(), '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
 
-/**
- * The arguments of `kronik sandbox` with `-w [name]` or `--worktree [name]`
- * before any `--`: { harness, dir, name, before, after }, or null without it.
- * `dir` is the workspace, `name` null when none is given, and `before` and
- * `after` the harness's own arguments around it.
- */
-export function worktreeOption(argv, cwd) {
+const nonEmpty = (list: readonly (string | null | undefined)[]): string[] => list.filter((s): s is string => Boolean(s));
+
+interface WorktreeOption {
+    harness: string;
+    /** The workspace. */
+    dir: string;
+    /** Null when none is given. */
+    name: string | null;
+    /** The harness's own arguments before it. */
+    before: string[];
+    /** And those after it. */
+    after: string[];
+}
+
+/** The arguments of `kronik sandbox` with `-w [name]` or `--worktree [name]` before any `--`, or null without it. */
+export function worktreeOption(argv: readonly string[], cwd: string): WorktreeOption | null {
     const [harness, ...rest] = argv;
     // Only right after the harness: after `-w gizmo`, "fix src/x.js" is a prompt.
     const dir = workspaceDir(argv, cwd);
@@ -61,8 +73,8 @@ export function worktreeOption(argv, cwd) {
     const option = rest[at];
     const before = rest.slice(0, at);
     const after = rest.slice(at + 1);
-    let name = /^(?:-w|--worktree)=?(.*)$/s.exec(option)[1];
-    if (option === '-w' || option === '--worktree') name = at < end - 1 && !after[0].startsWith('-') ? after.shift() : null;
+    let name: string | null = option.replace(/^(?:-w|--worktree)=?/, '');
+    if (option === '-w' || option === '--worktree') name = at < end - 1 && !after[0].startsWith('-') ? after.shift()! : null;
     // As from -w "$(a command that failed)".
     if (name === '') throw new Error('the worktree name after -w is empty');
     // It ends Kronik's arguments, as it does without -w.
@@ -75,7 +87,7 @@ export function worktreeOption(argv, cwd) {
  * workspace: from a subdirectory or another worktree, the sandbox couldn't
  * write there. Throws when there can be none, before anything has changed.
  */
-function checkoutFor({ harness, dir, name }) {
+function checkoutFor({ harness, dir, name }: WorktreeOption): string {
     const git = gitDirs(real(dir));
     if (git && basename(git.common) === '.git') dir = dirname(git.common);
     // It has rules of its own for names, and hooks that need no git.
@@ -88,28 +100,32 @@ function checkoutFor({ harness, dir, name }) {
     return dir;
 }
 
-/** The config of this pane's workspace: { config, ws }. Throws why there is none. */
-function paneWorkspace(env) {
+/** The config of this pane's workspace. Throws why there is none. */
+function paneWorkspace(env: NodeJS.ProcessEnv): { paneId: string; config: Config; ws: WorkspaceSettings } {
     if (env.HERDR_ENV !== '1' || !env.HERDR_PANE_ID) throw new Error('not in a Herdr pane, so there is no account to sandbox an agent with');
     const config = loadConfig();
     const workspace = herdr.getWorkspace(herdr.getPane(env.HERDR_PANE_ID).workspace_id);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
-    return { config, ws };
+    return { paneId: env.HERDR_PANE_ID, config, ws };
 }
+
+/** An agent that has a name. */
+type NamedAgent = PaneAgent & { nick: string };
 
 /**
  * The agent this process becomes in its pane, which gets an account if it has
  * none, a new one if none is free. With `worktree`, from worktreeOption(), it is the agent that is named,
  * if one is, and that must not be running anywhere else.
  */
-async function paneAgent(env, config, ws, worktree) {
+async function paneAgent(paneId: string, config: Config, ws: WorkspaceSettings, worktree: WorktreeOption | null): Promise<NamedAgent> {
     try {
-        const assign = (accounts) => agentForPane(env.HERDR_PANE_ID, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
+        const assign = (accounts: readonly converse.Account[]) => agentForPane(paneId, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
         const { result: agent } = await withAccount(assign, { config, ws, accounts: converse.visibleAccounts() });
-        if (agent) return agent;
+        if (agent?.nick) return { ...agent, nick: agent.nick };
+        if (agent) throw new Error(`this pane's XMPP account, ${agent.account}, has no "nick" in its converse config`);
     } catch (e) {
-        if (e instanceof AccountBusyError) throw new Error(`can't start as ${worktree.name}: ${e.message}`);
+        if (e instanceof AccountBusyError) throw new Error(`can't start as ${worktree?.name}: ${e.message}`);
         throw e;
     }
     throw new Error("this pane's XMPP account has no converse config");
@@ -117,29 +133,29 @@ async function paneAgent(env, config, ws, worktree) {
 
 /** What Kronik adds to the sandbox, gathered as agent-sandbox.sh's settings take it. */
 class Grants {
-    ro = [];
-    ref = [];
-    rw = [];
-    path = [];
-    env = {};
-    notes = [];
-    warnings = [];
+    ro: string[] = [];
+    ref: string[] = [];
+    rw: string[] = [];
+    path: string[] = [];
+    env: Record<string, string> = {};
+    notes: string[] = [];
+    warnings: string[] = [];
 
     // The script splits RO_BINDS and EXTRA_PATH at ":".
-    #plain(p) {
+    #plain(p: string): boolean {
         if (/[\n:]/.test(p)) {
             this.warnings.push(`${p} has a line break or ":" in it, so it isn't mounted`);
             return false;
         }
         return true;
     }
-    readOnly(p) {
+    readOnly(p: string): boolean {
         if (!this.#plain(p)) return false;
         if (!this.ro.includes(p)) this.ro.push(p);
         return true;
     }
     // A command's dir, mounted and on PATH, unless the sandbox has it already.
-    command(file) {
+    command(file: string): void {
         const dir = dirname(file);
         if (SANDBOX_PATH().includes(dir) || !this.#plain(dir)) return;
         this.readOnly(dir);
@@ -151,7 +167,7 @@ class Grants {
      * the sandbox's own is the workspace's choice (.nvmrc) and may be too old.
      * The dir it's installed in would bring its Node, ahead of that choice.
      */
-    nodeCommand(name, file, account) {
+    nodeCommand(name: string, file: string, account: string): void {
         const script = realpathSync(file);
         if (!/^#!.*\bnode\b/.test(readFileSync(script, 'utf8').split('\n', 1)[0])) return this.command(file);
         const dir = join(stateDir(), 'bin', account);
@@ -167,14 +183,14 @@ class Grants {
 }
 
 
-async function grantConverse(g, agent) {
+async function grantConverse(g: Grants, agent: PaneAgent): Promise<void> {
     const { account, room, owner, ws, restrictedDir } = agent;
     const cli = onPath(converse.converseBin(), process.env.PATH) ?? converse.converseBin();
-    let endpoint;
+    let endpoint: Awaited<ReturnType<typeof converse.restrictedEndpoint>>;
     try {
         endpoint = await converse.restrictedEndpoint(account, cli);
     } catch (e) {
-        g.warnings.push(`no restricted Converse connection for ${account} (${e.message.split('\n')[0]}), so the agent gets no XMPP`);
+        g.warnings.push(`no restricted Converse connection for ${account} (${messageOf(e).split('\n')[0]}), so the agent gets no XMPP`);
         return;
     }
     const { socket, local } = endpoint;
@@ -200,7 +216,7 @@ async function grantConverse(g, agent) {
     // see why a send or join failed, its own or a teammate's. Only the logs:
     // the rest of each account's state stays out.
     const accounts = join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'converse/accounts');
-    let names = [];
+    let names: string[] = [];
     try {
         names = readdirSync(accounts);
     } catch {
@@ -215,7 +231,7 @@ async function grantConverse(g, agent) {
     }
 }
 
-function grantKronik(g, agent) {
+function grantKronik(g: Grants, agent: PaneAgent): void {
     g.readOnly(PACKAGE);
     const cli = onPath('kronik', process.env.PATH);
     if (cli) {
@@ -247,7 +263,7 @@ function grantKronik(g, agent) {
 // Every agent of a workspace sees one dir to hand files to the others,
 // read-only, with only its own part (its name) writable on top. It sits at its
 // host path inside the sandbox too, so a posted path opens as it is.
-function grantShared(g, agent) {
+function grantShared(g: Grants, agent: NamedAgent): void {
     const group = join(stateDir(), 'shared', sharedDirName(agent.ws.label));
     const own = join(group, agent.nick);
     mkdirSync(own, { recursive: true, mode: 0o700 });
@@ -261,7 +277,7 @@ function grantShared(g, agent) {
 
 // Every checkout of a repo shares its memory, across Herdr workspaces that
 // opt in. Outside a repo, the starting directory is the project.
-function grantMemory(g, workspace) {
+function grantMemory(g: Grants, workspace: string): string {
     const project = projectOf(workspace);
     const name = basename(project).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80);
     const key = `${name}-${createHash('sha256').update(project).digest('hex')}`;
@@ -290,7 +306,7 @@ function grantMemory(g, workspace) {
  * Docker, through a socket of the agent's own that lets it use only what it
  * made itself (see docker/policy.ts), never the daemon's.
  */
-function grantDocker(g, { account }) {
+function grantDocker(g: Grants, { account }: PaneAgent): void {
     const socket = dockerSocketPath(account);
     mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
     if (!g.readOnly(dirname(socket))) return;
@@ -301,21 +317,21 @@ function grantDocker(g, { account }) {
     );
 }
 
-const join2 = (sep, ...parts) => parts.filter(Boolean).join(sep);
+const join2 = (sep: string, ...parts: (string | undefined)[]): string => nonEmpty(parts).join(sep);
 // REF_DIRS and RW_DIRS are split at spaces, or at line breaks if they have
 // any, which is how a dir with a space in its name gets through.
-const joinDirs = (dirs) => (dirs.some((d) => /\s/.test(d)) ? dirs.map((d) => `${d}\n`).join('') : dirs.join(' '));
+const joinDirs = (dirs: readonly string[]): string => (dirs.some((d) => /\s/.test(d)) ? dirs.map((d) => `${d}\n`).join('') : dirs.join(' '));
 
 /** Whether agent-sandbox.sh takes an argument right after the harness as the workspace. */
-const namesDir = (a, cwd) => Boolean(a) && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)));
+const namesDir = (a: string | undefined, cwd: string): boolean => !!a && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)));
 
 /** The dir agent-sandbox.sh will take as the workspace. */
-const workspaceDir = (args, cwd) => (namesDir(args[1], cwd) ? resolve(cwd, args[1]) : cwd);
+const workspaceDir = (args: readonly string[], cwd: string): string => (namesDir(args[1], cwd) ? resolve(cwd, args[1]) : cwd);
 
 // Claude alone can direct its native auto-memory to an alternate directory.
 // Keep the user's explicitly supplied --settings, which may contain anything
 // from model preferences to hooks. The injected note still explains memory.
-function memoryArgs(args, explicitWorkspace, memory, g) {
+function memoryArgs(args: string[], explicitWorkspace: boolean, memory: string | null, g: Grants): string[] {
     if (!memory || args[0] !== 'claude') return args;
     let i = explicitWorkspace ? 2 : 1;
     if (args[i] === '--') i++;
@@ -329,9 +345,9 @@ function memoryArgs(args, explicitWorkspace, memory, g) {
 }
 
 /** Whether mounting `p` would take in the whole home directory, or all of /. */
-function tooBroad(p) {
+function tooBroad(p: string): boolean {
     const home = realpathSync(homedir());
-    let real;
+    let real: string;
     try {
         real = realpathSync(p);
     } catch {
@@ -345,7 +361,7 @@ function tooBroad(p) {
  * directory of projects: inside $HOME with no dotdir on the way. A repo in
  * ~/.config or /tmp would bring in everything beside it.
  */
-function inferredRoot(common) {
+function inferredRoot(common: string): string | null {
     if (!common.endsWith('/.git')) return null;
     const root = realpathSync(dirname(dirname(common)));
     const rel = relative(realpathSync(homedir()), root);
@@ -353,13 +369,22 @@ function inferredRoot(common) {
 }
 
 /** `p` with its links resolved, or as it is if it isn't there. */
-const real = (p) => {
+const real = (p: string): string => {
     try {
         return realpathSync(p);
     } catch {
         return p;
     }
 };
+
+interface BlockSettings {
+    set: Record<string, string>;
+    ref: string[];
+    rw: string[];
+    ro: string[];
+    pinned: string[];
+    known: string[];
+}
 
 /**
  * The workspace's sandbox block as agent-sandbox.sh's settings, with what it
@@ -374,9 +399,9 @@ const real = (p) => {
  * real paths, which must still be that when they are mounted. `known` has them
  * without `start` too.
  */
-function settingsFrom(sb, env, dir, start) {
+function settingsFrom(sb: SandboxSettings | null, env: NodeJS.ProcessEnv, dir: string, start: string | undefined): BlockSettings {
     if (!sb) return { set: {}, ref: [], rw: [], ro: [], pinned: [], known: [] };
-    const set = {};
+    const set: BlockSettings['set'] = {};
     for (const a of sb.allow) set[SANDBOX_ALLOW[a]] = '1';
     if (sb.skill_dirs.length) set.SKILL_DIRS = sb.skill_dirs.join(':');
     Object.assign(set, sb.env);
@@ -394,7 +419,7 @@ function settingsFrom(sb, env, dir, start) {
     // inside that dir (Kronik's own code) may hold it too.
     // A repo at or above $HOME covers unrelated projects below it.
     const ofHome = git && basename(git.common) === '.git' && holdsHome(dirname(git.common));
-    const ro = [];
+    const ro: string[] = [];
     if (git && !ofHome && !tooBroad(git.common) && !under(git.common, [dir])) {
         rw.push(git.common);
         // Not where the user has it writable already.
@@ -413,14 +438,14 @@ function settingsFrom(sb, env, dir, start) {
  * mounts. So those of `known`, real paths already, are never resolved again:
  * idAt() gives nothing through a link.
  */
-function bindRoots(known, readOnly, writable) {
-    const roots = new Map();
-    const add = (path, id, write) => id && !holdsHome(path) && roots.set(path, { path, id, ...((write || roots.get(path)?.writable) && { writable: true }) });
+function bindRoots(known: readonly string[], readOnly: readonly string[], writable: readonly string[]): Root[] {
+    const roots = new Map<string, Root>();
+    const add = (path: string, id: string | null, write: boolean) => id && !holdsHome(path) && roots.set(path, { path, id, ...((write || roots.get(path)?.writable) && { writable: true }) });
     for (const path of known) if (!idAt(path)) throw movedError(path);
     add(known[0], idAt(known[0]), true);
-    const links = [];
-    for (const [dirs, write] of [[readOnly, false], [writable, true]]) {
-        for (const dir of dirs.filter(Boolean)) {
+    const links: [link: string, write: boolean][] = [];
+    for (const [dirs, write] of [[readOnly, false], [writable, true]] as const) {
+        for (const dir of dirs) {
             const id = idAt(dir);
             if (id) add(dir, id, write);
             else if (known.includes(dir)) throw movedError(dir);
@@ -444,7 +469,7 @@ function bindRoots(known, readOnly, writable) {
  * could move that. Only when the agent can write the git dir: a container may
  * get at the rest of the checkout, which that lets it do as much to.
  */
-function baseOf(dir, writable) {
+function baseOf(dir: string, writable: readonly string[]): Pick<Root, 'base'> {
     const git = gitDirs(dir);
     if (!git || basename(git.common) !== '.git' || !under(git.common, writable)) return {};
     const path = dirname(git.common);
@@ -453,7 +478,7 @@ function baseOf(dir, writable) {
 }
 
 /** Git's own files in the directories an agent can write that must stay as they are, as createPolicy()'s `guards`. */
-function bindGuards(roots) {
+function bindGuards(roots: readonly Root[]): string[] {
     const writable = roots.filter((r) => r.writable).map((r) => r.path);
     // The srt backend refuses to start with a link there. With the other, the agent can write the hooks itself.
     const guards = gitGuards(writable).filter(({ path }) => under(path, writable) && !isLink(path));
@@ -465,21 +490,30 @@ function bindGuards(roots) {
 // asked for, which a test checks. The srt backend leaves such a directory as it is.
 export const BWRAP_READ_ONLY = ['.local/bin', '.nvm', '.config/git', '.gitconfig', '.cache/ms-playwright', '.ssh', '.config/gh'];
 
+interface ReadOnlyOptions {
+    roots: readonly Root[];
+    harness: string;
+    backend: SandboxBackend;
+    /** Claude's state directory, if that is the harness. */
+    state: string | null;
+    env: NodeJS.ProcessEnv;
+}
+
 /** What the sandbox has read-only wherever it is, as createPolicy()'s `readOnly`. */
-function readOnlyPaths({ roots, harness, backend, state, env }) {
+function readOnlyPaths({ roots, harness, backend, state, env }: ReadOnlyOptions): string[] {
     // A directory asked for both ways is writable, but not one of RO_BINDS.
-    const dirs = [env.PROJECT_ROOT, ...splitDirs(env.REF_DIRS)].filter(Boolean).map(real).filter((path) => !roots.some((r) => r.writable && r.path === path));
-    const always = [
+    const dirs = nonEmpty([env.PROJECT_ROOT, ...splitDirs(env.REF_DIRS)]).map(real).filter((path) => !roots.some((r) => r.writable && r.path === path));
+    const always = nonEmpty([
         ...(env.RO_BINDS ?? '').split(':'),
         ...(state ? [state, ...claudeConfig(state)] : []),
         harnessDir(harness, env),
         ...(backend === 'bwrap' ? BWRAP_READ_ONLY.map((p) => join(homedir(), p)).filter(existsSync) : []),
-    ].filter(Boolean).map(real);
+    ]).map(real);
     return [...new Set([...always, ...dirs])];
 }
 
 /** The directory of the harness's own program, which the sandbox has read-only wherever it is, or null. */
-function harnessDir(name, env) {
+function harnessDir(name: string, env: NodeJS.ProcessEnv): string | null {
     try {
         return findHarness(name, (command) => onPath(command, env.PATH)).dir;
     } catch {
@@ -487,28 +521,38 @@ function harnessDir(name, env) {
     }
 }
 
-const movedError = (start) => new Error(`this agent was to start in ${start}, but something else is there now`);
+const movedError = (start: string): Error => new Error(`this agent was to start in ${start}, but something else is there now`);
+
+interface SandboxCommand {
+    file: string;
+    argv: string[];
+    env: NodeJS.ProcessEnv;
+    warnings: string[];
+    notice: string | null;
+    /** For startDockerProxy(), where docker is allowed. */
+    docker: ProxySpec | null;
+}
 
 /**
- * What `kronik sandbox` execs: { file, argv, env, warnings, notice, docker }, with
- * `docker` for startDockerProxy(), or null. `args` are
+ * What `kronik sandbox` execs. `args` are
  * passed to the backend as they are (`claude -- --resume`), and `env`
  * is the caller's, with Kronik's grants added to the settings it already has.
  * Except `-w`: that is the worktree named after the agent, or the one named.
  */
-export async function sandboxCommand(args, env = process.env) {
+export async function sandboxCommand(args: string[], env = process.env): Promise<SandboxCommand> {
     // Where a handoff through the relay said to start: process.cwd() has no
     // links in it, so a directory that was swapped for a link since shows here.
     const start = env.KRONIK_START_DIR;
     if (start && process.cwd() !== start) {
         throw new Error(`this agent was to start in ${start}, but it is in ${process.cwd()}`);
     }
-    const { config, ws } = paneWorkspace(env);
+    const { paneId, config, ws } = paneWorkspace(env);
     // All that can be wrong with the config or the arguments shows here,
     // before the pane gets an account or a daemon starts.
     const block = sandboxSettings(config, ws.label);
-    const backend = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
-    if (!SANDBOX_BACKENDS.includes(backend)) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
+    const wanted = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
+    const backend = SANDBOX_BACKENDS.find((b) => b === wanted);
+    if (!backend) throw new Error(`SANDBOX_BACKEND must be ${SANDBOX_BACKENDS.join(' or ')}`);
     const command = env.KRONIK_SANDBOX_SCRIPT ? [env.KRONIK_SANDBOX_SCRIPT] : BACKENDS[backend];
     const worktree = worktreeOption(args, process.cwd());
     const explicitWorkspace = Boolean(worktree) || namesDir(args[1], process.cwd());
@@ -516,15 +560,15 @@ export async function sandboxCommand(args, env = process.env) {
     const workspace = real(dir);
     const mine = settingsFrom(block, env, workspace, start || undefined);
     const upstream = (env.ALLOW_DOCKER ?? mine.set.ALLOW_DOCKER) === '1' ? daemonSocket({ ...mine.set, ...env }) : null;
-    const agent = await paneAgent(env, config, ws, worktree);
-    const name = worktree && (worktree.name ?? agent.nick);
+    const agent = await paneAgent(paneId, config, ws, worktree);
+    const name = worktree ? (worktree.name ?? agent.nick) : null;
     // Claude makes the worktree itself, and the backend does for the others.
-    const own = worktree?.harness === 'claude' ? ['--worktree', name] : [];
+    const own = name && worktree?.harness === 'claude' ? ['--worktree', name] : [];
     if (worktree) args = [worktree.harness, dir, '--', ...worktree.before, ...own, ...worktree.after];
     const g = new Grants();
-    const out = { ...env, ...mine.set };
+    const out: NodeJS.ProcessEnv = { ...env, ...mine.set };
     // The launcher sees to Claude's own state, which can't be read-only as a whole.
-    const state = args[0] === 'claude' && real(out.CLAUDE_SANDBOX_HOME || out.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+    const state = args[0] === 'claude' ? real(out.CLAUDE_SANDBOX_HOME || out.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')) : null;
     // Nor may Docker bind it: the sandbox hides some of what is in it.
     const [ro, known] = [mine.ro, mine.known].map((dirs) => dirs.filter((dir) => dir !== state));
     for (const dir of ro) g.readOnly(dir);
@@ -541,7 +585,7 @@ export async function sandboxCommand(args, env = process.env) {
         delete out[name];
     }
     Object.assign(out, g.env);
-    if (worktree && worktree.harness !== 'claude') out.SANDBOX_WORKTREE = name;
+    if (name && worktree?.harness !== 'claude') out.SANDBOX_WORKTREE = name;
     // It could still be swapped while the backend starts, so that checks too.
     if (start || memory) out.SANDBOX_PINNED = [...new Set([start || workspace, ...mine.pinned, ...(memory ? [memory] : [])])].join('\n');
     // What agents install with npm -g, one dir per Kronik workspace: that is
@@ -558,8 +602,11 @@ export async function sandboxCommand(args, env = process.env) {
     for (const name of ['RO_BINDS', 'REF_DIRS', 'RW_DIRS', 'EXTRA_PATH', 'PASS_ENV', 'SANDBOX_NOTE_EXTRA']) {
         if (!out[name]) delete out[name];
     }
-    const roots = upstream && bindRoots([workspace, ...known], [out.PROJECT_ROOT, ...ro, ...splitDirs(out.REF_DIRS)], splitDirs(out.RW_DIRS));
-    const docker = upstream && { account: agent.account, upstream, roots, readOnly: readOnlyPaths({ roots, harness: args[0], backend, state, env: out }), guards: bindGuards(roots) };
+    let docker: ProxySpec | null = null;
+    if (upstream) {
+        const roots = bindRoots([workspace, ...known], nonEmpty([out.PROJECT_ROOT, ...ro, ...splitDirs(out.REF_DIRS)]), splitDirs(out.RW_DIRS));
+        docker = { account: agent.account, upstream, roots, readOnly: readOnlyPaths({ roots, harness: args[0], backend, state, env: out }), guards: bindGuards(roots) };
+    }
     if (upstream && (start || (dir === process.cwd() ? dir : workspace)) !== workspace) throw movedError(dir);
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];

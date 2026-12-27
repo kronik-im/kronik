@@ -4,12 +4,12 @@
 import { spawnSync } from 'node:child_process';
 import { renameSync, writeFileSync } from 'node:fs';
 import { onPath } from './exec.js';
+import type { Found, Look } from './new-tab.js';
 
 const [out, ...names] = process.argv.slice(2);
 const { PATH = '' } = process.env;
 
-/** Where a command is, and the version it gives, or the error it gives instead: { file, version, error }. */
-function look(name) {
+function look(name: string): Look {
     const file = onPath(name, PATH);
     if (!file) return { file };
     const r = spawnSync(file, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 });
@@ -17,6 +17,6 @@ function look(name) {
     return { file, error: r.error?.message ?? (r.stderr.trim().split('\n').find((l) => /error/i.test(l)) ?? `exited ${r.status ?? r.signal}`) };
 }
 
-const found = { path: PATH, node: look('node'), commands: Object.fromEntries(names.map((n) => [n, look(n)])) };
+const found: Found = { path: PATH, node: look('node'), commands: Object.fromEntries(names.map((n) => [n, look(n)])) };
 writeFileSync(`${out}.tmp`, JSON.stringify(found));
 renameSync(`${out}.tmp`, out);

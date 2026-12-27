@@ -7,8 +7,10 @@ import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, r
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { gitGuards, holdsHome, isDir, isFile, isLink, makeGuarded } from '../paths.js';
 import { workspaceKey } from './harness.js';
+import type { Launch, Policy } from './policy.js';
+import { messageOf } from '../json.js';
 
-export function onPath(name, path = process.env.PATH ?? '') {
+export function onPath(name: string, path = process.env.PATH ?? ''): string | null {
     for (const dir of path.split(delimiter).filter(Boolean)) {
         try {
             accessSync(join(dir, name), constants.X_OK);
@@ -20,16 +22,16 @@ export function onPath(name, path = process.env.PATH ?? '') {
     return null;
 }
 
-const isSocket = (p) => Boolean(p) && (statSync(p, { throwIfNoEntry: false })?.isSocket() ?? false);
-const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], ...opts });
-const runDir = () => `/run/user/${process.getuid()}`;
+const isSocket = (p: string | undefined): p is string => Boolean(p) && (statSync(p!, { throwIfNoEntry: false })?.isSocket() ?? false);
+const run = (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], ...opts });
+const runDir = () => `/run/user/${process.getuid!()}`;
 
 /**
  * The launch's own temporary directory, on the host and at the same path in
  * the sandbox. One that can't hold programs would break compilers and test
  * runners, so try it out.
  */
-export function makeTmp(harness, { env, cache, warn }) {
+export function makeTmp(harness: string, { env, cache, warn }: Pick<Launch, 'env' | 'cache' | 'warn'>): string {
     for (const parent of [env.TMPDIR || '/tmp', join(cache, 'tmp')]) {
         let dir;
         try {
@@ -44,7 +46,7 @@ export function makeTmp(harness, { env, cache, warn }) {
             rmSync(dir, { recursive: true });
             warn(`WARNING: ${parent} does not allow execution, so it can't hold the sandbox's temporary directory`);
         } catch (e) {
-            warn(`WARNING: no temporary directory for the sandbox in ${parent} (${e.message})`);
+            warn(`WARNING: no temporary directory for the sandbox in ${parent} (${messageOf(e)})`);
         }
     }
     throw new Error('there is nowhere to put the sandbox\'s temporary directory; set TMPDIR');
@@ -55,9 +57,9 @@ export function makeTmp(harness, { env, cache, warn }) {
  * where its repo is, are read-only in the checkout each of `dirs` is in. Those
  * of repos further down, submodules included, are not.
  */
-export function protectGit(policy, dirs) {
+export function protectGit(policy: Policy, dirs: readonly string[]): void {
     // Swapped for a link since it was looked at, it would have what that leads to mounted.
-    const protect = (p) => {
+    const protect = (p: string) => {
         const path = policy.readOnly(p);
         if (path !== p) throw new Error(`${p} has become a link to ${path}, which can't be protected`);
     };
@@ -74,11 +76,11 @@ export function protectGit(policy, dirs) {
 // --- toolchain ---------------------------------------------------------------
 
 /** The bin dir of the Node the sandbox should have, or null for the system's. */
-function nodeDir({ env, home, workspace, warn }) {
+function nodeDir({ env, home, workspace, warn }: Launch): string | null {
     // Node itself says where it is, as the command may be a version manager's
     // shim. Asked in $HOME: in the workspace a shim would act on files an
     // agent can write.
-    const dirOf = (command) => {
+    const dirOf = (command: string) => {
         const { status, stdout } = run(command, ['-p', 'process.execPath'], { cwd: home });
         if (status === 0 && stdout.startsWith('/')) return dirname(realpathSync(stdout.trim()));
         warn(`note: ${command} doesn't run in your home directory, so the sandbox uses the system's node; set NODE_BIN to the one you want.`);
@@ -100,7 +102,7 @@ function nodeDir({ env, home, workspace, warn }) {
     return shells && dirOf(shells);
 }
 
-function grantNode(ctx) {
+function grantNode(ctx: Launch): void {
     const { policy, env, home, warn } = ctx;
     if (env.NO_NODE === '1') return;
     const dir = nodeDir(ctx);
@@ -120,8 +122,8 @@ function grantNode(ctx) {
  * pyvenv.cfg names. An agent may have written that file, so what it names
  * counts only if it holds a Python.
  */
-function grantVenvTools(policy, bin) {
-    const isPython = (root) => ['lib'].some((lib) => isDir(join(root, lib)) && readdirSync(join(root, lib)).some((d) => /^(python|pypy)/.test(d) && existsSync(join(root, lib, d, 'os.py'))));
+function grantVenvTools(policy: Policy, bin: string): void {
+    const isPython = (root: string) => ['lib'].some((lib) => isDir(join(root, lib)) && readdirSync(join(root, lib)).some((d) => /^(python|pypy)/.test(d) && existsSync(join(root, lib, d, 'os.py'))));
     for (const entry of readdirSync(bin, { withFileTypes: true })) {
         if (!entry.isSymbolicLink()) continue;
         const target = isFile(join(bin, entry.name)) && realpathSync(join(bin, entry.name));
@@ -139,9 +141,9 @@ function grantVenvTools(policy, bin) {
     }
 }
 
-export function grantToolchain(ctx) {
+export function grantToolchain(ctx: Launch): void {
     const { policy, env, home, cache, workspace } = ctx;
-    const there = (p) => policy.readable(join(home, p));
+    const there = (p: string) => policy.readable(join(home, p));
     policy.path.push(...(env.EXTRA_PATH ?? '').split(':').filter(Boolean));
     if (env.NO_NPM_GLOBAL !== '1') {
         // npm's own global dir is read-only in there. This one is the
@@ -160,7 +162,7 @@ export function grantToolchain(ctx) {
     const bin = join(home, '.local/bin');
     if (isDir(bin)) {
         const real = there('.local/bin');
-        if (real !== bin) policy.links.set(bin, real);
+        if (real && real !== bin) policy.links.set(bin, real);
         if (env.NO_VENV_TOOLS !== '1') grantVenvTools(policy, bin);
     }
     // Only run from there, never written.
@@ -171,7 +173,7 @@ export function grantToolchain(ctx) {
 // --- opt-ins -----------------------------------------------------------------
 
 /** The daemon's own socket, when run without `kronik sandbox`, which gives agents one that checks what they ask (see ../docker). */
-export function grantDocker({ policy, env, warn }) {
+export function grantDocker({ policy, env, warn }: Launch): void {
     if (env.ALLOW_DOCKER !== '1') return;
     const socket = env.DOCKER_SOCK || ['/var/run/docker.sock', '/run/docker.sock'].find(isSocket);
     if (!isSocket(socket)) throw new Error('ALLOW_DOCKER=1 but no docker socket found (set DOCKER_SOCK=/path)');
@@ -180,17 +182,17 @@ export function grantDocker({ policy, env, warn }) {
 }
 
 /** The display. Returns whether there is one. Wayland only: its clients can't read each other's windows. */
-export function grantGui({ policy, env, warn }) {
+export function grantGui({ policy, env, warn }: Launch): boolean {
     if (env.NESTED_USERNS === '1') policy.nestedNamespaces = true;
     if (env.ALLOW_GUI !== '1') return false;
     const name = env.WAYLAND_DISPLAY;
-    const socket = name && resolve(env.XDG_RUNTIME_DIR || runDir(), name);
+    const socket = name ? resolve(env.XDG_RUNTIME_DIR || runDir(), name) : undefined;
     if (!isSocket(socket)) {
         warn("note: ALLOW_GUI=1 but there is no Wayland display, the only kind the srt backend gives a sandbox, so GUI apps in it can't open a window. The bwrap backend also does X11.");
         return false;
     }
     const inside = join(runDir(), basename(socket));
-    const real = policy.readable(socket);
+    const real = policy.readable(socket) ?? socket;
     if (real !== inside) policy.links.set(inside, real);
     Object.assign(policy.env, { XDG_RUNTIME_DIR: runDir(), WAYLAND_DISPLAY: basename(socket), XDG_SESSION_TYPE: 'wayland', ELECTRON_OZONE_PLATFORM_HINT: 'auto' });
     // Chromium builds its own sandbox out of user namespaces.
@@ -204,7 +206,7 @@ export function grantGui({ policy, env, warn }) {
 }
 
 /** The X server's abstract socket is in reach, as the network is shared. */
-export function warnOfOpenX({ env, warn }) {
+export function warnOfOpenX({ env, warn }: Launch): void {
     if (!env.DISPLAY) return;
     const { stdout } = run('xhost', [], { timeout: 5000 });
     const lines = (stdout ?? '').toLowerCase().split('\n');
@@ -218,7 +220,7 @@ export function warnOfOpenX({ env, warn }) {
  * Split at NULs, as a value in the repo's config may hold a line break and
  * what looks like a line of the user's after it.
  */
-function gitSetting(workspace, name, ...opts) {
+function gitSetting(workspace: string, name: string, ...opts: string[]): { user: string; all: string } {
     const out = { user: '', all: '' };
     const fields = (run('git', ['-C', workspace, 'config', '-z', '--show-scope', ...opts, '--get-all', name]).stdout ?? '').split('\0');
     for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -234,7 +236,7 @@ function gitSetting(workspace, name, ...opts) {
  * which signs but exports no key. On when the user's own git config signs. The
  * repo's alone can't turn it on, since an agent can write that.
  */
-export function grantGpg({ policy, env, home, workspace, warn }) {
+export function grantGpg({ policy, env, home, workspace, warn }: Launch): void {
     const forced = env.GPG_FORWARD === '1';
     if (env.NO_GPG_FORWARD === '1') return;
     if (!forced) {
@@ -259,18 +261,18 @@ export function grantGpg({ policy, env, home, workspace, warn }) {
         if (existsSync(join(keyring, name))) policy.copies.set(join(home, '.gnupg', name), readFileSync(join(keyring, name)));
     }
     // Where gpg looks for the agent of the default homedir.
-    policy.links.set(join(runDir(), 'gnupg/S.gpg-agent'), policy.readable(socket));
+    policy.links.set(join(runDir(), 'gnupg/S.gpg-agent'), policy.readable(socket) ?? socket);
     const keyboxd = join(dirname(socket), 'S.keyboxd');
     if (isSocket(keyboxd)) {
-        const real = policy.readable(keyboxd);
+        const real = policy.readable(keyboxd) ?? keyboxd;
         if (real !== join(runDir(), 'gnupg/S.keyboxd')) policy.links.set(join(runDir(), 'gnupg/S.keyboxd'), real);
     }
     warn("note: forwarding the host gpg-agent so the sandbox can sign commits; the secret key stays on the host and can't be exported (NO_GPG_FORWARD=1 disables this).");
 }
 
 /** The hosts of the workspace's ssh remotes, as known_hosts spells them. */
-function sshHosts(workspace) {
-    const hosts = new Set();
+function sshHosts(workspace: string): Set<string> {
+    const hosts = new Set<string>();
     for (const line of (run('git', ['-C', workspace, 'remote', '-v']).stdout ?? '').split('\n')) {
         const url = line.split(/\s+/)[1] ?? '';
         const full = /^ssh:\/\/(?:[^@/]*@)?([^:/]+)(?::(\d+))?/.exec(url);
@@ -283,16 +285,16 @@ function sshHosts(workspace) {
 /**
  * What it takes to push and open a PR: the ssh-agent, which signs without
  * giving up the key, and gh's token, which does enter the sandbox. Returns
- * { ssh, gh }, whether each works.
+ * whether each works.
  */
-export function grantSsh({ policy, env, home, workspace, warn }) {
+export function grantSsh({ policy, env, home, workspace, warn }: Launch): { ssh: boolean; gh: boolean } {
     const realDir = env.ALLOW_SSH_DIR === '1';
     if (env.ALLOW_SSH === '0' || (env.ALLOW_SSH !== '1' && !realDir)) return { ssh: false, gh: false };
     const dir = join(home, '.ssh');
     const hosts = sshHosts(workspace);
     if (realDir && isDir(dir)) {
         const real = policy.readable(dir);
-        if (real !== dir) policy.links.set(dir, real);
+        if (real && real !== dir) policy.links.set(dir, real);
         warn('WARNING: ALLOW_SSH_DIR=1 mounts your real ~/.ssh; the agent can read your PRIVATE keys and the network is open, so they can leave the machine.');
     } else if (!realDir) {
         for (const name of isDir(dir) ? readdirSync(dir) : []) {
@@ -300,23 +302,24 @@ export function grantSsh({ policy, env, home, workspace, warn }) {
         }
         const file = join(dir, 'known_hosts');
         // -F also finds hashed entries.
-        const entries = (host) => (run('ssh-keygen', ['-F', host, '-f', file]).stdout ?? '').split('\n').filter((l) => l && !l.startsWith('#'));
+        const entries = (host: string) => (run('ssh-keygen', ['-F', host, '-f', file]).stdout ?? '').split('\n').filter((l) => l && !l.startsWith('#'));
         const known = !existsSync(file) ? [] : env.SSH_KNOWN_HOSTS === 'all' ? [readFileSync(file, 'utf8')] : [...new Set(['github.com', ...hosts])].flatMap(entries);
         if (known.length) policy.copies.set(file, `${known.join('\n')}\n`);
         const unknown = env.SSH_KNOWN_HOSTS === 'all' ? [] : [...hosts].filter((h) => !existsSync(file) || !entries(h).length);
         if (unknown.length) warn(`note: no known_hosts entry for this repo's ssh remote (${unknown.join(' ')}), so ssh inside the sandbox will refuse to connect. Connect once from the host first (or SSH_KNOWN_HOSTS=all).`);
     }
-    const ssh = isSocket(env.SSH_AUTH_SOCK);
+    const socket = env.SSH_AUTH_SOCK;
+    const ssh = isSocket(socket);
     if (ssh) {
-        policy.env.SSH_AUTH_SOCK = policy.readable(env.SSH_AUTH_SOCK);
-        if (run('ssh-add', ['-l'], { env: { ...process.env, SSH_AUTH_SOCK: env.SSH_AUTH_SOCK } }).status === 1) warn('note: forwarding the host ssh-agent, but it holds no keys. Run `ssh-add` on the host, or pushes over ssh will fail.');
+        policy.env.SSH_AUTH_SOCK = policy.readable(socket) ?? socket;
+        if (run('ssh-add', ['-l'], { env: { ...process.env, SSH_AUTH_SOCK: socket } }).status === 1) warn('note: forwarding the host ssh-agent, but it holds no keys. Run `ssh-add` on the host, or pushes over ssh will fail.');
     } else if (hosts.size && !realDir) {
         warn("note: this repo has an ssh remote but no host ssh-agent is running ($SSH_AUTH_SOCK unset), so the sandbox can't push. Start one and `ssh-add` your key on the host.");
     }
     return { ssh: ssh || realDir, gh: grantGh({ policy, env, home, warn }) };
 }
 
-function grantGh({ policy, env, home, warn }) {
+function grantGh({ policy, env, home, warn }: Omit<Launch, 'cache' | 'workspace'>): boolean {
     if (env.NO_GH_AUTH === '1') return false;
     policy.env.GH_NO_UPDATE_NOTIFIER = '1';
     const token = env.GH_TOKEN || env.GITHUB_TOKEN;
@@ -327,7 +330,7 @@ function grantGh({ policy, env, home, warn }) {
     const dir = join(home, '.config/gh');
     if (isDir(dir)) {
         const real = policy.readable(dir);
-        if (real !== dir) policy.links.set(dir, real);
+        if (real && real !== dir) policy.links.set(dir, real);
         if (existsSync(join(dir, 'hosts.yml')) && readFileSync(join(dir, 'hosts.yml'), 'utf8').includes('oauth_token:')) return true;
     }
     if (onPath('gh', env.PATH)) warn("note: gh has no token in its config (it may be in your keyring, which the sandbox can't reach), so the agent can't open PRs. Set GH_TOKEN, to a fine-grained token if you can.");

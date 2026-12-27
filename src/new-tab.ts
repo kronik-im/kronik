@@ -20,14 +20,14 @@ const PROBE = fileURLToPath(new URL('tab-probe.js', import.meta.url));
 const NEEDS: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).engines.node.replace('>=', '');
 
 /** A command, as the probe found it: where, and its version, or the error it gives instead. */
-interface Look {
+export interface Look {
     file: string | null;
     version?: string;
     error?: string;
 }
 
 /** What tab-probe.js writes. */
-interface Found {
+export interface Found {
     path: string;
     node: Look;
     commands: Record<string, Look>;
