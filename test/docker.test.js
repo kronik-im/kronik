@@ -5,12 +5,12 @@ import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { serveDocker } from '../src/docker/proxy.js';
-import { BUILDER, ENDPOINTS, OWNER, outermost } from '../src/docker/policy.js';
-import { idAt } from '../src/paths.js';
+import { BUILDER, ENDPOINTS, OWNER, createPolicy, outermost } from '../src/docker/policy.js';
+import { idAt, makeDirsIn } from '../src/paths.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
 const work = join(root, 'src/work');
@@ -23,7 +23,7 @@ symlinkSync('conf', join(work, 'in'));
 const ID = { mine: 'a'.repeat(64), theirs: 'b'.repeat(64), other: 'c'.repeat(64), net: 'd'.repeat(64), theirNet: 'e'.repeat(64) };
 const byRef = (all) => (ref) => all.find((o) => o.Id === ref || o.Name === ref || o.Id.startsWith(ref));
 const annotated = (account) => ({ HostConfig: { Annotations: account ? { [OWNER]: account } : null } });
-const mine = { Id: ID.mine, Name: 'mine', ...annotated('test-gizmo') };
+const mine = { Id: ID.mine, Name: 'mine', HostConfig: { ...annotated('test-gizmo').HostConfig, CapDrop: ['CAP_MKNOD'] } };
 const containers = byRef([
     mine,
     // Run by the user, from an image an agent put the label in.
@@ -204,7 +204,7 @@ test('options that reach into the host are refused', async () => {
     await refused(/without a Type/, ...create({ LogConfig: { Type: '', Config: { 'syslog-address': 'x' } } }));
     // Clients send all fields, empty.
     const empty = await created({ Privileged: false, CapAdd: null, Devices: [], SecurityOpt: null, PidMode: '', MaskedPaths: null, SomethingNew: '', NetworkMode: 'default', Memory: 5 });
-    assert.deepEqual(Object.keys(empty.HostConfig).sort(), ['Annotations', 'Memory', 'Mounts', 'NetworkMode', 'PidMode']);
+    assert.deepEqual(Object.keys(empty.HostConfig).sort(), ['Annotations', 'CapDrop', 'Memory', 'Mounts', 'NetworkMode', 'PidMode']);
 });
 
 test("fields in another case, or there twice, don't get past the check", async () => {
@@ -227,10 +227,10 @@ test('a bind becomes a subpath of a read-only volume of the directory it is in',
     assert.equal((await mounted({ Mounts: [bind(join(work, 'in/a.yml'))] })).VolumeOptions.Subpath, 'conf/a.yml');
     assert.equal((await mounted({ Mounts: [bind(work)] })).VolumeOptions.Subpath, undefined);
 
-    for (const mode of ['', ':rw', ':z,ro', ':ro,shared']) await refused(/read-only|isn't allowed/, ...create({ Binds: [`${work}/conf:/m${mode}`] }));
-    await refused(/would be writable/, ...create({ Mounts: [bind(work, false)] }));
-    await refused(/would be writable/, ...create({ Binds: [`${work}:/m`] }));
-    for (const p of ['/', '/etc', join(root, 'secret'), root, `${work}2`, `${work}/../../secret`]) await refused(/isn't in one of this agent's directories/, ...create({ Mounts: [bind(p)] }));
+    for (const mode of ['', ':rw', ':z,ro', ':ro,shared']) await refused(/is read-only for this agent|isn't allowed/, ...create({ Binds: [`${work}/conf:/m${mode}`] }));
+    await refused(/is read-only for this agent.*rw_dirs/, ...create({ Mounts: [bind(work, false)] }));
+    await refused(/is read-only for this agent.*rw_dirs/, ...create({ Binds: [`${work}:/m`] }));
+    for (const p of ['/', '/etc', join(root, 'secret'), root, `${work}2`, `${work}/../../secret`]) await refused(/isn't in one of this agent's directories.*ref_dirs.*rw_dirs/, ...create({ Mounts: [bind(p)] }));
     // The same answer, or it would tell which files there are on the host.
     const answers = [];
     for (const name of ['out', 'nothing']) answers.push(await refused(/doesn't exist, or leads out of/, ...create({ Mounts: [bind(join(work, name))] })));
@@ -295,6 +295,301 @@ test('links are followed only as long as they stay inside', async () => {
         const r = await at(name);
         assert.deepEqual([r.status, /doesn't exist, or leads out/.test(r.body.message)], [403, true], name);
     }
+});
+
+/** A policy of its own, on directories made for the test: `bind()` gives a container's mounts, `start()` checks one with them. */
+function writer(name, dirs, spec) {
+    const top = join(root, name);
+    for (const d of dirs) mkdirSync(join(top, d), { recursive: true });
+    const at = (p) => (p ? join(top, p) : top);
+    const made = new Map();
+    let mounts = [];
+    const asked = []; // Of the daemon, but for lookups.
+    const container = {}; // What else it says of the container.
+    const inside = {}; // Its links, and what isn't there, by path.
+    const image = {};
+    const ask = async (method, path, body) => {
+        if (path.includes('/images/')) return { status: 200, body: { Config: image } };
+        if (method === 'HEAD') {
+            const at = new URLSearchParams(path.split('?')[1]).get('path');
+            if (inside[at] === null) return { status: 404, headers: {} };
+            return { status: 200, headers: { 'x-docker-container-path-stat': Buffer.from(JSON.stringify({ name: at, mode: inside[at] ? 2 ** 27 + 0o777 : 2 ** 31 + 0o755, linkTarget: inside[at] ?? '' })).toString('base64') } };
+        }
+        const act = /\/containers\/(?:\w+\/)?(start|stop|create)\b/.exec(path)?.[1];
+        if (act) {
+            asked.push(act);
+            await container.on?.(act);
+            return act === 'create' ? { status: 201, body: { Id: ID.mine, Warnings: null, given: body } } : { status: 204, body: null };
+        }
+        if (path.endsWith('/volumes/create')) {
+            if (!made.has(body.Name)) made.set(body.Name, { Name: body.Name, Driver: 'local', Labels: body.Labels, Options: body.DriverOpts });
+            return { status: 201, body: made.get(body.Name) };
+        }
+        const volume = /\/volumes\/([^/]+)$/.exec(path);
+        if (volume) return made.has(volume[1]) ? { status: 200, body: made.get(volume[1]) } : { status: 404 };
+        return { status: 200, body: { Id: ID.mine, State: container.State, Config: container.Config, HostConfig: { CapDrop: ['CAP_MKNOD'], ...annotated('me').HostConfig, Mounts: mounts, ...container.HostConfig }, Mounts: mounts.map((m) => ({ Name: m.Source, Destination: m.Target })) } };
+    };
+    const policyFor = ({ roots, readOnly = [], guards = [] }) =>
+        createPolicy({
+            account: 'me',
+            roots: roots.map(({ path, base, ...r }) => ({ ...r, path: at(path), id: idAt(at(path)), ...(base !== undefined && { base: { path: at(base), id: idAt(at(base)) } }) })),
+            readOnly: readOnly.map(at),
+            guards: guards.map(at),
+            ask,
+        });
+    let check = policyFor(spec);
+    const post = (path, body = {}) => check('POST', `/v1.50/containers/${path}`, async () => body);
+    const host = async (HostConfig) => (await post('create', { Image: 'x', HostConfig })).body.HostConfig;
+    return {
+        at,
+        asked,
+        container,
+        image,
+        inside,
+        check: (...args) => check(...args),
+        host,
+        post: (...args) => post(...args),
+        bind: async (...binds) => (await host({ Binds: binds.map((b) => at(b)) })).Mounts,
+        // As [target, path on the host, whether it is read-only].
+        seen: (list) => list.map((m) => [m.Target, relative(top, join(made.get(m.Source).Options.device, m.VolumeOptions.Subpath ?? '')), m.ReadOnly]),
+        start: (list, how = 'mine/start') => ((mounts = list), post(how)),
+        copyInto: (list) => ((mounts = list), check('PUT', '/v1.50/containers/mine/archive?path=/', async () => ({}))),
+        reset: (other) => (check = policyFor(other)),
+        volume: (m) => made.get(m.Source).Options,
+    };
+}
+
+test('a bind is writable where the agent can write, and only there', async () => {
+    const w = writer('rw', ['ref/work/src', 'other/kept', 'other/free'], { roots: [{ path: 'ref' }, { path: 'ref/work', writable: true }, { path: 'other', writable: true }], readOnly: ['other/kept'] });
+    const [m] = await w.bind('ref/work/src:/m');
+    assert.deepEqual(m, { Type: 'volume', Source: m.Source, Target: '/m', ReadOnly: false, VolumeOptions: { NoCopy: true, Subpath: 'src' } });
+    // Not of the read-only directory around it, which a swapped link could lead into.
+    assert.deepEqual(w.volume(m), { type: 'none', o: 'bind', device: w.at('ref/work') });
+    assert.equal((await w.host({ Mounts: [{ Type: 'bind', Source: w.at('ref/work'), Target: '/m' }] })).Mounts[0].ReadOnly, false);
+    await assert.rejects(w.bind('ref:/m'), /is read-only for this agent, so it can only be bound read-only.*rw_dirs/);
+    assert.deepEqual(w.seen(await w.bind('ref:/m:ro')), [['/m', 'ref', true]]);
+    // One with a read-only directory in it has none, wherever the bind is.
+    await assert.rejects(w.bind('other/kept:/m'), /is read-only for this agent/);
+    for (const p of ['other', 'other/free']) await assert.rejects(w.bind(`${p}:/m`), /can't be bound writable: .*other\/kept/);
+    assert.deepEqual(w.seen(await w.bind('other/free:/m:ro')), [['/m', 'other/free', true]]);
+    // Nor through a link.
+    symlinkSync(w.at('ref'), w.at('ref/work/up'));
+    await assert.rejects(w.bind('ref/work/up:/m'), /is read-only for this agent/);
+});
+
+test("git's hooks stay read-only in a writable bind, and nothing around them can be moved", async () => {
+    const guards = ['w/repo/.git/hooks', 'w/repo/trees/a/.git'];
+    const w = writer('git', ['w/repo/.git/hooks', 'w/repo/.git/refs', 'w/repo/trees/a/src'], { roots: [{ path: 'w', writable: true }], guards });
+    writeFileSync(w.at('w/repo/trees/a/.git'), 'gitdir: x');
+    const sorted = async (...b) => w.seen(await w.bind(...b)).sort();
+    assert.deepEqual(await sorted('w:/m/'), [
+        ['/m', 'w', false],
+        ['/m/repo', 'w/repo', false],
+        ['/m/repo/.git', 'w/repo/.git', false],
+        ['/m/repo/.git/hooks', 'w/repo/.git/hooks', true],
+        ['/m/repo/trees', 'w/repo/trees', false],
+        ['/m/repo/trees/a', 'w/repo/trees/a', false],
+        ['/m/repo/trees/a/.git', 'w/repo/trees/a/.git', true],
+    ]);
+    assert.deepEqual(await sorted('w/repo/.git:/g'), [['/g', 'w/repo/.git', false], ['/g/hooks', 'w/repo/.git/hooks', true]]);
+    assert.deepEqual(await sorted('w/repo/.git/refs:/g'), [['/g', 'w/repo/.git/refs', false]]);
+    assert.equal((await sorted('w:/m:ro')).length, 1);
+    for (const p of ['w/repo/.git/hooks', 'w/repo/trees/a/.git', 'w/repo/.git/hooks/new']) await assert.rejects(w.bind(`${p}:/h`), /read-only for this agent|can't write there/);
+    // What the agent mounts there itself takes the place of a pin, not of the others.
+    assert.deepEqual(await sorted('w/repo:/m', 'w/repo/.git:/m/.git', 'w/repo/trees/a:/m/trees'), [
+        ['/m', 'w/repo', false],
+        ['/m/.git', 'w/repo/.git', false],
+        ['/m/.git/hooks', 'w/repo/.git/hooks', true],
+        ['/m/trees', 'w/repo/trees/a', false],
+        ['/m/trees/.git', 'w/repo/trees/a/.git', true],
+    ]);
+    // So does an anonymous volume, which keeps a container from the repo's own.
+    const body = async (...paths) => (await w.post('create', { Image: 'x', HostConfig: { Binds: [`${w.at('w/repo')}:/m`] }, Volumes: Object.fromEntries(paths.map((p) => [p, {}])) })).body.HostConfig.Mounts;
+    assert.deepEqual(w.seen(await body('/m/.git/')).map(([t]) => t).sort(), ['/m', '/m/trees', '/m/trees/a', '/m/trees/a/.git']);
+    assert.equal((await body('/m', '/elsewhere')).length, 6);
+    // And so do a volume of the image's, a tmpfs, and what comes from another container.
+    const masked = ['/m', '/m/trees', '/m/trees/a', '/m/trees/a/.git'];
+    const Binds = [`${w.at('w/repo')}:/m`];
+    const targets = async (more) => w.seen((await w.host({ Binds, ...more })).Mounts).map(([t]) => t).sort();
+    assert.deepEqual(await targets({ Tmpfs: { '/m/.git/': '' } }), masked);
+    for (const t of ['/m', '/m/', '/x/../m']) await assert.rejects(targets({ Tmpfs: { [t]: '' } }), /both a tmpfs and another mount/);
+    await w.start([{ Source: 'data', Target: '/m/.git' }]);
+    assert.deepEqual(await targets({ VolumesFrom: ['mine'] }), masked);
+    const unmasked = await w.bind('w/repo:/m');
+    w.image.Volumes = { '/m/.git': {} };
+    assert.deepEqual(await targets({}), masked);
+    const { Mounts: hidden } = await w.host({ Binds });
+    delete w.image.Volumes;
+    // As the daemon has them then: the image's volume is there, or lost to a pin.
+    w.container.Config = { Volumes: { '/m/.git': {} } };
+    await w.start(hidden);
+    await assert.rejects(w.start(unmasked), /repo's own files/);
+    w.container.Config = {};
+    await assert.rejects(w.start(hidden), /hooks writable/);
+    // Each start looks again.
+    const mounts = await w.bind('w/repo:/m');
+    await w.start(mounts);
+    for (const m of mounts.slice(1)) await assert.rejects(w.start(mounts.filter((x) => x !== m)), /hooks writable/);
+    const src = await w.bind('w/repo/trees/a/src:/m');
+    await w.start(src);
+    renameSync(w.at('w/repo/trees/a/src'), w.at('w/old'));
+    symlinkSync(w.at('w/repo/.git/hooks'), w.at('w/repo/trees/a/src'));
+    for (const how of ['mine/start', 'mine/restart']) await assert.rejects(w.start(src, how), /leads elsewhere now/);
+    await assert.rejects(w.bind('w/repo/trees/a/src:/m'), /is read-only for this agent/);
+    w.reset({ roots: [{ path: 'w' }], guards });
+    await assert.rejects(w.start(mounts), /isn't a directory this agent binds from now/);
+});
+
+test('a worktree is bound from the checkout around it, where another agent can move it', async () => {
+    const roots = [{ path: 'repo/trees/a', base: 'repo', writable: true }];
+    const w = writer('base', ['repo/trees/a/src', 'repo/lib'], { roots });
+    const [m] = await w.bind('repo/trees/a/src:/m');
+    assert.deepEqual([w.volume(m).device, m.VolumeOptions.Subpath], [w.at('repo'), 'trees/a/src']);
+    await w.start([m]);
+    await assert.rejects(w.bind('repo/lib:/m'), /isn't in one of/);
+    w.reset({ roots, readOnly: ['repo/lib'] });
+    assert.equal(w.volume((await w.bind('repo/trees/a/src:/m'))[0]).device, w.at('repo/trees/a'));
+});
+
+test('a container starts only when nothing is mounted through a link of its own', async () => {
+    const w = writer('through', ['w/repo/.git/hooks', 'w/repo/src'], { roots: [{ path: 'w', writable: true }], guards: ['w/repo/.git/hooks'] });
+    const mounts = await w.bind('w/repo:/srv/app');
+    assert.equal((await w.start(mounts)).answer.status, 204);
+    // Nor when it is another mount that goes through one, which could cover the first.
+    const both = [...mounts, { Type: 'volume', Source: 'data', Target: '/a/b/c' }];
+    for (const [list, link] of [[mounts, '/srv'], [mounts, '/srv/app'], [mounts, '/srv/app/.git'], [both, '/a/b'], [mounts, '/dev/shm']]) {
+        w.inside[link] = '/elsewhere';
+        w.asked.length = 0;
+        await assert.rejects(w.start(list), /is a link in this container/, link);
+        assert.deepEqual(w.asked, []);
+        delete w.inside[link];
+    }
+    w.container.HostConfig = { Tmpfs: { '/t/x': '' } };
+    w.inside['/t'] = '/srv';
+    await assert.rejects(w.start(mounts), /\/t is a link/);
+    w.container.HostConfig = {};
+    // What isn't there is made by the daemon.
+    w.inside['/srv'] = null;
+    await w.start(mounts);
+    await assert.rejects(w.start([...mounts, { Type: 'volume', Source: 'data', Target: '/proc/x' }]), /nothing can be mounted at \/proc/);
+    // With nothing read-only in the bind it doesn't matter.
+    w.inside['/srv'] = '/elsewhere';
+    await w.start(await w.bind('w/repo/src:/srv/app'));
+});
+
+test('a container with a writable bind near a git repo starts only through Kronik, and is checked while stopped', async () => {
+    const w = writer('held', ['w/repo/.git/hooks', 'w/repo/src', 'plain'], { roots: [{ path: 'w', writable: true }, { path: 'plain', writable: true }], guards: ['w/repo/.git/hooks'] });
+    const RestartPolicy = { Name: 'unless-stopped' };
+    const { answer } = await w.post('create', { HostConfig: { Binds: [`${w.at('w/repo/src')}:/m`], RestartPolicy } });
+    assert.deepEqual([answer.status, answer.body.given.HostConfig.RestartPolicy, answer.body.Warnings.length], [201, { Name: 'no' }, 1]);
+    assert.match(answer.body.Warnings[0], /"unless-stopped" is left out/);
+    assert.deepEqual((await w.host({ Binds: [`${w.at('plain')}:/m`], RestartPolicy })).RestartPolicy, RestartPolicy);
+    assert.deepEqual((await w.host({ Binds: [`${w.at('w/repo/src')}:/m:ro`], RestartPolicy })).RestartPolicy, RestartPolicy);
+    // The daemon reads a name in any case.
+    for (const other of [{ name: 'always' }, { NAME: 'always' }, { Name: 'no', name: 'always' }]) await assert.rejects(w.host({ Binds: [`${w.at('w/repo/src')}:/m`], RestartPolicy: other }), /RestartPolicy\.name isn't allowed/i);
+    assert.deepEqual((await w.host({ RestartPolicy: { Name: 'on-failure', MaximumRetryCount: 3 } })).RestartPolicy, { Name: 'on-failure', MaximumRetryCount: 3 });
+    const src = await w.bind('w/repo/src:/m');
+    w.container.HostConfig = { RestartPolicy };
+    await assert.rejects(w.start(src), /may start this container by itself/);
+    w.container.HostConfig = { AutoRemove: true };
+    await assert.rejects(w.start(src, 'mine/restart'), /would remove this one/);
+    w.container.HostConfig = {};
+    // Swapped while it stops.
+    w.asked.length = 0;
+    w.container.on = (act) => {
+        if (act !== 'stop') return;
+        renameSync(w.at('w/repo/src'), w.at('w/src'));
+        symlinkSync(w.at('w/repo/.git/hooks'), w.at('w/repo/src'));
+    };
+    await assert.rejects(w.start(src, 'mine/restart?t=1'), /leads elsewhere now/);
+    assert.deepEqual(w.asked, ['stop']);
+    w.container.on = null;
+    rmSync(w.at('w/repo/src'));
+    renameSync(w.at('w/src'), w.at('w/repo/src'));
+    // Two at once: the second is checked when the first is through.
+    w.asked.length = 0;
+    w.container.on = () => new Promise((r) => setTimeout(() => r((w.container.State = { Running: true })), 20));
+    const two = await Promise.all([w.start(src), w.start(src)]);
+    assert.deepEqual([two.map((r) => r.answer.status), w.asked], [[204, 304], ['start']]);
+});
+
+test('a container is used only while the agent may have what it binds', async () => {
+    const w = writer('use', ['w'], { roots: [{ path: 'w', writable: true }] });
+    const mounts = await w.bind('w:/m');
+    await w.start(mounts, 'mine/exec');
+    assert.ok((await w.start(mounts, 'mine/attach')).upgrade);
+    await w.host({ PidMode: 'container:mine' });
+    w.container.HostConfig = { CapDrop: null };
+    await assert.rejects(w.host({ PidMode: 'container:mine' }), /from before Kronik kept/);
+    w.container.HostConfig = {};
+    w.reset({ roots: [{ path: 'w' }] });
+    assert.ok((await w.start(mounts, 'mine/attach')).upgrade);
+    w.container.State = { Running: true };
+    for (const how of ['mine/exec', 'mine/attach']) await assert.rejects(w.start(mounts, how), /isn't a directory this agent binds from now/);
+    await assert.rejects(w.host({ PidMode: 'container:mine' }), /isn't a directory this agent binds from now/);
+});
+
+test('where to mount something is an absolute path, however it is spelled', async () => {
+    const w = writer('target', ['w'], { roots: [{ path: 'w', writable: true }] });
+    const mount = async (Target, Type = 'volume') => (await w.host({ Mounts: [{ Type, Target }] })).Mounts[0].Target;
+    for (const type of ['volume', 'tmpfs']) {
+        assert.equal(await mount('/a/../b/', type), '/b');
+        for (const bad of [undefined, '', 'x', 5]) await assert.rejects(mount(bad, type), /must be/);
+    }
+});
+
+test('a directory that is made anew gets a volume of its own', async () => {
+    const spec = { roots: [{ path: 'w', writable: true }] };
+    const w = writer('anew', ['w'], spec);
+    const [first] = await w.bind('w:/m');
+    renameSync(w.at('w'), w.at('old')); // Kept, as in a container, so that its inode stays taken.
+    mkdirSync(w.at('w'));
+    w.reset(spec);
+    const [second] = await w.bind('w:/m');
+    assert.notEqual(first.Source, second.Source);
+    await w.start([second]);
+    await assert.rejects(w.start([first]), /can't write now/);
+});
+
+test('a container can leave no device file in a writable bind', async () => {
+    const w = writer('dev', ['w'], { roots: [{ path: 'w', writable: true }] });
+    assert.deepEqual((await w.host({})).CapDrop, ['MKNOD']);
+    assert.deepEqual((await w.host({ CapDrop: ['ALL'] })).CapDrop, ['ALL', 'MKNOD']);
+    await assert.rejects(w.host({ CapDrop: 'x' }), /must be a list/);
+    // Which the daemon would unpack from a copy, or another container could with the same mounts.
+    const [rw, ro] = [await w.bind('w:/m'), await w.bind('w:/m:ro')];
+    await assert.rejects(w.copyInto(rw), /copying into a container that has a writable bind/);
+    assert.equal((await w.copyInto(ro)).stream, 'application/x-tar');
+    await assert.rejects(w.host({ VolumesFrom: ['mine'] }).then(() => w.start(rw)).then(() => w.host({ VolumesFrom: ['mine'] })), /has a writable bind, which can't be passed on/);
+});
+
+test('a missing source is made where Docker would and the agent can, as the user', async () => {
+    const w = writer('new', ['ref', 'w/.git/hooks', 'outside'], { roots: [{ path: 'ref' }, { path: 'w', writable: true }], guards: ['w/.git/hooks'] });
+    symlinkSync(w.at('outside'), w.at('w/out'));
+    symlinkSync(w.at('outside/nothing'), w.at('w/dangling'));
+    writeFileSync(w.at('w/file'), '');
+    assert.deepEqual(w.seen(await w.bind('w/a/b:/m')), [['/m', 'w/a/b', false]]);
+    assert.ok(statSync(w.at('w/a/b')).isDirectory());
+    assert.equal(statSync(w.at('w/a/b')).uid, process.getuid());
+    await w.bind('w/c:/m:ro', 'w/c:/n');
+    const mount = (CreateMountpoint) => w.host({ Mounts: [{ Type: 'bind', Source: w.at('w/d'), Target: '/m', BindOptions: { CreateMountpoint } }] });
+    // As with compose's create_host_path: false.
+    await assert.rejects(mount(false), /doesn't exist/);
+    assert.ok(!existsSync(w.at('w/d')));
+    await mount(true);
+    for (const p of ['w/out/x', 'w/dangling', 'w/dangling/x', 'w/file/x']) await assert.rejects(w.bind(`${p}:/m`), /doesn't exist, or leads out/, p);
+    for (const p of ['ref/x', 'w/.git/hooks/x']) await assert.rejects(w.bind(`${p}:/m:ro`), /can't write there/, p);
+    await assert.rejects(w.bind('nowhere:/m'), /isn't in one of/);
+    // Nothing is left of a container that is refused.
+    await assert.rejects(w.bind('w/e:/m', 'nowhere:/n'), /isn't in one of/);
+    assert.deepEqual([readdirSync(w.at('outside')), readdirSync(w.at('ref')), readdirSync(w.at('w')).sort()], [[], [], ['.git', 'a', 'c', 'd', 'dangling', 'file', 'out']]);
+    // One swapped for a link between the check and that.
+    assert.throws(() => makeDirsIn(w.at('w'), ['out', 'x']), /ENOTDIR|ELOOP/);
+    assert.throws(() => makeDirsIn(join(w.at('w'), 'out'), ['x']), /ENOTDIR|ELOOP/);
+    symlinkSync(w.at('w'), w.at('link'));
+    assert.throws(() => makeDirsIn(join(w.at('link'), 'a'), ['x']), /has moved/);
+    assert.deepEqual(readdirSync(w.at('outside')), []);
+    rmSync(w.at('link'));
 });
 
 test('a bind that has another filesystem inside is refused', async () => {

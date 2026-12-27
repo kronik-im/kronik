@@ -26,10 +26,11 @@ import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { agentForPane } from './agents.js';
 import { onPath } from './exec.js';
-import { codeDir, gitDirs, holdsHome, idAt, isDir, projectOf, splitDirs, under } from './paths.js';
+import { codeDir, gitDirs, gitGuards, holdsHome, idAt, isDir, isLink, makeGuarded, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
 import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
+import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS } from './config.js';
 
@@ -296,7 +297,7 @@ function grantDocker(g, { account }) {
     // Clients try BuildKit first otherwise, which the socket refuses.
     Object.assign(g.env, { DOCKER_HOST: `unix://${socket}`, DOCKER_BUILDKIT: '0' });
     g.notes.push(
-        "Docker works through a socket of Kronik's ($DOCKER_HOST), which only lets you use containers, networks and volumes you made. Binds must be read-only (`:ro`) and from the directories you can read here; use a named volume for what a container writes. Privileged containers, the host's namespaces, added capabilities and BuildKit are refused, with a reason. Don't try to reach the Docker daemon another way; if a task needs more of it, tell the user.",
+        "Docker works through a socket of Kronik's ($DOCKER_HOST), which only lets you use containers, networks and volumes you made. You can bind the directories you have here, writable only where you can write yourself, and a missing one is made there. What a container writes as root belongs to root, and you may not be able to change or delete it from here: a container can. Git hooks stay read-only. For another directory, the user has to add it to `ref_dirs` or `rw_dirs` in Kronik's config. Privileged containers, the host's namespaces, added capabilities and BuildKit are refused, with a reason. Don't try to reach the Docker daemon another way; if a task needs more of it, tell the user.",
     );
 }
 
@@ -406,32 +407,84 @@ function settingsFrom(sb, env, dir, start) {
 }
 
 /**
- * What the Docker proxy may bind from, as { path, id }: the first of `known`,
- * and `others`. Another agent may be swapping one for a link right now, and the
- * backend checks only its own mounts. So those of `known`, real paths already,
- * are never resolved again: idAt() gives nothing through a link.
+ * What the Docker proxy may bind from, as createPolicy()'s `roots`: `known`,
+ * of which the first is the workspace, `readOnly` and `writable`. Another agent
+ * may be swapping one for a link right now, and the backend checks only its own
+ * mounts. So those of `known`, real paths already, are never resolved again:
+ * idAt() gives nothing through a link.
  */
-function bindRoots(known, others) {
+function bindRoots(known, readOnly, writable) {
     const roots = new Map();
-    const add = (path, id) => id && !holdsHome(path) && roots.set(path, id);
+    const add = (path, id, write) => id && !holdsHome(path) && roots.set(path, { path, id, ...((write || roots.get(path)?.writable) && { writable: true }) });
     for (const path of known) if (!idAt(path)) throw movedError(path);
-    add(known[0], idAt(known[0]));
+    add(known[0], idAt(known[0]), true);
     const links = [];
-    for (const dir of others.filter(Boolean)) {
-        const id = idAt(dir);
-        if (id) add(dir, id);
-        else if (known.includes(dir)) throw movedError(dir);
-        else links.push(resolve(dir));
+    for (const [dirs, write] of [[readOnly, false], [writable, true]]) {
+        for (const dir of dirs.filter(Boolean)) {
+            const id = idAt(dir);
+            if (id) add(dir, id, write);
+            else if (known.includes(dir)) throw movedError(dir);
+            else links.push([resolve(dir), write]);
+        }
     }
     // The user may name one through a link of their own, not one in a
     // directory agents can write.
     const real = [...roots.keys()];
-    for (const link of links) {
+    for (const [link, write] of links) {
         if (under(link, real) || !existsSync(link)) continue;
         const path = realpathSync(link);
-        add(path, idAt(path));
+        add(path, idAt(path), write);
     }
-    return [...roots].map(([path, id]) => ({ path, id }));
+    const canWrite = [...roots.values()].filter((root) => root.writable).map((root) => root.path);
+    return [...roots.values()].map((root) => (root.writable ? { ...root, ...baseOf(root.path, canWrite) } : root));
+}
+
+/**
+ * The checkout around a linked worktree, or around a repo's git dir, whose agents
+ * could move that. Only when the agent can write the git dir: a container may
+ * get at the rest of the checkout, which that lets it do as much to.
+ */
+function baseOf(dir, writable) {
+    const git = gitDirs(dir);
+    if (!git || basename(git.common) !== '.git' || !under(git.common, writable)) return {};
+    const path = dirname(git.common);
+    const id = path !== dir && under(dir, [path]) && !holdsHome(path) && idAt(path);
+    return id ? { base: { path, id } } : {};
+}
+
+/** Git's own files in the directories an agent can write that must stay as they are, as createPolicy()'s `guards`. */
+function bindGuards(roots) {
+    const writable = roots.filter((r) => r.writable).map((r) => r.path);
+    // The srt backend refuses to start with a link there. With the other, the agent can write the hooks itself.
+    const guards = gitGuards(writable).filter(({ path }) => under(path, writable) && !isLink(path));
+    guards.forEach(makeGuarded);
+    return [...new Set(guards.map((g) => g.path))];
+}
+
+// What of $HOME agent-sandbox.sh mounts read-only on top of the directories
+// asked for, which a test checks. The srt backend leaves such a directory as it is.
+export const BWRAP_READ_ONLY = ['.local/bin', '.nvm', '.config/git', '.gitconfig', '.cache/ms-playwright', '.ssh', '.config/gh'];
+
+/** What the sandbox has read-only wherever it is, as createPolicy()'s `readOnly`. */
+function readOnlyPaths({ roots, harness, backend, state, env }) {
+    // A directory asked for both ways is writable, but not one of RO_BINDS.
+    const dirs = [env.PROJECT_ROOT, ...splitDirs(env.REF_DIRS)].filter(Boolean).map(real).filter((path) => !roots.some((r) => r.writable && r.path === path));
+    const always = [
+        ...(env.RO_BINDS ?? '').split(':'),
+        ...(state ? [state, ...claudeConfig(state)] : []),
+        harnessDir(harness, env),
+        ...(backend === 'bwrap' ? BWRAP_READ_ONLY.map((p) => join(homedir(), p)).filter(existsSync) : []),
+    ].filter(Boolean).map(real);
+    return [...new Set([...always, ...dirs])];
+}
+
+/** The directory of the harness's own program, which the sandbox has read-only wherever it is, or null. */
+function harnessDir(name, env) {
+    try {
+        return findHarness(name, (command) => onPath(command, env.PATH)).dir;
+    } catch {
+        return null; // The backend says that it isn't there.
+    }
 }
 
 const movedError = (start) => new Error(`this agent was to start in ${start}, but something else is there now`);
@@ -505,10 +558,11 @@ export async function sandboxCommand(args, env = process.env) {
     for (const name of ['RO_BINDS', 'REF_DIRS', 'RW_DIRS', 'EXTRA_PATH', 'PASS_ENV', 'SANDBOX_NOTE_EXTRA']) {
         if (!out[name]) delete out[name];
     }
-    const roots = upstream && bindRoots([workspace, ...known], [out.PROJECT_ROOT, ...ro, ...splitDirs(out.REF_DIRS), ...splitDirs(out.RW_DIRS)]);
+    const roots = upstream && bindRoots([workspace, ...known], [out.PROJECT_ROOT, ...ro, ...splitDirs(out.REF_DIRS)], splitDirs(out.RW_DIRS));
+    const docker = upstream && { account: agent.account, upstream, roots, readOnly: readOnlyPaths({ roots, harness: args[0], backend, state, env: out }), guards: bindGuards(roots) };
     if (upstream && (start || (dir === process.cwd() ? dir : workspace)) !== workspace) throw movedError(dir);
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];
     else delete out.HERDR_AGENT;
-    return { file: command[0], argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)], env: out, warnings: g.warnings, docker: upstream && { account: agent.account, upstream, roots }, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
+    return { file: command[0], argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)], env: out, warnings: g.warnings, docker, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
 }

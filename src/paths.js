@@ -1,6 +1,6 @@
 // Questions about paths that decide what a sandbox mounts.
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -43,6 +43,33 @@ export function idAt(p) {
         return null;
     } finally {
         if (fd !== undefined) closeSync(fd);
+    }
+}
+
+/**
+ * Make the directories `names`, each in the one before, in the directory at the
+ * real path `dir`. Each is made in the directory that is open, not by its path,
+ * so nothing is made elsewhere when one is swapped for a link meanwhile. Throws
+ * when `dir` has moved, or one of them is there and isn't a directory.
+ */
+export function makeDirsIn(dir, names) {
+    const open = (p) => openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    let fd = open(dir);
+    try {
+        if (readlinkSync(`/proc/self/fd/${fd}`) !== dir) throw new Error(`${dir} has moved`);
+        for (const name of names) {
+            const at = `/proc/self/fd/${fd}/${name}`;
+            try {
+                mkdirSync(at);
+            } catch (e) {
+                if (e.code !== 'EEXIST') throw e;
+            }
+            const next = open(at);
+            closeSync(fd);
+            fd = next;
+        }
+    } finally {
+        closeSync(fd);
     }
 }
 
@@ -132,6 +159,26 @@ function linkedGitDirs(dot) {
     } catch {
         return null;
     }
+}
+
+/**
+ * What the host would act on in the checkouts `dirs` are in, and an agent
+ * mustn't change: git's hooks, and a linked worktree's `.git` file, which says
+ * where its repo is. Each as { path, dir }, `dir` being the git dir that hooks
+ * are in, and null for a file. Not those of repos further down.
+ */
+export function gitGuards(dirs) {
+    return dirs.flatMap((d) => {
+        const git = gitDirs(d);
+        if (!git) return [];
+        const hooks = { path: join(git.common, 'hooks'), dir: git.common };
+        return git.linked ? [hooks, { path: join(git.top, '.git'), dir: null }] : [hooks];
+    });
+}
+
+/** Make the directory of one of {@link gitGuards} if it isn't there, or an agent could, with hooks of its own. */
+export function makeGuarded({ path, dir }) {
+    if (dir && !existsSync(path)) mkdirSync(path, { recursive: true });
 }
 
 /**

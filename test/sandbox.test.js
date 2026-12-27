@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cliSkill } from '../src/converse.js';
 import { under } from '../src/paths.js';
+import { BWRAP_READ_ONLY } from '../src/sandbox.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-sandbox-'));
 const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
@@ -993,9 +994,21 @@ test('kronik setup gives the workspace a sandbox block, and says when a launcher
     assert.equal(setup([]).status, 1);
 });
 
+test('what agent-sandbox.sh mounts read-only from the home directory is so for Docker too', () => {
+    const source = readFileSync(new URL('../sandbox/agent-sandbox.sh', import.meta.url), 'utf8');
+    const mounted = [...source.matchAll(/--ro-bind "\$HOME\/([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual([...new Set(mounted)].sort(), [...BWRAP_READ_ONLY].sort());
+});
+
 test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs, and not the daemon's", async () => {
     const daemon = join(root, 'daemon.sock');
-    const server = createServer((c) => c.destroy());
+    const volumes = []; // What it was asked to make, before it hung up.
+    const server = createServer((c) => c.on('error', () => {}).on('data', (d) => {
+        const [, json] = String(d).split('\r\n\r\n');
+        if (String(d).startsWith('POST') && String(d).includes('/volumes/create')) volumes.push(JSON.parse(json));
+        if (String(d).includes('/images/')) return c.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+        return c.destroy();
+    }));
     await new Promise((r) => server.listen(daemon, r));
     server.unref(); // A failure mustn't keep the run waiting.
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { allow: ['docker'], rw_dirs: [join(root, 'aws')] } } } });
@@ -1021,6 +1034,37 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     assert.match(on.out, /GET \/swarm isn't allowed/);
     // The workspace, the project root and the block's own dirs, all of them.
     for (const dir of [worktree, projects, join(root, 'aws')]) assert.ok(on.out.includes(dir), `${dir} in ${on.out}`);
+    // Writable where the agent can write: the daemon, which hangs up, is asked only for what is allowed.
+    const kept = join(root, 'aws-kept');
+    mkdirSync(join(kept, 'program'), { recursive: true });
+    const write = (dir) => `curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"Image":"x","HostConfig":{"Binds":["${dir}:/x"]}}'; echo`;
+    const answers = async (env, ...dirs) => (await start(env, dirs.map(write).join('\n'))).out.split('\n').filter((l) => l.startsWith('{"message"')).map((l) => /can't be reached|read-only for this agent|isn't in one of/.exec(l)?.[0] ?? l);
+    const [yes, no] = ["can't be reached", 'read-only for this agent'];
+    assert.deepEqual(await answers({}, worktree, join(worktree, 'made/here'), join(repo, '.git'), join(root, 'aws'), projects, repo, join(repo, '.git/hooks'), join(worktree, '.git'), '/etc'), [yes, yes, yes, yes, no, no, no, no, "isn't in one of"]);
+    assert.ok(statSync(join(worktree, 'made/here')).isDirectory());
+    rmSync(join(worktree, 'made'), { recursive: true });
+    // What RO_BINDS or REF_DIRS has read-only inside a writable directory.
+    for (const name of ['RO_BINDS', 'REF_DIRS']) assert.deepEqual(await answers({ RW_DIRS: kept, [name]: join(kept, 'program') }, join(kept, 'program'), kept), [no, no], name);
+    // Claude's configuration, which the sandbox keeps read-only though it is asked for.
+    const home = mkdtempSync(join(root, 'docker-home-'));
+    for (const d of ['.claude/hooks', '.claude/projects', '.local/bin', '.local/share/x']) mkdirSync(join(home, d), { recursive: true });
+    const fresh = { HOME: home, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' };
+    const claude = (name) => join(home, '.claude', name);
+    assert.deepEqual(await answers({ ...fresh, RW_DIRS: `${claude('hooks')} ${claude('projects')}` }, claude('hooks'), claude('projects')), [no, yes]);
+    // What only the bwrap backend mounts on top.
+    const local = { ...fresh, RW_DIRS: join(home, '.local') };
+    for (const [SANDBOX_BACKEND, bin] of [['srt', yes], ['bwrap', no]]) assert.deepEqual(await answers({ ...local, SANDBOX_BACKEND }, join(home, '.local/bin')), [bin], SANDBOX_BACKEND);
+    // Of a repo the agent has only a directory of, a container gets no more than that.
+    const other = join(root, 'other-repo');
+    mkdirSync(join(other, 'data'), { recursive: true });
+    spawnSync('git', ['init', '-q', other]);
+    const devices = async (env, dir) => {
+        volumes.length = 0;
+        await start(env, write(dir));
+        return volumes.map((v) => v.DriverOpts.device);
+    };
+    assert.deepEqual(await devices({ RW_DIRS: join(other, 'data') }, join(other, 'data')), [join(other, 'data')]);
+    assert.deepEqual(await devices({}, worktree), [repo]);
     // It ends with the agent.
     const gone = async () => {
         for (let i = 0; i < 60; i++) {

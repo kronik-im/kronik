@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
-import { gitDirs, holdsHome, isDir, isFile, isLink } from '../paths.js';
+import { gitGuards, holdsHome, isDir, isFile, isLink, makeGuarded } from '../paths.js';
 import { workspaceKey } from './harness.js';
 
 export function onPath(name, path = process.env.PATH ?? '') {
@@ -61,19 +61,13 @@ export function protectGit(policy, dirs) {
         const path = policy.readOnly(p);
         if (path !== p) throw new Error(`${p} has become a link to ${path}, which can't be protected`);
     };
-    for (const dir of dirs) {
-        const git = gitDirs(dir);
-        if (!git) continue;
-        const hooks = join(git.common, 'hooks');
-        if (policy.modeOf(git.common) === 'rw') {
-            // An agent could have made it, to have what it leads to mounted,
-            // or could put hooks of its own in its place.
-            if (isLink(hooks)) throw new Error(`${hooks} is a symlink, which can't be protected. Put the hooks themselves there, or name their directory in git's core.hooksPath`);
-            if (!existsSync(hooks)) mkdirSync(hooks, { recursive: true });
-            protect(hooks);
-        }
-        const dot = join(git.top, '.git');
-        if (git.linked && policy.modeOf(dot) === 'rw') protect(dot);
+    for (const { path, dir } of gitGuards(dirs)) {
+        if (policy.modeOf(dir ?? path) !== 'rw') continue;
+        // An agent could have made it, to have what it leads to mounted, or
+        // could put hooks of its own in its place.
+        if (dir && isLink(path)) throw new Error(`${path} is a symlink, which can't be protected. Put the hooks themselves there, or name their directory in git's core.hooksPath`);
+        makeGuarded({ path, dir });
+        protect(path);
     }
 }
 

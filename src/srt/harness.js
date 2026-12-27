@@ -67,6 +67,11 @@ export function claudeEntry(name) {
     return CLAUDE_CONFIG.test(name) ? 'config' : 'other';
 }
 
+/** What of Claude's state directory `state` stays read-only for the agent, whatever it was granted. */
+export function claudeConfig(state) {
+    return isDir(state) ? readdirSync(state).filter((name) => claudeEntry(name) === 'config').map((name) => join(state, name)) : [];
+}
+
 const COMMAND = /"(?:command|[A-Za-z]+Helper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh)"\s*:\s*"(?:[^"\\]|\\.)*"|"args"\s*:\s*\[[^\]]*\]/g;
 const PATH_IN_COMMAND = /(?:~|\$HOME|\$\{HOME\}|\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\})?\/[^\]\s"'\\;|&()<>]*/g;
 

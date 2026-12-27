@@ -50,7 +50,7 @@ export const askDaemon = (socketPath) => (method, path, body) =>
                 } catch {
                     // Not every answer is.
                 }
-                resolve({ status: res.statusCode, body: parsed });
+                resolve({ status: res.statusCode, body: parsed, headers: res.headers });
             } catch (e) {
                 reject(e);
             }
@@ -98,13 +98,13 @@ function keepReading(socket) {
 
 /**
  * Serve an agent's Docker socket at `path`, in a directory of its own that is
- * made if it isn't there. `upstream` is the daemon's socket; `account` and
- * `roots` are createPolicy()'s. `log` gets a line for each refusal. Resolves
+ * made if it isn't there. `upstream` is the daemon's socket; `account`,
+ * `roots`, `readOnly` and `guards` are createPolicy()'s. `log` gets a line for each refusal. Resolves
  * to the server once it listens.
  */
-export async function serveDocker({ path, upstream, account, roots, log = () => {} }) {
+export async function serveDocker({ path, upstream, account, roots, readOnly, guards, log = () => {} }) {
     const ask = askDaemon(upstream);
-    const check = createPolicy({ account, roots, ask });
+    const check = createPolicy({ account, roots, readOnly, guards, ask });
 
     const failed = (req, e) => {
         const { status, message } = failure(e);
@@ -131,6 +131,7 @@ export async function serveDocker({ path, upstream, account, roots, log = () => 
         const answer = (status, body) => {
             if (res.headersSent) return res.destroy();
             req.resume(); // A client that is still sending would miss the answer.
+            if (body === undefined || body === null) return res.writeHead(status).end();
             const text = Buffer.from(`${JSON.stringify(body)}\n`);
             res.writeHead(status, { 'content-type': 'application/json', 'content-length': text.length });
             return res.end(req.method === 'HEAD' ? undefined : text);
