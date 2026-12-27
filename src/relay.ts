@@ -426,6 +426,8 @@ export async function runRelay(): Promise<void> {
         return a;
     };
 
+    let live: ReadonlySet<string> = new Set(); // The accounts whose agents run.
+    let closing = false;
     const reconcile = () => {
         let current: Agent[];
         const unusable: string[] = []; // The accounts of agents that run, but can't be reached.
@@ -468,11 +470,12 @@ export async function runRelay(): Promise<void> {
         } catch (e) {
             log(`titles: ${messageOf(e)}`);
         }
-        try {
-            closeBreakouts(new Set([...seen, ...unusable]), { log });
-        } catch (e) {
-            log(`breakouts: ${messageOf(e)}`);
-        }
+        live = new Set([...seen, ...unusable]);
+        if (closing) return;
+        closing = true;
+        void closeBreakouts({ has: (account) => live.has(account) }, { log })
+            .catch((e) => log(`breakouts: ${messageOf(e)}`))
+            .finally(() => (closing = false));
     };
 
     function shutdown(why: string): void {

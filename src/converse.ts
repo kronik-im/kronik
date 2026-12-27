@@ -423,6 +423,32 @@ export async function joinRoom(account: string, room: string, nick: string, { wa
     }
 }
 
+/**
+ * Join a room as the account's own nick, trying once. Does nothing when it is
+ * in there already. Exits 3 when there is no such room, and doesn't make it.
+ * A room that refuses names the reason (see {@link conditionOf}).
+ */
+export const rejoinRoom = (account: string, room: string) => callAsync(account, ['rooms', 'join', room, '--json']);
+
+// Converse gives up on an archive that doesn't answer after a minute, and only
+// then writes what it has.
+const EXPORT_TIMEOUT = 3 * 60_000;
+
+/**
+ * Write the whole conversation of a room the account is in to `file`, as
+ * Markdown, over one that is there. Returns null, or why it may lack messages:
+ * the server's archive couldn't be read in full, or there is none.
+ */
+export async function exportRoom(account: string, room: string, file: string): Promise<string | null> {
+    try {
+        await callAsync(account, ['export', room, '--output', file, '--force'], { timeout: EXPORT_TIMEOUT });
+        return null;
+    } catch (e) {
+        if (e instanceof CommandError && e.status === 13) return e.message;
+        throw e;
+    }
+}
+
 /** Invite a JID to a room the account is in (XEP-0249), so their client offers to join it. */
 export const inviteToRoom = (account: string, room: string, jid: string, reason?: string) =>
     call(account, 'rooms', 'invite', room, jid, ...(reason ? ['--reason', reason] : []));

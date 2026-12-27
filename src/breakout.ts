@@ -6,16 +6,20 @@
 // are its members. Each agent's converse config must let it into the room:
 // "policy.rooms" lists "<room>-*@<service>" beside the workspace room. Kronik
 // keeps a file for each room it opened, breakouts/<jid>.json, and closes one
-// once either of its agents has gone.
+// once either of its agents has gone. The conversation is exported first, to
+// exports/<jid>-<date>.md in Kronik's state dir.
 
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { activity } from './activity.js';
 import * as converse from './converse.js';
 import { CommandError } from './exec.js';
 import { messageOf } from './json.js';
-import { readState, writeState, recordFile, readRecords, removeRecordIfSame } from './config.js';
+import { readState, writeState, recordFile, readRecords, removeRecordIfSame, stateDir } from './config.js';
 import { runSince } from './runs.js';
 
 const DIR = 'breakouts';
+const EXPORTS = 'exports';
 // An agent that was just handed work isn't running yet: leave its room alone
 // for a while, rather than close it before the agent starts.
 export const GRACE_MS = 5 * 60_000;
@@ -150,17 +154,64 @@ const roomsWith = (account: string) => openRooms().filter(([, b]) => b.owner ===
 /** The breakout rooms an account's agent is in, without those of an earlier agent that had the account. */
 export const breakoutsOf = (account: string): Set<string> => new Set(roomsWith(account).filter(([, b]) => !b.over).map(([jid]) => jid));
 
+/** Where a room's conversation is exported to. The date is when it was opened, so another try writes the same file. */
+const exportFile = (jid: string, { at }: Breakout): string =>
+    join(stateDir(), EXPORTS, `${encodeURIComponent(jid).replace('%40', '@')}-${new Date(at).toISOString().slice(0, 10)}.md`);
+
+// Why a room that somebody else made turns the owner away: it isn't a member, is
+// banned, or lacks the password.
+const KEPT_OUT = ['registration-required', 'forbidden', 'not-authorized'];
+
+/**
+ * Export a room's conversation, as its owner. Returns what became of it, for
+ * the log, or null when there is nothing of ours to export: the room is gone,
+ * or somebody made it again and keeps the owner out. Throws when it failed, and
+ * the room must be left for another try.
+ */
+async function exportBreakout(jid: string, b: Breakout): Promise<string | null> {
+    // For a room its account isn't in, converse would look in the account's own
+    // archive, and find nothing though the room is there.
+    try {
+        await converse.rejoinRoom(b.owner, jid);
+    } catch (e) {
+        if (['item-not-found', ...KEPT_OUT].includes(converse.conditionOf(e) ?? '')) return null;
+        // Exit 3 without a condition: the room's service can't be reached, so
+        // the room may well be there, or the account itself is gone.
+        if (e instanceof CommandError && e.status === 3 && !converse.listAccounts().some((a) => a.name === b.owner)) return null;
+        throw e;
+    }
+    const file = exportFile(jid, b);
+    // What was said there is for the user only.
+    mkdirSync(join(stateDir(), EXPORTS), { recursive: true, mode: 0o700 });
+    const incomplete = await converse.exportRoom(b.owner, jid, file);
+    return incomplete === null ? `exported the breakout room ${jid} to ${file}` : `the export of the breakout room ${jid} to ${file} is incomplete: ${incomplete}`;
+}
+
 /**
  * Close the breakout rooms that have lost an agent: `live` is the set of the
- * accounts whose agents are running. Rooms marked as over are closed too: a
- * handoff gave the account of one of their agents to a new agent. The members
- * leave and the owner destroys the room. A room that couldn't be destroyed is tried again next time. The
+ * accounts whose agents are running, asked again as it changes, since an export
+ * can take minutes. Don't call this again before it is done. Rooms marked as over are closed too: a
+ * handoff gave the account of one of their agents to a new agent. The owner
+ * exports the conversation, the members leave, and the owner destroys the room.
+ * A room that couldn't be exported or destroyed is tried again next time. The
  * accounts whose agents have gone are then logged out again, since those calls
  * start their daemons.
  */
-export function closeBreakouts(live: ReadonlySet<string>, { now = Date.now(), log = () => {} }: { now?: number; log?: (text: string) => void } = {}): void {
+export async function closeBreakouts(
+    live: Pick<ReadonlySet<string>, 'has'>,
+    { now = Date.now(), log = () => {} }: { now?: number; log?: (text: string) => void } = {},
+): Promise<void> {
+    const inUse = (b: Breakout) => !b.over && (now - b.at < GRACE_MS || [b.owner, ...b.members].every((a) => live.has(a)));
     for (const [jid, b] of openRooms()) {
-        if (!b.over && (now - b.at < GRACE_MS || [b.owner, ...b.members].every((a) => live.has(a)))) continue;
+        if (inUse(b)) continue;
+        try {
+            const exported = await exportBreakout(jid, b);
+            if (exported) log(`${b.owner}: ${exported}`);
+        } catch (e) {
+            log(`${b.owner}: couldn't export the breakout room ${jid}, so it stays open: ${messageOf(e)}`);
+            continue;
+        }
+        if (inUse(b)) continue; // Its agents came back during the export.
         for (const member of b.members) {
             try {
                 converse.leaveRoom(member, jid);
