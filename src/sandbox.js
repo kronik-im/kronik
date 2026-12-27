@@ -288,7 +288,7 @@ function grantMemory(g, workspace) {
 
 /**
  * Docker, through a socket of the agent's own that lets it use only what it
- * made itself (see docker/policy.js), never the daemon's.
+ * made itself (see docker/policy.ts), never the daemon's.
  */
 function grantDocker(g, { account }) {
     const socket = dockerSocketPath(account);

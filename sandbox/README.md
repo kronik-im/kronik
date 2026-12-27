@@ -44,7 +44,7 @@ holds the missing ones with placeholders, which `git add -A` fails on.
 Docker's daemon runs as root, so a program that can use its socket is root on
 your machine. With `"allow": ["docker"]`, `kronik sandbox` gives an agent a
 socket of Kronik's instead, which checks each request and passes on only what
-is allowed (`src/docker/policy.js` has the rules). It needs Docker 26 or later.
+is allowed (`src/docker/policy.ts` has the rules). It needs Docker 26 or later.
 
 An agent can pull and build images, and run, inspect, stop and remove
 containers, networks and volumes. `docker compose` works too. But:

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { serveDocker } from '../dist/docker/proxy.js';
 import { BUILDER, ENDPOINTS, OWNER, createPolicy, outermost } from '../dist/docker/policy.js';
+import { containerOf, containersOf, execOf, imageOf, networkOf, pathStatOf, volumeOf } from '../dist/docker/daemon.js';
 import { idAt, makeDirsIn } from '../dist/paths.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
@@ -697,6 +698,50 @@ test("a name in a body can't lead a lookup elsewhere", async () => {
     await refused(/theirs isn't yours/, 'POST', '/networks/net/disconnect', { Container: 'theirs' });
 });
 
+test("what the daemon says is refused when it isn't what the rules go by", async () => {
+    const w = writer('answers', ['w'], { roots: [{ path: 'w', writable: true }] });
+    const mounts = await w.bind('w:/m');
+    const good = { ...w.container };
+    const cases = [
+        [/the container\.State\.Running isn't true or false/, { State: { Running: 'no' } }],
+        [/the container\.Config\.Volumes isn't an object/, { Config: { Volumes: ['/v'] } }],
+        [/the container\.HostConfig\.CapDrop isn't a list/, { HostConfig: { CapDrop: 'MKNOD' } }],
+        [/the container\.HostConfig\.Mounts\[0\]\.ReadOnly isn't true or false/, { HostConfig: { Mounts: [{ ...mounts[0], ReadOnly: 'true' }] } }],
+    ];
+    for (const [message, answer] of cases) {
+        Object.assign(w.container, { State: undefined, Config: undefined, HostConfig: undefined }, answer);
+        await assert.rejects(w.start(mounts), (e) => e.status === 502 && message.test(e.message), String(message));
+    }
+    // What Go leaves out, or gives null for, is empty.
+    Object.assign(w.container, { State: undefined, Config: { Volumes: null }, HostConfig: { Tmpfs: null, RestartPolicy: null } }, good);
+    await w.start(mounts);
+
+    listed = null;
+    const r = await ask('DELETE', '/networks/net');
+    listed = [];
+    assert.deepEqual([r.status, r.body.message], [502, "kronik: the daemon didn't list the containers"]);
+    assert.ok(r.all.every((s) => s.method === 'GET'));
+});
+
+test("each of the daemon's objects is checked where the rules go by it", () => {
+    const id = 'a';
+    const cases = [
+        [containerOf, { Id: id }, [{}, { Id: 1 }, { Id: id, HostConfig: { Annotations: 'x' } }, { Id: id, Mounts: [{ Name: 1 }] }]],
+        [networkOf, { Id: id, Name: 'n' }, [{ Name: 'n' }, { Id: id }, { Id: id, Name: 'n', Labels: ['x'] }]],
+        [volumeOf, { Name: 'v' }, [{}, { Name: 'v', Labels: 'x' }, { Name: 'v', Options: ['x'] }, { Name: 'v', Driver: 1 }]],
+        [imageOf, {}, [{ Config: 'x' }, { Config: { Labels: 'x' } }, { Config: { Volumes: ['/v'] } }]],
+        [execOf, { ContainerID: id }, [{}, { ContainerID: null }, { ContainerID: 1 }]],
+        [containersOf, [{ Id: id }], [null, {}, [{}], [{ Id: id, NetworkSettings: { Networks: 'x' } }]]],
+    ];
+    for (const [check, good, bad] of cases) {
+        check(good);
+        for (const body of [...bad, 'x']) assert.throws(() => check(body), { status: 502 }, `${check.name} ${JSON.stringify(body)}`);
+    }
+    const stat = (value) => pathStatOf({ 'x-docker-container-path-stat': Buffer.from(JSON.stringify(value)).toString('base64') });
+    assert.deepEqual([stat({ mode: 0o755 }), stat({ mode: 2 ** 27 }), stat({ mode: 0, linkTarget: '/x' })].map((s) => s.isLink), [false, true, true]);
+    for (const none of [stat({}), stat({ mode: '1' }), stat(null), pathStatOf({})]) assert.equal(none, null);
+});
+
 test('the smaller rules', async () => {
     const label = { [OWNER]: 'x' };
     const net = (more) => ['POST', '/networks/create', { Name: 'n', ...more }];
@@ -714,6 +759,9 @@ test('the smaller rules', async () => {
         [/Scope/, net({ Scope: 'swarm' })],
         [/Isolation/, create({ Isolation: 'hyperv' })],
         [/VolumesFrom/, create({ VolumesFrom: ['mine:z'] })],
+        [/VolumeOptions.Subpath must be a string/, vol({ Subpath: ['a'] })],
+        [/type "bind" aren't allowed/, create({ Mounts: [{ Type: ['bind'], Source: work, Target: '/d', ReadOnly: true }] })],
+        [/OomScoreAdj must be a number/, create({ OomScoreAdj: '5' })],
         [/Mounts\[0\].Extra/, create({ Mounts: [{ Type: 'tmpfs', Target: '/d', Extra: 1 }] })],
         [/both ro and rw/, create({ Binds: [`${work}:/m:ro,rw`] })],
         [/too many parts/, create({ Binds: [`${work}:/m:ro:x`] })],
