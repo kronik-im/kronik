@@ -243,7 +243,10 @@ and its links, or says which to fix by hand.
 ## Development
 
 ```sh
-herdr plugin link ~/src/xmpp/kronik
 npm install
+herdr plugin link ~/src/xmpp/kronik
 npm test
 ```
+
+`npm install` also compiles `src/` to `dist/`, which is what runs. Run it again
+after a pull, and `npm run build` after a change of your own.

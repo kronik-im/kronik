@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { accountConfig, visibleAccounts, setPresence } = await import('../src/converse.js');
+const { accountConfig, visibleAccounts, setPresence } = await import('../dist/converse.js');
 
 // A scratch dir for one test, removed after it.
 const withDir = (fn) => {

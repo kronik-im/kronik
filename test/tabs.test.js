@@ -12,11 +12,11 @@ process.env.KRONIK_STATE_DIR = join(root, 'state');
 process.env.KRONIK_CONFIG_DIR = join(root, 'config');
 process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 
-const { listen, unlisten } = await import('../src/relay-socket.js');
-const { answerRequest } = await import('../src/relay.js');
-const { writeState, recordFile } = await import('../src/config.js');
-const { accountConfig } = await import('../src/converse.js');
-const { repoOf } = await import('../src/paths.js');
+const { listen, unlisten } = await import('../dist/relay-socket.js');
+const { answerRequest } = await import('../dist/relay.js');
+const { writeState, recordFile } = await import('../dist/config.js');
+const { accountConfig } = await import('../dist/converse.js');
+const { repoOf } = await import('../dist/paths.js');
 
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 // Without the user's own git config, which may sign commits, and without a

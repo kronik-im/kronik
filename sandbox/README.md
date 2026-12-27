@@ -121,7 +121,7 @@ What this doesn't prevent:
 - An agent can leave a stopped container that joins a network you later make
   under the name of one it removed, once Docker itself restarts.
 
-`ALLOW_DOCKER=1` for `agent-sandbox.sh` or `src/srt/launch.js` run without
+`ALLOW_DOCKER=1` for `agent-sandbox.sh` or `dist/srt/launch.js` run without
 Kronik still mounts the daemon's own socket.
 
 ## What it does NOT protect against

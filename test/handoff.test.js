@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir, checkSession, resumePrompt, UsageError } from '../src/handoff.js';
+import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir, checkSession, resumePrompt, UsageError } from '../dist/handoff.js';
 
 test('the prompt names the ref, the sender and the skill', () => {
     const p = buildPrompt({ ref: 'PR 415', run: 'pr-followup', auto: true, sender: 'tab-2' });
@@ -75,7 +75,7 @@ test('GitHub issues are taken as references, malformed ones and --run with one a
 
 test('the queue delivers everything pending in one prompt, oldest first', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
-    const { enqueue, flush, pending } = await import('../src/queue.js');
+    const { enqueue, flush, pending } = await import('../dist/queue.js');
     enqueue('a-tab-1', 'x1', 'first');
     await new Promise((r) => setTimeout(r, 2));
     enqueue('a-tab-1', 'x2', 'second');
@@ -105,7 +105,7 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
 
 test('a tab is vacated only when the agent Kronik started there exits, until its title changes', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
-    const { noteStarted, markVacated, isVacated, forgetPanes } = await import('../src/agents.js');
+    const { noteStarted, markVacated, isVacated, forgetPanes } = await import('../dist/agents.js');
     const vacated = (pane, label) => isVacated(pane, { tab_id: 'wJ:t1', label });
     // An agent the user ran in tab 4 themselves.
     markVacated('wJ:p4', 'My debugging');
@@ -128,7 +128,7 @@ test('a tab is vacated only when the agent Kronik started there exits, until its
 });
 
 test('stoppedJobs: a stopped child, none, or unknown', async () => {
-    const { stoppedJobs } = await import('../src/herdr.js');
+    const { stoppedJobs } = await import('../dist/herdr.js');
     const ps = (stdout, status = 0) => () => ({ stdout, status });
     assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  11 10 Sl\n')), false, 'a running child, such as gitstatusd');
     assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  12 10 T\n')), true);

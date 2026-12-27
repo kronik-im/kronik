@@ -1,0 +1,20 @@
+{
+    // Compiles src/ to dist/, at the same depth, so that relative paths to
+    // package.json, bin/, skills/, sandbox/ and agent-hooks/ hold in both.
+    // `npm run build` has it write to dist.new/, which takes the place of dist/
+    // if there are no errors: dist/ then has nothing of files that are gone.
+    "include": ["src"],
+    "compilerOptions": {
+        "rootDir": "src",
+        "outDir": "dist",
+        "target": "es2023",
+        "lib": ["es2023"],
+        "module": "nodenext",
+        "types": ["node"],
+        // Files still in JavaScript are compiled, but not checked.
+        "allowJs": true,
+        "strict": true,
+        "noEmitOnError": true,
+        "skipLibCheck": true
+    }
+}

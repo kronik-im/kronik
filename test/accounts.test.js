@@ -51,12 +51,12 @@ script(
     else fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { assignAccount, assignRunning, accountOfPane, freePanes, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInPane } = await import('../src/accounts.js');
-const { accountNamed, allAgents, agentForPane, paneForAccount } = await import('../src/agents.js');
-const { writeState, recordFile, readRecords } = await import('../src/config.js');
-const { nameList, planNames } = await import('../src/names.js');
-const { accountRole, agentAccounts } = await import('../src/converse.js');
-const { userAccount } = await import('../src/account-files.js');
+const { assignAccount, assignRunning, accountOfPane, freePanes, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInPane } = await import('../dist/accounts.js');
+const { accountNamed, allAgents, agentForPane, paneForAccount } = await import('../dist/agents.js');
+const { writeState, recordFile, readRecords } = await import('../dist/config.js');
+const { nameList, planNames } = await import('../dist/names.js');
+const { accountRole, agentAccounts } = await import('../dist/converse.js');
+const { userAccount } = await import('../dist/account-files.js');
 
 const setAccounts = (nicks) => {
     const list = Object.entries(nicks).map(([name, nick]) => {

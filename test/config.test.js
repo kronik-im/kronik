@@ -8,7 +8,7 @@ const stateDir = mkdtempSync(join(tmpdir(), 'kronik-'));
 process.env.KRONIK_STATE_DIR = stateDir;
 after(() => rmSync(stateDir, { recursive: true, force: true }));
 
-const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, checkWorkspaces, sharedDirName, KRONIK_BIN } = await import('../src/config.js');
+const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, checkWorkspaces, sharedDirName, KRONIK_BIN } = await import('../dist/config.js');
 
 const config = { workspaces: { 'Kronik test': { room: 'k@c.org' }, Webshop: {} } };
 const ws = (workspace_id, label) => ({ workspace_id, label });

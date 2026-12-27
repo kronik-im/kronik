@@ -9,8 +9,8 @@ const state = mkdtempSync(join(tmpdir(), 'kronik-state-'));
 process.env.KRONIK_STATE_DIR = state;
 after(() => rmSync(state, { recursive: true, force: true }));
 
-const { writeState, recordFile, readRecords, removeRecord, removeRecordIfSame, readState } = await import('../src/config.js');
-const { delegatesOf } = await import('../src/runs.js');
+const { writeState, recordFile, readRecords, removeRecord, removeRecordIfSame, readState } = await import('../dist/config.js');
+const { delegatesOf } = await import('../dist/runs.js');
 
 test('records keep their keys, whatever characters those have', () => {
     const keys = ['w1:p2', 'ws-tab-1-tab-3@conference.example.org', 'a/../b', '100%'];
@@ -31,7 +31,7 @@ test('a record replaced since it was read is not removed', () => {
 });
 
 test('processes that note handoffs at once lose none', async () => {
-    const runs = new URL('../src/runs.js', import.meta.url).href;
+    const runs = new URL('../dist/runs.js', import.meta.url).href;
     const writer = (p) =>
         new Promise((resolve, reject) => {
             const code = `const { recordDelegate } = await import(${JSON.stringify(runs)});

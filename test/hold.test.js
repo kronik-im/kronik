@@ -8,7 +8,7 @@ const root = mkdtempSync(join(tmpdir(), 'kronik-hold-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 process.env.KRONIK_STATE_DIR = root;
 
-const { createHold } = await import('../src/hold.js');
+const { createHold } = await import('../dist/hold.js');
 
 const ROOM = 'agents@muc.example.org';
 const OTHER = 'agents-a-b@muc.example.org';

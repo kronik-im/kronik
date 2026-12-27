@@ -9,13 +9,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Bridge, keepLogin } from '../sandbox/claude-login.mjs';
-import { claudeEntry } from '../src/srt/harness.js';
+import { claudeEntry } from '../dist/srt/harness.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-claude-state-')));
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const path = (p) => new URL(p, import.meta.url).pathname;
-const BACKENDS = { srt: [process.execPath, path('../src/srt/launch.js')], bwrap: ['bash', path('../sandbox/agent-sandbox.sh')] };
+const BACKENDS = { srt: [process.execPath, path('../dist/srt/launch.js')], bwrap: ['bash', path('../sandbox/agent-sandbox.sh')] };
 
 const bwrap = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
 const skip = process.platform !== 'linux' ? 'Linux only' : bwrap ? false : 'bwrap is missing or may not make user namespaces';
@@ -210,7 +210,7 @@ test('both backends make the same of each entry of ~/.claude', () => {
     const [dirs, ...kinds] = stdout.trim().split('\n');
     assert.deepEqual(kinds, names.map(claudeEntry));
     for (const d of dirs.split(' ')) assert.equal(claudeEntry(d), 'dir', d);
-    const [, own] = /^const CLAUDE_DIRS = \[(.*)\];$/m.exec(readFileSync(path('../src/srt/harness.js'), 'utf8'));
+    const [, own] = /^const CLAUDE_DIRS = \[(.*)\];$/m.exec(readFileSync(path('../dist/srt/harness.js'), 'utf8'));
     assert.deepEqual(own.replace(/[',]/g, '').split(' '), dirs.split(' '));
 });
 

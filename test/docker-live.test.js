@@ -10,9 +10,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { askDaemon, serveDocker } from '../src/docker/proxy.js';
-import { daemonSocket } from '../src/docker/start.js';
-import { gitGuards, idAt } from '../src/paths.js';
+import { askDaemon, serveDocker } from '../dist/docker/proxy.js';
+import { daemonSocket } from '../dist/docker/start.js';
+import { gitGuards, idAt } from '../dist/paths.js';
 
 const skip = process.env.KRONIK_TEST_DOCKER !== '1' && 'set KRONIK_TEST_DOCKER=1 to use the Docker daemon';
 const IMAGE = 'busybox:1.37';

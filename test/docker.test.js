@@ -8,9 +8,9 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { serveDocker } from '../src/docker/proxy.js';
-import { BUILDER, ENDPOINTS, OWNER, createPolicy, outermost } from '../src/docker/policy.js';
-import { idAt, makeDirsIn } from '../src/paths.js';
+import { serveDocker } from '../dist/docker/proxy.js';
+import { BUILDER, ENDPOINTS, OWNER, createPolicy, outermost } from '../dist/docker/policy.js';
+import { idAt, makeDirsIn } from '../dist/paths.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
 const work = join(root, 'src/work');
@@ -768,7 +768,7 @@ test('what a command wrote arrives though it left its input unread', async () =>
         });
         server.listen(process.argv[1]);`, join(dir, 'daemon.sock'));
     const proxy = node(`
-        import { serveDocker } from ${JSON.stringify(new URL('../src/docker/proxy.js', import.meta.url).href)};
+        import { serveDocker } from ${JSON.stringify(new URL('../dist/docker/proxy.js', import.meta.url).href)};
         await serveDocker({ path: process.argv[2], upstream: process.argv[1], account: 'x', roots: [] });`, join(dir, 'daemon.sock'), join(dir, 'run/docker.sock'));
     try {
         for (const f of ['daemon.sock', 'run/docker.sock']) while (!existsSync(join(dir, f))) await new Promise((r) => setTimeout(r, 20));
