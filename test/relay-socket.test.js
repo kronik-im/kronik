@@ -13,7 +13,7 @@ process.env.KRONIK_STATE_DIR = join(root, 'state');
 process.env.KRONIK_CONFIG_DIR = join(root, 'config');
 process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 
-const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, LINE_TIMEOUT_MS } = await import(
+const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, MAX_OPEN, LINE_TIMEOUT_MS, LINGER_MS } = await import(
     '../dist/relay-socket.js'
 );
 const { answerRequest, answerTabRequest, syncSockets } = await import('../dist/relay.js');
@@ -76,12 +76,111 @@ test('a client that sends no line is dropped, and a socket takes few connections
         await new Promise((resolve) => {
             const conn = createConnection(path);
             conn.on('error', () => {});
-            conn.on('close', resolve);
+            // One that keeps sending doesn't put it off.
+            const trickle = setInterval(() => {
+                if (Date.now() - started < LINE_TIMEOUT_MS + 5000) conn.write(' ');
+                else conn.destroy(); // The relay should have closed it by now.
+            }, 1000);
+            conn.on('close', () => {
+                clearInterval(trickle);
+                resolve();
+            });
             conn.write('{"method":');
         });
         const took = Date.now() - started;
         assert.ok(took >= LINE_TIMEOUT_MS - 500 && took < LINE_TIMEOUT_MS + 5000, `closed after ${took}ms`);
     } finally {
+        unlisten(server, path);
+    }
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LINE = '{"method":"presence","params":{"show":"dnd"}}\n';
+
+/** How many connections the server has open, each a descriptor of the relay's. */
+const openAt = (server) => new Promise((resolve, reject) => server.getConnections((e, n) => (e ? reject(e) : resolve(n))));
+
+/**
+ * A client that never closes its side, not even when the relay does. `text`
+ * is what it has read, and `closed` resolves once the relay has gone.
+ */
+const holdOn = (path, send = '') => {
+    const conn = createConnection({ path, allowHalfOpen: true });
+    const client = { conn, text: '' };
+    conn.setEncoding('utf8');
+    conn.on('error', () => {});
+    conn.on('data', (chunk) => (client.text += chunk));
+    client.closed = new Promise((r) => conn.on('end', r));
+    if (send) conn.write(send);
+    return client;
+};
+
+test('an answered client that holds on is dropped, and the limit starts at the answer', async () => {
+    const path = join(root, 'answered', 'sock');
+    const slow = LINGER_MS + 500;
+    const server = await listen(path, () => sleep(slow).then(() => ({ ok: true })));
+    const clients = Array.from({ length: MAX_CONNECTIONS }, () => holdOn(path, LINE));
+    try {
+        await sleep(slow - 200);
+        assert.equal(await openAt(server), MAX_CONNECTIONS, 'they wait for a slow answer');
+        await Promise.all(clients.map((c) => c.closed));
+        for (const c of clients) assert.deepEqual(JSON.parse(c.text), { ok: true });
+        // One that keeps sending doesn't put it off.
+        const chatter = setInterval(() => clients[0].conn.write('x'), 100);
+        await sleep(LINGER_MS + 500);
+        clearInterval(chatter);
+        assert.equal(await openAt(server), 0);
+    } finally {
+        for (const c of clients) c.conn.destroy();
+        unlisten(server, path);
+    }
+});
+
+for (const [name, send] of [
+    ['that sent nothing', ''],
+    ['that sent its request', LINE],
+]) {
+    test(`a refused client ${name} reads why, and is dropped when it holds on or dies`, async () => {
+        const path = join(root, `refused-${send.length}`, 'sock');
+        const server = await listen(path, () => new Promise(() => {}));
+        const busy = Array.from({ length: MAX_CONNECTIONS }, () => holdOn(path, LINE));
+        const refused = [];
+        try {
+            await sleep(100);
+            for (let i = 0; i < 4; i++) refused.push(holdOn(path, send));
+            await Promise.all(refused.map((c) => c.closed));
+            for (const c of refused) assert.match(JSON.parse(c.text).error.message, /busy/);
+            assert.equal(await openAt(server), MAX_CONNECTIONS + refused.length);
+            refused[0].conn.destroy();
+            await sleep(100);
+            assert.equal(await openAt(server), MAX_CONNECTIONS + refused.length - 1, 'one that dies goes at once');
+            await sleep(LINGER_MS + 500);
+            assert.equal(await openAt(server), MAX_CONNECTIONS, 'only the waiting requests are left');
+        } finally {
+            for (const c of [...busy, ...refused]) c.conn.destroy();
+            unlisten(server, path);
+        }
+    });
+}
+
+test('a client that connects as fast as it can stays within a fixed number of connections', async () => {
+    const path = join(root, 'flood', 'sock');
+    const server = await listen(path, () => ({ ok: true }));
+    const clients = [];
+    let most = 0;
+    try {
+        for (let round = 0; round < 20; round++) {
+            for (let i = 0; i < 20; i++) clients.push(holdOn(path, i % 2 ? LINE : ''));
+            await sleep(10);
+            most = Math.max(most, await openAt(server));
+        }
+        assert.equal(most, MAX_OPEN);
+        for (const c of clients) c.conn.destroy();
+        await sleep(200);
+        assert.equal(await openAt(server), 0);
+        assert.equal((await request(path, 'presence', { show: 'dnd' })).ok, true, 'it serves again');
+    } finally {
+        for (const c of clients) c.conn.destroy();
         unlisten(server, path);
     }
 });

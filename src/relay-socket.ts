@@ -29,12 +29,19 @@ export const MAX_LINE = 64 * 1024;
 // connections at once, so that one agent can't use up the relay's files.
 export const LINE_TIMEOUT_MS = 10_000;
 export const MAX_CONNECTIONS = 4;
+// After its answer or refusal, a client gets this long to close its side. A
+// socket has at most MAX_OPEN connections, those included: more are closed
+// without a word, and their requests aren't read. Their clients can't tell, and
+// get a NoAnswerError.
+export const LINGER_MS = 2_000;
+export const MAX_OPEN = 16;
 const SHOWS = ['chat', 'dnd', 'away'] as const;
 export type Show = (typeof SHOWS)[number];
 
 /**
  * The relay took the request but gave no answer: it may still act on it, so
- * the request mustn't be made another way.
+ * the request mustn't be made another way. Also when the relay closed the
+ * connection unread, past MAX_OPEN: the client can't tell the two apart.
  */
 export class NoAnswerError extends Error {}
 
@@ -165,8 +172,23 @@ export function listen(path: string, onRequest: (line: string, signal: AbortSign
     const server = createServer((conn) => {
         conn.setEncoding('utf8');
         conn.on('error', () => {}); // The client went away.
+        let timer: NodeJS.Timeout | undefined;
+        // Not conn.setTimeout(), which a client that keeps sending puts off.
+        const dropAfter = (ms: number) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => conn.destroy(), ms);
+        };
+        conn.on('close', () => clearTimeout(timer));
+        // Not destroyed at once: closing a Unix socket with unread data can
+        // reset it, and lose the answer before the client reads it.
+        const finish = (answer: Answer) => {
+            if (conn.destroyed) return;
+            conn.end(`${JSON.stringify(answer)}\n`);
+            dropAfter(LINGER_MS);
+        };
         if (open >= MAX_CONNECTIONS) {
-            conn.end(`${JSON.stringify(failure(1, 'the relay is busy with this agent\'s other requests'))}\n`);
+            conn.resume(); // Unread, the client's end would never be seen.
+            finish(failure(1, 'the relay is busy with this agent\'s other requests'));
             return;
         }
         open++;
@@ -182,9 +204,7 @@ export function listen(path: string, onRequest: (line: string, signal: AbortSign
             done();
             gone.abort();
         });
-        conn.setTimeout(LINE_TIMEOUT_MS, () => {
-            if (!answered) conn.destroy();
-        });
+        dropAfter(LINE_TIMEOUT_MS);
         conn.on('data', async (chunk: string) => {
             if (answered) return;
             buf += chunk;
@@ -198,7 +218,7 @@ export function listen(path: string, onRequest: (line: string, signal: AbortSign
                 return;
             }
             answered = true;
-            conn.setTimeout(0); // A handoff takes a while.
+            clearTimeout(timer); // A handoff takes a while.
             let answer: Answer;
             try {
                 answer = await onRequest(buf.slice(0, nl), gone.signal);
@@ -206,9 +226,10 @@ export function listen(path: string, onRequest: (line: string, signal: AbortSign
                 answer = failure(1, messageOf(e));
             }
             done();
-            if (!conn.destroyed) conn.end(`${JSON.stringify(answer)}\n`);
+            finish(answer);
         });
     });
+    server.maxConnections = MAX_OPEN;
     // Such as EMFILE on accept: the relay carries on, and the client retries.
     server.on('error', () => {});
     return new Promise((resolve, reject) => {
