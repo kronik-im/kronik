@@ -25,7 +25,7 @@ export function daemonSocket(env) {
 }
 
 /**
- * Serve `{ account, upstream, roots }` (see serveDocker) for as long as this
+ * Serve `{ account, upstream, roots, readOnly, guards }` (see serveDocker) for as long as this
  * process lives, whatever program it goes on to be. Resolves once the socket
  * is there, to a warning for the user or an empty string.
  */

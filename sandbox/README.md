@@ -51,10 +51,22 @@ containers, networks and volumes. `docker compose` works too. But:
 
 - It can only use containers, networks and volumes it made. It doesn't see
   yours, and a compose project of yours that is up needs another name (`-p`).
-- Binds must be read-only (`:ro`), and from the directories the sandbox has.
-  For what a container writes, use a named volume. A bind shows up in
-  `docker inspect` as a volume, `kronik-bind-...`, one for each such directory.
-  They stay behind, and removing them leaves the directory as it is.
+- It can bind the directories the sandbox has, writable only where the agent can
+  write itself. For others, add them to `ref_dirs` or `rw_dirs`. A directory that
+  doesn't exist is made there, as Docker does, but as you and not as root.
+- Git hooks, and a linked worktree's `.git` file, stay read-only in containers,
+  for the checkouts where they are for the agent with `srt`.
+- A writable directory that has a read-only one inside, such as an `rw_dirs` entry
+  around a `ref_dirs` one, can only be bound read-only. Name narrower ones.
+- A bind shows up in `docker inspect` as a volume, `kronik-bind-...`, one for each
+  such directory. They stay behind, and removing them leaves the directory as it is.
+- A container with a writable bind in or around a git repo only starts through
+  Kronik, which checks it first. So its `restart:` policy is left out, with a
+  warning, and it doesn't come back by itself after a crash or a reboot. Nor may
+  one with a whole repo mount anything where its image has a link (`/var/run`, say).
+- Containers don't get `CAP_MKNOD`, so they can't make device files. With a writable
+  bind, a container can't be copied into (`docker cp`, or a compose config or secret
+  with its content in the file) or be named in `--volumes-from`.
 - It can pull and build images, but not replace one you have, so it can't
   refresh your `postgres:17` or build with `--pull`.
 - Refused are privileged containers, added capabilities, devices, security
@@ -80,6 +92,13 @@ first.
 
 What this doesn't prevent:
 
+- A container can leave files of root's in a writable directory, as with Docker
+  itself, and programs that run as root for whoever starts them (setuid). The agent
+  can't use those from its sandbox, but you can, and so can other accounts on the
+  machine that can reach the directory. To find them: `find <dir> -perm /6000`.
+- By swapping directories for links at the very moment a container starts, an agent
+  may get at git's hooks after all, or at the checkout around its linked worktree.
+  It can write that repo's git config anyway, which can name other hooks.
 - An agent sees the names of all your images, and can run them. It also sees in
   its lists your containers of an image it put Kronik's label in, but can't use
   them.
@@ -91,7 +110,10 @@ What this doesn't prevent:
   yours apart.
 - Someone who can write the parent of the agent's directory, such as another
   agent, can put something else in its place. A container that Docker itself
-  restarts would then bind that, read-only.
+  restarts, or that starts at that very moment, would then bind that, writable if
+  the bind was. So don't give one workspace a directory around another's. For
+  a linked worktree Kronik prevents this, unless something in the checkout around it is
+  read-only for the agent.
 - By swapping directories for links while it asks for a bind, an agent can find
   out whether a path outside its directories exists, but not read it.
 - A build that asks for another platform than an image you have is for makes
