@@ -4,16 +4,16 @@
 // the block in: directories and opt-ins (see config.js). The dirs the user's
 // skill links lead to are filled in, for the user to check.
 
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
-import { configDir, loadConfig, workspaceConfig, notSetUp, addWorkspaceSandbox } from './config.js';
+import { configDir, loadConfig, workspaceConfig, notSetUp, addWorkspaceSandbox, type Config } from './config.js';
 import { cliSkill } from './converse.js';
-import { HARNESSES, KRONIK_SKILLS, defaultSkillDirs, inConversePackage, ownSkillDir } from './skills.js';
+import { HARNESSES, KRONIK_SKILLS, defaultSkillDirs, inConversePackage, isHarness, ownSkillDir } from './skills.js';
 
 /** The config entry's key: the one named, else this Herdr workspace's. */
-function entryFor(name, config) {
+function entryFor(name: string | undefined, config: Config): string {
     if (name !== undefined) return name; // addWorkspaceSandbox checks it.
     const id = herdr.ownWorkspaceId();
     if (!id) throw new Error('not in a Herdr workspace: name the workspace to set up');
@@ -29,20 +29,20 @@ function entryFor(name, config) {
  * and converse's package, which the sandbox knows. Only a target with a
  * SKILL.md counts, since a sandboxed agent may have made the link.
  */
-export function linkedSkillDirs() {
+export function linkedSkillDirs(): string[] {
     const home = homedir();
     const known = [...defaultSkillDirs(realpathSync(home)), KRONIK_SKILLS];
     const converse = cliSkill()?.dir;
     if (converse) known.push(dirname(converse));
-    const roots = new Set([...defaultSkillDirs(home), ...Object.keys(HARNESSES).map(ownSkillDir)]);
-    const dirs = new Set();
-    const add = (dir) => {
+    const roots = new Set([...defaultSkillDirs(home), ...Object.keys(HARNESSES).filter(isHarness).map(ownSkillDir)]);
+    const dirs = new Set<string>();
+    const add = (dir: string) => {
         // A skill right in $HOME would list all of it.
         if (known.includes(dir) || `${realpathSync(home)}/`.startsWith(`${dir === '/' ? '' : dir}/`)) return;
         dirs.add(dir);
     };
     for (const root of roots) {
-        let entries = [];
+        let entries: Dirent[] = [];
         try {
             entries = readdirSync(root, { withFileTypes: true });
         } catch {
@@ -59,11 +59,10 @@ export function linkedSkillDirs() {
     return [...dirs].sort();
 }
 
-/**
- * Give the workspace a sandbox block, unless the user turned its sandbox off.
- * Returns { workspace, file, off, added, skillDirs, launcher }.
- */
-export function setupSandbox(name) {
+export type SandboxSetup = ReturnType<typeof addWorkspaceSandbox> & { workspace: string; file: string };
+
+/** Give the workspace a sandbox block, unless the user turned its sandbox off. */
+export function setupSandbox(name?: string): SandboxSetup {
     const key = entryFor(name, loadConfig());
     return { workspace: key, file: join(configDir(), 'config.json'), ...addWorkspaceSandbox(key, linkedSkillDirs()) };
 }

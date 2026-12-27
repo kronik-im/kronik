@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the CLI (src/cli.js) as `npm run build` compiled it. This file isn't
+// Runs the CLI (src/cli.ts) as `npm run build` compiled it. This file isn't
 // compiled itself, so its path, which Herdr's manifest, npm's link and the
 // sandbox go by, is there in every checkout.
 import { readdirSync, statSync } from 'node:fs';

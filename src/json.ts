@@ -36,6 +36,9 @@ export function listOf(x: unknown, what: string): unknown[] {
     return x;
 }
 
+/** The exit status that an error asks for, if it does. */
+export const exitOf = (e: unknown): number | undefined => (e instanceof Error && 'exit' in e && typeof e.exit === 'number' ? e.exit : undefined);
+
 export const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** The code of a system error ("ENOENT"), if it is one. */

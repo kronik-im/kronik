@@ -649,7 +649,7 @@ add_shared_skill_root() {
 # and the agent could add a hook there and so have a way out. In a directory of
 # the sandbox's own, a mount stays. An entry is read-only unless it's named
 # here, so what a later Claude keeps there is too. claudeEntry in
-# src/srt/harness.js says the same, which a test checks.
+# src/srt/harness.ts says the same, which a test checks.
 # What Claude writes, for the host to keep:
 CLAUDE_DIRS=( agent-memory backups cache debug downloads file-history ide paste-cache plans projects sessions state statsig tasks teams telemetry todos uploads )
 claude_entry() {

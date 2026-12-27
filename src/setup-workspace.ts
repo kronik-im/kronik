@@ -11,30 +11,57 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { addToWorkspace, addWorkspace, checkWorkspaces, configFile, loadConfig, notSetUp, workspaceConfig, workspacesOf } from './config.js';
-import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount } from './account-files.js';
+import { addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, loadConfig, notSetUp, workspaceConfig, workspacesOf, type Config } from './config.js';
+import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount, type AccountFile } from './account-files.js';
 import { planNames, takeName } from './names.js';
 import { paneOfAccount, unfinishedAccounts } from './accounts.js';
-import { finishAccounts, makersFor, markUnfinished } from './new-accounts.js';
-import { setupSandbox } from './setup.js';
+import { accountSetting, finishAccounts, makersFor, markUnfinished } from './new-accounts.js';
+import { setupSandbox, type SandboxSetup } from './setup.js';
+import { CommandError } from './exec.js';
+import { messageOf } from './json.js';
 
-function jidOption(name, value) {
+/** What the user gives, as options of the command. */
+export interface SetupOptions {
+    workspace?: string;
+    room?: string;
+    /** How many. */
+    agents?: string;
+    as?: string;
+    invitesAs?: string;
+    owner?: string;
+    domain?: string;
+    websocketUrl?: string;
+}
+
+/** An agent's account, with its config completed. */
+interface PlannedAccount {
+    name: string;
+    file: string;
+    /** What was in its file, or null when there is none yet. */
+    raw: AccountFile | null;
+    config: AccountFile;
+    added: string[];
+    conflicts: string[];
+    jid: string;
+}
+
+function jidOption(name: string, value: string): string {
     const jid = norm(value);
     if (!BARE_JID.test(jid)) throw new SetupUsageError(`${name} takes a JID such as name@example.org, not "${value}"`);
     return jid;
 }
 
-function listAccounts() {
+function listAccounts(): converse.Account[] {
     try {
         return converse.listAccounts();
     } catch (e) {
-        if (/ENOENT/.test(e.message)) throw new Error('converse is not installed; get it with: npm install -g @converse/cli');
+        if (/ENOENT/.test(messageOf(e))) throw new Error('converse is not installed; get it with: npm install -g @converse/cli');
         throw e;
     }
 }
 
 /** The workspace's config entry: the one named, else that of this Herdr workspace, which needn't have one yet. */
-function workspaceKey(name, config) {
+function workspaceKey(name: string | undefined, config: Config): string {
     if (name !== undefined) return name;
     const id = herdr.ownWorkspaceId();
     if (!id) throw new SetupUsageError('not in a Herdr workspace: name the workspace to set up, by its Herdr label');
@@ -46,7 +73,7 @@ function workspaceKey(name, config) {
 }
 
 /** Read everything and work out what to write. Writes nothing, and throws on what the user has to fix first. */
-function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, websocketUrl }) {
+function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, websocketUrl }: SetupOptions) {
     if (process.env.KRONIK_SOCKET || process.env.CONVERSE_SOCKET) {
         throw new Error('this sets up the agents and their room, so run it yourself, in a shell outside any sandbox');
     }
@@ -65,36 +92,36 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     // An account's room says whose it is, so two workspaces with one would share their accounts.
     const other = workspacesOf(config).find((w) => w.label !== key && w.room === room);
     if (other) throw new SetupUsageError(`the workspace "${other.label}" has the room ${room} already; give another with --room`);
-    const planned = { ...config, workspaces: { ...config.workspaces, [key]: { ...config.workspaces[key], room } } };
+    const planned = { ...config, workspaces: { ...config.workspaces, [key]: { ...entryOf(config.workspaces, key), room } } };
     checkWorkspaces(planned);
     const ws = { label: key, room };
 
     const listed = listAccounts();
     if (Object.hasOwn(config.workspaces, key) && !has) checkRoom(key, ws, listed, planned);
     // An option is kept in the config, for the accounts made later.
-    const kept = has ? {} : { room };
-    for (const [option, setting, value] of [['--as', 'owner_account', as], ['--invites-as', 'invite_account', invitesAs]]) {
-        const has = config.workspaces[key]?.[setting];
+    const kept: Record<string, string> = has ? {} : { room };
+    for (const [option, setting, value] of [['--as', 'owner_account', as], ['--invites-as', 'invite_account', invitesAs]] as const) {
+        const has = accountSetting(config, key, setting);
         if (value === undefined || value === has) continue;
         if (has !== undefined) throw new Error(`"${key}" has the "${setting}" "${has}" in ${configFile()}, not "${value}"; change it there, or leave out ${option}`);
         userAccount(value, listed, planned);
         kept[setting] = value;
     }
-    const user = userAccount(as ?? config.workspaces[key]?.owner_account, listed, planned);
+    const user = userAccount(as ?? accountSetting(config, key, 'owner_account'), listed, planned);
     const userRaw = readObject(user.config, accountShape);
     if (!BARE_JID.test(norm(user.jid ?? ''))) throw new Error(`${user.config} has no valid "jid"; set your own account up first`);
     const userJid = norm(user.jid);
 
     // Another run needn't repeat whom the agents obey, or where their accounts are.
-    const users = [user.name, invitesAs, config.workspaces[key]?.owner_account, config.workspaces[key]?.invite_account];
-    const notes = [];
+    const users = [user.name, invitesAs, accountSetting(config, key, 'owner_account'), accountSetting(config, key, 'invite_account')];
+    const notes: string[] = [];
     for (const a of listed) {
         const role = converse.accountRole(ws, a.name, listed);
         if (role) readObject(a.config, accountShape); // Or say what is wrong with it.
         if (users.includes(a.name) || role !== 'unset') continue;
         notes.push(`no agent uses ${a.name}, though it is for ${room}; if it is meant for one, set "mode" to "bot" and "nick" to a name of 3 to 8 letters, a to z, in ${a.config}`);
     }
-    const { agents, free } = planNames(planned, listed, (name) => converse.accountConfig(name, listed).nick);
+    const { agents, free } = planNames(planned, listed, (name) => converse.accountConfig(name, listed)?.nick);
     notes.push(...agents.filter((a) => a.shared).map((a) => `${a.account} shares the name "${a.name}" with another account, so messages may reach the wrong one`));
     const named = new Map(agents.map((a) => [a.account, a.name]));
     // All there are, also past --agents: a members-only room would shut them out.
@@ -105,13 +132,13 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
         named.set(name, name);
     }
     const dir = dirname(user.config);
-    const accounts = names.map((name) => {
+    const found = names.map((name) => {
         const link = join(dir, `${name}.json`);
         const file = existsSync(link) ? realpathSync(link) : link;
         return { name, file, raw: readObject(file, accountShape) };
     });
-    owner = owner === undefined ? norm(accounts.find((a) => a.raw?.owner)?.raw.owner ?? userRaw.owner ?? userJid) : jidOption('--owner', owner);
-    const known = accounts.find((a) => a.raw?.jid)?.raw;
+    owner = owner === undefined ? norm(found.find((a) => a.raw?.owner)?.raw?.owner ?? userRaw?.owner ?? userJid) : jidOption('--owner', owner);
+    const known = found.find((a) => a.raw?.jid)?.raw;
     domain = norm(domain ?? domainOf(known?.jid ?? userJid));
     if (websocketUrl === undefined) {
         const like = [known, userRaw].find((c) => c?.jid && norm(domainOf(c.jid)) === domain);
@@ -119,11 +146,12 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
         websocketUrl = like.websocket_url;
     }
 
-    for (const a of accounts) {
+    const accounts: PlannedAccount[] = [];
+    for (const a of found) {
         const want = { jid: `${a.name}@${domain}`, owner, websocket_url: websocketUrl, nick: named.get(a.name), room };
-        Object.assign(a, completeAccount(a.raw ?? {}, want));
+        const completed = completeAccount(a.raw ?? {}, want);
         // An account that has another JID joins the room as that one.
-        a.jid = norm(a.config.jid);
+        accounts.push({ ...a, ...completed, jid: norm(completed.config.jid) });
     }
     if (accounts.some((a) => a.jid === owner)) throw new SetupUsageError(`the owner can't be ${owner}, an agent's own account; give your JID with --owner`);
 
@@ -137,7 +165,7 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
         kept,
         user,
         // What makes the accounts, or why nothing can.
-        makers: (jid) => makersFor({ config: planned, label: key, accounts: listed, jid, as: user.name, invitesAs }),
+        makers: (jid: string) => makersFor({ config: planned, label: key, accounts: listed, jid, as: user.name, invitesAs }),
         room,
         accounts,
         notes,
@@ -150,11 +178,11 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
  * account is in, while agents' accounts are in a room of no workspace: one of
  * those is likely its own, and it would get new accounts for nothing.
  */
-function checkRoom(key, ws, listed, config) {
+function checkRoom(key: string, ws: { room: string }, listed: readonly converse.Account[], config: Config): void {
     if (converse.agentAccounts(ws, listed).length) return;
     const rooms = new Set(workspacesOf(config).map((w) => w.room));
     const left = listed.flatMap(({ name }) => {
-        const room = norm(converse.accountConfig(name, listed).room ?? '');
+        const room = norm(converse.accountConfig(name, listed)?.room ?? '');
         return room && !rooms.has(room) && converse.accountRole({ room }, name, listed) === 'agent' ? [`${name} (${room})`] : [];
     });
     if (!left.length) return;
@@ -170,20 +198,24 @@ function checkRoom(key, ws, listed, config) {
  * an earlier one, restart those whose agent Herdr shows idle, and return the
  * others. `changed` has the names of the accounts this run wrote.
  */
-function restartDaemons(accounts, changed) {
+function restartDaemons(accounts: readonly PlannedAccount[], changed: string[]): { restarted: string[]; left: string[] } {
     let stale = changed;
-    let panes = [];
+    let panes: herdr.Pane[] = [];
     try {
         const started = converse.runningDaemons();
-        stale = accounts.filter((a) => started.has(a.name) && !(statSync(a.file).mtimeMs <= started.get(a.name))).map((a) => a.name);
+        const isStale = ({ name, file }: PlannedAccount) => {
+            const at = started.get(name);
+            return at !== undefined && !(statSync(file).mtimeMs <= at);
+        };
+        stale = accounts.filter(isStale).map((a) => a.name);
         if (stale.length) panes = herdr.listPanes();
     } catch {
         // Can't tell: leave them to the user.
     }
-    const restarted = [];
+    const restarted: string[] = [];
     for (const name of stale) {
         const pane = panes.find((p) => p.pane_id === paneOfAccount(name));
-        if (!pane?.agent || !['idle', 'done'].includes(pane.agent_status)) continue;
+        if (!pane?.agent || !['idle', 'done'].includes(pane.agent_status ?? '')) continue;
         try {
             converse.stopDaemon(name);
             converse.startDaemon(name);
@@ -195,7 +227,7 @@ function restartDaemons(accounts, changed) {
     return { restarted, left: stale.filter((n) => !restarted.includes(n)) };
 }
 
-function daemonsUp() {
+function daemonsUp(): Map<string, number> {
     try {
         return converse.runningDaemons();
     } catch {
@@ -203,12 +235,12 @@ function daemonsUp() {
     }
 }
 
-/** Create the room, or bring one that exists in line with its spec. Returns { lines, problems }. */
-function setUpRoom(user, room) {
+/** Create the room, or bring one that exists in line with its spec. */
+function setUpRoom(user: string, room: string): { lines: string[]; problems: string[] } {
     let r = converse.createRoomFromSpec(user, room);
     const { created } = r;
     if (!created) r = converse.applyRoomSpec(user, room);
-    const lines = [];
+    const lines: string[] = [];
     if (created) lines.push(`Created the room ${room}, owned by "${user}", with ${r.affiliations.length} members.`);
     else if (r.affiliations.length) lines.push(`Gave an affiliation in ${room} to ${r.affiliations.map((g) => `${g.jid} (${g.affiliation})`).join(', ')}.`);
     for (const c of r.changes ?? []) lines.push(`Changed ${c.name} of ${room} from ${JSON.stringify(c.from)} to ${JSON.stringify(c.to)}.`);
@@ -218,15 +250,20 @@ function setUpRoom(user, room) {
     return { lines, problems };
 }
 
-/**
- * Set a workspace up. Returns { lines, problems, ok }: what was done and what
- * is left to do, what the user should look at, and whether the room is set up.
- */
-export async function setupWorkspace(opts) {
+interface SetupReport {
+    /** What was done, and what is left to do. */
+    lines: string[];
+    /** What the user should look at. */
+    problems: string[];
+    /** Whether the room is set up. */
+    ok: boolean;
+}
+
+export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
     const p = plan(opts);
     await converse.connected(p.user.name);
 
-    const lines = [];
+    const lines: string[] = [];
     const problems = [...p.notes];
     if (!p.listed) {
         addWorkspace(p.key, { room: p.room });
@@ -241,14 +278,14 @@ export async function setupWorkspace(opts) {
     const marked = unfinishedAccounts();
     const running = daemonsUp();
     // One whose daemon runs has a password, though the keyring may be locked now.
-    const lacks = (a) => !running.has(a.name) && !hasPassword(a.config, a.jid);
+    const lacks = (a: PlannedAccount) => !running.has(a.name) && !hasPassword(a.config, a.jid);
     // One that was there and lacks it is most likely registered, and stays in use.
     const create = p.accounts.filter((a) => !a.raw && !marked.has(a.name) && lacks(a));
-    const unregistered = p.accounts.filter((a) => marked.has(a.name) || create.includes(a)).map((a) => a.name);
+    const unregistered = p.accounts.filter((a) => marked.has(a.name) || create.includes(a));
     const unsure = p.accounts.filter((a) => a.raw && !marked.has(a.name) && lacks(a)).map((a) => a.name);
     markUnfinished(create);
 
-    const changed = [];
+    const changed: string[] = [];
     for (const a of p.accounts) {
         if (a.added.length) save(a.file, a.config);
         if (a.raw && a.added.length) {
@@ -272,19 +309,19 @@ export async function setupWorkspace(opts) {
         problems.push(...r.problems);
     } catch (e) {
         ok = false;
-        const why = e.status === 10 ? `"${p.user.name}" doesn't own it, or may not create it` : e.message;
+        const why = e instanceof CommandError && e.status === 10 ? `"${p.user.name}" doesn't own it, or may not create it` : messageOf(e);
         problems.push(`the room ${p.room} isn't set up: ${why}. Once that's fixed, run this again`);
     }
 
-    let byHand = unregistered;
+    let byHand = unregistered.map((a) => a.name);
     if (ok && unregistered.length) {
         try {
-            const r = await finishAccounts(unregistered, p.makers(p.accounts.find((a) => a.name === unregistered[0]).jid));
+            const r = await finishAccounts(byHand, p.makers(unregistered[0].jid));
             byHand = r.left;
             if (r.done.length) lines.push(`Registered ${r.done.join(', ')}. Each password is in your keyring.`);
             problems.push(...r.errors.map((e) => `not every account could be registered: ${e}`));
         } catch (e) {
-            problems.push(`the accounts couldn't be registered: ${e.message}`);
+            problems.push(`the accounts couldn't be registered: ${messageOf(e)}`);
         }
     }
 
@@ -310,7 +347,7 @@ export async function setupWorkspace(opts) {
 }
 
 /** What `kronik setup` says about a sandbox block (see setupSandbox). */
-export function sandboxLines(r) {
+export function sandboxLines(r: SandboxSetup): string[] {
     if (r.off) return [`The sandbox of "${r.workspace}" is off, and stays off. To turn it on, remove "sandbox": false from its entry in ${r.file} and run this again.`];
     const lines = [
         r.added

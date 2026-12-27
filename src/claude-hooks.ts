@@ -9,8 +9,42 @@ import { fileURLToPath } from 'node:url';
 import { flagFile } from '../agent-hooks/session-start.mjs';
 import { stateDir } from './config.js';
 import { shq } from './handoff.js';
+import { codeOf, isObject, messageOf, type JsonObject } from './json.js';
 import { isLink } from './paths.js';
 import { configDirOf, harnessInstalled, printable } from './skills.js';
+
+/** Claude Code's settings, with a list for each event that Kronik has a hook for. What is in the lists isn't checked. */
+interface Settings extends JsonObject {
+    hooks?: Record<string, unknown[] | null> | null;
+}
+
+interface SettingsFile {
+    file: string;
+    raw: Settings;
+    /** What was in it, unless it isn't there yet. */
+    text?: string;
+    indent?: string;
+}
+
+/** What {@link complete} did to the settings, and what it found. */
+interface Change {
+    settings: Settings;
+    /** What was added, as in the file. */
+    missing: Record<string, object[]>;
+    /** The commands that led nowhere. */
+    moved: { event: string; from: string; to: string }[];
+    /** The commands that still do. */
+    dead: { event: string; command: string }[];
+    /** The events for which no entry surely works. */
+    unsure: { event: string; script: string }[];
+}
+
+interface HooksReport {
+    lines: string[];
+    problems: string[];
+    /** Whether the hooks are there and on now, with no problem. */
+    ok: boolean;
+}
 
 const HOOKS = [
     { event: 'SessionStart', matcher: 'startup|resume|clear|compact', script: 'session-start.mjs' },
@@ -18,37 +52,37 @@ const HOOKS = [
 ];
 
 /** The command that runs a hook, or does nothing where Kronik isn't mounted, as in a sandbox. */
-const commandFor = (script) => `f=${shq(fileURLToPath(new URL(`../agent-hooks/${script}`, import.meta.url)))}; [ ! -f "$f" ] || node "$f"`;
+const commandFor = (script: string): string => `f=${shq(fileURLToPath(new URL(`../agent-hooks/${script}`, import.meta.url)))}; [ ! -f "$f" ] || node "$f"`;
 
-const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 /** All a hook runs: a shell command, or a program with its arguments. */
-const commandOf = (hook) => [hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].filter((s) => typeof s === 'string').join(' ');
+const commandOf = (hook: JsonObject): string => [hook.command, ...(Array.isArray(hook.args) ? hook.args : [])].filter((s) => typeof s === 'string').join(' ');
 
 /** The path that a word of a shell command stands for, or null when it has syntax that shq doesn't write, so there's no telling. */
-function pathOf(word) {
+function pathOf(word: string): string | null {
     const inHome = /^(~|\$HOME)\//.exec(word)?.[0];
     const quoted = word.slice(inHome?.length ?? 0);
-    const bare = quoted.replace(/^'(.*)'$/, (_, p) => p.replaceAll("'\\''", "'"));
+    const bare = quoted.replace(/^'(.*)'$/, (_, p: string) => p.replaceAll("'\\''", "'"));
     if (quoted !== shq(bare)) return null;
     return inHome ? join(homedir(), bare) : bare;
 }
 
-const isScript = (path, script) => isAbsolute(path) && path.endsWith(`/agent-hooks/${script}`);
+const isScript = (path: string, script: string): boolean => isAbsolute(path) && path.endsWith(`/agent-hooks/${script}`);
 /** The path that a hook in the form given out here, or the README's of before, runs if it's there. */
 const GUARDED = /^f=(.+); \[ ! -f ("?)\$f\2 \] \|\| node \2\$f\2$/;
 
 /** Whether a hook surely runs one of Kronik's scripts, and that is there. */
-function works(hook, script) {
-    let program = 'node';
-    let path;
+function works(hook: JsonObject, script: string): boolean {
+    let program: unknown = 'node';
+    let path: unknown;
     let splits = false; // Whether the shell splits the path at its spaces.
     if (hook.args) {
         program = hook.command;
-        path = hook.args.length === 1 ? hook.args[0] : null;
+        path = Array.isArray(hook.args) && hook.args.length === 1 ? hook.args[0] : null;
     } else {
-        const guarded = GUARDED.exec(hook.command);
+        const command = commandOf(hook);
+        const guarded = GUARDED.exec(command);
         let word = guarded?.[1];
-        if (!guarded) [, program, word] = /^(\S+) (.+)$/.exec(hook.command) ?? [];
+        if (!guarded) [, program, word] = /^(\S+) (.+)$/.exec(command) ?? [];
         if (!word) return false;
         splits = guarded ? !guarded[2] : word.startsWith('$HOME');
         const inDouble = /^"(\$HOME(?=\/))?([^"$`\\]*)"$/.exec(word);
@@ -66,42 +100,39 @@ function works(hook, script) {
  * and say nothing. In any other, Claude Code shows the error, and what else the
  * command does is the user's.
  */
-function leadsNowhere(hook, script) {
+function leadsNowhere(hook: JsonObject, script: string): boolean {
     if (hook.args) return false;
-    const path = pathOf(GUARDED.exec(hook.command)?.[1] ?? '');
+    const path = pathOf(GUARDED.exec(commandOf(hook))?.[1] ?? '');
     return path !== null && isScript(path, script) && !existsSync(path);
 }
 
 /**
- * Settings with the hooks they lack: { settings, missing, moved, dead, unsure }.
- * `missing` is what was added, as in the file, `moved` the commands that led
- * nowhere, as { event, from, to }, and `dead` those that still do, as
- * { event, command }. `unsure` has the events for which no entry surely
- * works, as { event, script }. No hook may run twice, so an entry of the user's own
- * counts, whatever its path or matcher, and one that leads nowhere is repaired
- * only when none works, and only one for each matcher.
+ * Settings with the hooks they lack. No hook may run twice, so an entry of the
+ * user's own counts, whatever its path or matcher, and one that leads nowhere is
+ * repaired only when none works, and only one for each matcher.
  */
-function complete(raw) {
+function complete(raw: Settings): Change {
     const settings = structuredClone(raw);
-    const missing = {};
-    const moved = [];
-    const dead = [];
-    const unsure = [];
+    const missing: Change['missing'] = {};
+    const moved: Change['moved'] = [];
+    const dead: Change['dead'] = [];
+    const unsure: Change['unsure'] = [];
     settings.hooks ??= {};
     for (const { event, matcher, script } of HOOKS) {
         const groups = (settings.hooks[event] ??= []);
         const ours = groups
-            .flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []).map((hook) => ({ hook, on: g.matcher })))
+            .filter(isObject)
+            .flatMap((g) => (Array.isArray(g.hooks) ? g.hooks : []).filter(isObject).map((hook) => ({ hook, on: g.matcher })))
             .filter(({ hook }) => commandOf(hook).includes(`agent-hooks/${script}`));
         const command = commandFor(script);
         const gone = ours.filter(({ hook }) => leadsNowhere(hook, script));
         const repaired = new Set();
         for (const { hook, on } of gone) {
             if (gone.length < ours.length || repaired.has(on)) {
-                dead.push({ event, command: hook.command });
+                dead.push({ event, command: commandOf(hook) });
                 continue;
             }
-            moved.push({ event, from: hook.command, to: command });
+            moved.push({ event, from: commandOf(hook), to: command });
             hook.command = command;
             repaired.add(on);
         }
@@ -116,29 +147,33 @@ function complete(raw) {
     return { settings, missing, moved, dead, unsure };
 }
 
-/** The settings file: { file, raw, text, indent }, with no text when there is none yet. Throws when it can't be used. */
-function readSettings() {
+/** Whether these are settings whose hooks Kronik's can be added to. */
+function isSettings(raw: unknown): raw is Settings {
+    if (!isObject(raw)) return false;
+    const groups = raw.hooks ?? {};
+    return isObject(groups) && HOOKS.every(({ event }) => Array.isArray(groups[event] ?? []));
+}
+
+/** The settings file. Throws when it can't be used. */
+function readSettings(): SettingsFile {
     let file = join(configDirOf('claude'), 'settings.json');
-    let text;
+    let text: string;
     try {
         file = realpathSync(file); // A linked one is written where it is.
         text = readFileSync(file, 'utf8');
     } catch (e) {
-        if (e.code !== 'ENOENT') throw e;
+        if (codeOf(e) !== 'ENOENT') throw e;
         // Its target may be back later, with the user's settings.
         if (isLink(file)) throw new Error(`${file} leads to ${printable(readlinkSync(file))}, which isn't there`);
         return { file, raw: {} };
     }
-    let raw;
+    let raw: unknown;
     try {
         raw = JSON.parse(text);
     } catch {
         throw new Error(`${file} is not valid JSON`); // The parser's message quotes the file.
     }
-    const groups = raw?.hooks ?? {};
-    if (!isObject(raw) || !isObject(groups) || !HOOKS.every(({ event }) => Array.isArray(groups[event] ?? []))) {
-        throw new Error(`the hooks in ${file} aren't in the form Claude Code takes`);
-    }
+    if (!isSettings(raw)) throw new Error(`the hooks in ${file} aren't in the form Claude Code takes`);
     return { file, raw, text, indent: /^[ \t]+(?=")/m.exec(text)?.[0] };
 }
 
@@ -147,8 +182,8 @@ function readSettings() {
  * so they wouldn't see one renamed over it. As a write can be cut short, the
  * old text is kept first, where agents can't write.
  */
-function writeSettings({ file, text, indent = 2 }, settings) {
-    const json = `${JSON.stringify(settings, null, indent)}\n`;
+function writeSettings({ file, text, indent }: SettingsFile, settings: Settings): void {
+    const json = `${JSON.stringify(settings, null, indent ?? 2)}\n`;
     if (text === undefined) return writeFileSync(file, json, { flag: 'wx', mode: 0o600 });
     const backup = join(stateDir(), 'claude-settings.json.bak');
     mkdirSync(stateDir(), { recursive: true });
@@ -156,21 +191,21 @@ function writeSettings({ file, text, indent = 2 }, settings) {
     try {
         writeFileSync(file, json);
     } catch (e) {
-        throw new Error(`${e.message}. What was in it is in ${backup}`);
+        throw new Error(`${messageOf(e)}. What was in it is in ${backup}`);
     }
 }
 
 /** Create the flag file, but not through a dangling link, which an agent could have put there. */
-function createFlag(flag) {
+function createFlag(flag: string): void {
     try {
         writeFileSync(flag, '', { flag: 'wx' });
     } catch (e) {
-        if (e.code !== 'EEXIST' || !existsSync(flag)) throw e;
+        if (codeOf(e) !== 'EEXIST' || !existsSync(flag)) throw e;
     }
 }
 
 /** What to change in the file, for the user to read. */
-function changeText(file, { missing, moved }) {
+function changeText(file: string, { missing, moved }: Pick<Change, 'missing' | 'moved'>): string {
     const parts = moved.map((m) => `In ${file}, a ${m.event} hook of Kronik's leads nowhere. Its command\n  ${m.from}\nbecomes\n  ${m.to}`);
     if (Object.keys(missing).length) parts.push(`To add to ${file}:\n${JSON.stringify({ hooks: missing }, null, 2)}`);
     return parts.join('\n');
@@ -179,24 +214,23 @@ function changeText(file, { missing, moved }) {
 /**
  * Add the hooks that are missing, if Claude Code is installed. `ask` puts a
  * text and a yes or no question to the user, and is null when there is no
- * terminal to do it in. Returns { lines, problems, ok }, with `ok` when they
- * are there and on now, with no problem.
+ * terminal to do it in.
  */
-export async function installHooks(ask) {
+export async function installHooks(ask: ((text: string, question: string) => Promise<boolean>) | null): Promise<HooksReport> {
     if (!harnessInstalled('claude')) return { lines: [], problems: [], ok: false };
     const flag = flagFile();
     const turnOn = `touch ${shq(flag)}`;
     const byHand = existsSync(flag) ? 'make that change yourself' : `make that change yourself, and turn the hooks on with: ${turnOn}`;
     const purpose = "Two Claude Code hooks tell each agent in a workspace of Kronik's how to coordinate, and remind it to title its tab.";
 
-    let current;
+    let current: SettingsFile;
     try {
         current = readSettings();
     } catch (e) {
         const { missing } = complete({});
         return {
             lines: [`${purpose} ${changeText(join(configDirOf('claude'), 'settings.json'), { missing, moved: [] })}`],
-            problems: [`${e.message}, so it was left as it is. Fix it and run this again, or ${byHand}`],
+            problems: [`${messageOf(e)}, so it was left as it is. Fix it and run this again, or ${byHand}`],
             ok: false,
         };
     }
@@ -222,12 +256,12 @@ export async function installHooks(ask) {
         current = readSettings();
         writeSettings(current, complete(current.raw).settings);
     } catch (e) {
-        return { lines: unsure, problems: [...problems, `couldn't put the hooks in place: ${e.message}. Run this again, or ${byHand}`], ok: false };
+        return { lines: unsure, problems: [...problems, `couldn't put the hooks in place: ${messageOf(e)}. Run this again, or ${byHand}`], ok: false };
     }
     try {
         createFlag(flag);
     } catch (e) {
-        return { lines: [`Kronik's hooks are in ${current.file}, but off.`, ...unsure], problems: [...problems, `couldn't turn the hooks on: ${e.message}. They run once ${flag} is there, as a file`], ok: false };
+        return { lines: [`Kronik's hooks are in ${current.file}, but off.`, ...unsure], problems: [...problems, `couldn't turn the hooks on: ${messageOf(e)}. They run once ${flag} is there, as a file`], ok: false };
     }
     return { lines: [`Kronik's hooks are in ${current.file} and on, for new sessions. To turn them off, delete ${flag}.`, ...unsure], problems, ok: !unsure.length && !problems.length };
 }

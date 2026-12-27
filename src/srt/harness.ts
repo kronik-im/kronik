@@ -1,20 +1,47 @@
 // What each harness needs of a sandbox: its state, what of that is protected,
-// its skills, and its command line. An adapter is
-//
-//   grant({ policy, env, home, cache, workspace, dirs, warn }) -> { skills, alongside, note }
-//   args({ dirs, note, skip, args }) -> argv after the program's name
-//
-// where `skills` lists its skill directories and `dirs` the directories the
-// agent is pointed at. `alongside`, if there is one, is called as the sandbox
-// starts, and returns what to call once it has ended. `note` is for the agent.
+// its skills, and its command line (see Adapter).
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keepLogin, prepare } from '../../sandbox/claude-login.mjs';
 import { holdsHome, isDir, isLink } from '../paths.js';
+import { messageOf } from '../json.js';
+import type { Launch, Policy } from './policy.js';
+
+/** A launch, with the directories the agent is pointed at. */
+interface HarnessLaunch extends Launch {
+    dirs: readonly string[];
+}
+
+interface Granted {
+    /** Its skill directories. */
+    skills: string[];
+    /** Called as the sandbox starts. Returns what to call once it has ended, if anything. */
+    alongside?: () => (() => void) | undefined;
+    /** For the agent. */
+    note?: string;
+}
+
+interface ArgsOptions {
+    dirs: readonly string[];
+    /** What to tell the agent, or "" for nothing. */
+    note: string;
+    /** Whether it is to ask for no permissions. */
+    skip: boolean;
+    /** The user's own. */
+    args: string[];
+}
+
+interface Adapter {
+    grant(ctx: HarnessLaunch): Granted;
+    /** The arguments after the program's name. */
+    args(options: ArgsOptions): string[];
+}
+
+export type HarnessName = 'claude' | 'codex' | 'opencode' | 'crush';
 
 const CLAUDE_JSON = fileURLToPath(new URL('../../sandbox/claude-json.mjs', import.meta.url));
 
@@ -22,7 +49,7 @@ const CLAUDE_JSON = fileURLToPath(new URL('../../sandbox/claude-json.mjs', impor
  * A state directory, writable, and at `inside` too when that is another path.
  * Unless the harness is told where it is (`named`), it must be found there.
  */
-function stateDir(policy, dir, inside, { named = false } = {}) {
+function stateDir(policy: Policy, dir: string, inside: string, { named = false } = {}): string {
     mkdirSync(dir, { recursive: true });
     const path = policy.writable(dir, 'agent state');
     if (inside !== path) {
@@ -32,10 +59,10 @@ function stateDir(policy, dir, inside, { named = false } = {}) {
     return path;
 }
 
-const sharedSkills = (home) => [join(home, '.agents/skills')];
+const sharedSkills = (home: string): string[] => [join(home, '.agents/skills')];
 
 /** Names what is kept for a workspace dir in the cache, as agent-sandbox.sh does. */
-export const workspaceKey = (dir) => `${basename(dir)}-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
+export const workspaceKey = (dir: string): string => `${basename(dir)}-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
 
 // --- Claude Code -------------------------------------------------------------
 
@@ -58,7 +85,7 @@ const CLAUDE_PRIVATE = /^(shell-snapshots|session-env|rm-guard|jobs|chrome|daemo
 const CLAUDE_CONFIG = /^(settings\.json|settings\.local\.json|daemon\.json|CLAUDE\.md|hooks|skills|plugins|agents|commands|rules|output-styles|workflows|local|scripts|bin|.*\.(sh|bash|py|js|mjs|cjs|ts))$/;
 
 /** What the sandbox makes of an entry of ~/.claude. agent-sandbox.sh's claude_entry says the same, which a test checks. */
-export function claudeEntry(name) {
+export function claudeEntry(name: string): 'dir' | 'file' | 'login' | 'copied' | 'private' | 'config' | 'other' {
     if (CLAUDE_DIRS.includes(name)) return 'dir';
     if (name === 'history.jsonl') return 'file';
     if (name === '.credentials.json') return 'login';
@@ -68,7 +95,7 @@ export function claudeEntry(name) {
 }
 
 /** What of Claude's state directory `state` stays read-only for the agent, whatever it was granted. */
-export function claudeConfig(state) {
+export function claudeConfig(state: string): string[] {
     return isDir(state) ? readdirSync(state).filter((name) => claudeEntry(name) === 'config').map((name) => join(state, name)) : [];
 }
 
@@ -76,9 +103,9 @@ const COMMAND = /"(?:command|[A-Za-z]+Helper|awsAuthRefresh|awsCredentialExport|
 const PATH_IN_COMMAND = /(?:~|\$HOME|\$\{HOME\}|\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\})?\/[^\]\s"'\\;|&()<>]*/g;
 
 /** Warn of what the settings' commands (hooks, the status line, key helpers) run from where the agent writes. */
-function checkCommands({ home, warn }, state) {
+function checkCommands({ home, warn }: Launch, state: string): void {
     const inside = join(home, '.claude');
-    const names = new Set();
+    const names = new Set<string>();
     for (const file of ['settings.json', 'settings.local.json']) {
         if (!existsSync(join(state, file))) continue;
         for (const command of readFileSync(join(state, file), 'utf8').match(COMMAND) ?? []) {
@@ -95,7 +122,7 @@ function checkCommands({ home, warn }, state) {
 }
 
 /** The directory with Claude's login that sandboxes share (see claude-login.mjs). Returns what keeps it the host's. */
-function claudeLogin({ policy, cache, warn }, state) {
+function claudeLogin({ policy, cache, warn }: Launch, state: string): NonNullable<Granted['alongside']> {
     const top = join(cache, 'claude-login');
     mkdirSync(top, { recursive: true, mode: 0o700 });
     const login = join(realpathSync(top), workspaceKey(state), 'login');
@@ -109,14 +136,14 @@ function claudeLogin({ policy, cache, warn }, state) {
         try {
             return keepLogin(state, login);
         } catch (e) {
-            warn(`WARNING: Claude's login in the sandbox isn't kept the same as yours (${e.message}), so one of the two may have to log in again`);
+            warn(`WARNING: Claude's login in the sandbox isn't kept the same as yours (${messageOf(e)}), so one of the two may have to log in again`);
             return undefined;
         }
     };
 }
 
 /** The sandbox's own ~/.claude, with what it has of the host's (see above). Returns the host's directory. */
-function claudeState(ctx) {
+function claudeState(ctx: Launch): string {
     const { policy, env, home, workspace, warn } = ctx;
     const inside = join(home, '.claude');
     const given = env.CLAUDE_SANDBOX_HOME || inside;
@@ -161,7 +188,7 @@ function claudeState(ctx) {
  * free. flock(1) locks our descriptor, so the lock lasts until we exit, and it's
  * the one agent-sandbox.sh takes.
  */
-function claudeJson({ policy, home, cache, workspace, dirs, warn }) {
+function claudeJson({ policy, home, cache, workspace, dirs, warn }: HarnessLaunch): void {
     const dir = join(cache, 'claude-json');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const base = join(realpathSync(dir), workspaceKey(workspace));
@@ -188,7 +215,7 @@ function claudeJson({ policy, home, cache, workspace, dirs, warn }) {
 
 const CLAUDE_NOTE = " Of ~/.claude, only what Claude Code itself keeps there, such as projects, persists: its configuration is read-only, and anything new at its top is discarded.";
 
-const claude = {
+const claude: Adapter = {
     grant(ctx) {
         const { env } = ctx;
         if (env.CLAUDE_CONFIG_DIR && !env.CLAUDE_SANDBOX_HOME) {
@@ -215,7 +242,7 @@ const CODEX_INTERACTIVE = ['resume', 'fork'];
 const CODEX_OTHER = ('exec e review apply a login logout mcp mcp-server proto debug cloud completion help agents plugin app-server remote-control ' +
     'update doctor sandbox queue archive unarchive delete migrate-rollouts migrate-nfs-db exec-server features').split(' ');
 
-const codex = {
+const codex: Adapter = {
     grant({ policy, env, home }) {
         const state = stateDir(policy, env.CODEX_SANDBOX_HOME || env.CODEX_HOME || join(home, '.codex'), join(home, '.codex'), { named: true });
         policy.env.CODEX_HOME = state;
@@ -235,15 +262,19 @@ const codex = {
 
 // --- OpenCode and Crush ------------------------------------------------------
 
+type XdgKind = 'CONFIG' | 'DATA' | 'STATE' | 'CACHE';
+
 /** One of a harness's XDG dirs: the sandbox's own, else the user's. */
-function xdgDir({ policy, env, home }, name, kind, { optional = false } = {}) {
+function xdgDir(ctx: Launch, name: string, kind: XdgKind): string;
+function xdgDir(ctx: Launch, name: string, kind: XdgKind, options: { optional: boolean }): string | null;
+function xdgDir({ policy, env, home }: Launch, name: string, kind: XdgKind, { optional = false } = {}): string | null {
     const [variable, fallback] = { CONFIG: ['XDG_CONFIG_HOME', '.config'], DATA: ['XDG_DATA_HOME', '.local/share'], STATE: ['XDG_STATE_HOME', '.local/state'], CACHE: ['XDG_CACHE_HOME', '.cache'] }[kind];
     const dir = env[`${name.toUpperCase()}_SANDBOX_${kind}`] || join(env[variable] || join(home, fallback), name);
     if (optional && !isDir(dir)) return null;
     return stateDir(policy, dir, join(home, fallback, name));
 }
 
-const opencode = {
+const opencode: Adapter = {
     grant(ctx) {
         const config = xdgDir(ctx, 'opencode', 'CONFIG');
         xdgDir(ctx, 'opencode', 'DATA');
@@ -254,7 +285,7 @@ const opencode = {
     args: ({ skip, args }) => [...(skip ? ['--auto'] : []), ...args],
 };
 
-const crush = {
+const crush: Adapter = {
     grant(ctx) {
         const config = xdgDir(ctx, 'crush', 'CONFIG');
         xdgDir(ctx, 'crush', 'DATA');
@@ -263,10 +294,11 @@ const crush = {
     args: ({ skip, args }) => [...(skip ? ['--yolo'] : []), ...args],
 };
 
-export const HARNESSES = { claude, codex, opencode, crush };
+export const HARNESSES: Record<HarnessName, Adapter> = { claude, codex, opencode, crush };
+export const isHarness = (x: string): x is HarnessName => Object.hasOwn(HARNESSES, x);
 
-/** The harness's program: { file, dir }, its real path and the directory its code is in. */
-export function findHarness(name, onPath) {
+/** The harness's program: its real path, and the directory its code is in. */
+export function findHarness(name: string, onPath: (command: string) => string | null): { file: string; dir: string } {
     const command = onPath(name);
     if (!command) throw new Error(`${name} is not installed or not on PATH`);
     const file = realpathSync(command);
@@ -280,17 +312,17 @@ export function findHarness(name, onPath) {
  * dirs these are in, so a link's target is mounted only where a harness keeps
  * skills, where the user said they are, or where the sandbox reads anyway.
  */
-export function grantSkills({ policy, home, env, warn }, roots) {
+export function grantSkills({ policy, home, env, warn }: Launch, roots: readonly string[]): void {
     const known = ['.claude', '.codex', '.agents', '.config/opencode', '.config/crush'].flatMap((d) => [join(home, d, 'skills'), join(realpathSync(home), d, 'skills')]);
     for (const d of (env.SKILL_DIRS ?? '').split(':').filter(Boolean)) {
         // It would vouch for a link to anything in there, ~/.ssh included.
         if (holdsHome(existsSync(d) ? realpathSync(d) : resolve(d))) throw new Error(`SKILL_DIRS entry is too broad: ${d}`);
         known.push(resolve(d));
     }
-    const allowed = (path) => policy.hasHosts(path) || known.some((d) => path === d || path.startsWith(`${d}/`));
-    const left = [];
-    const grant = (link) => {
-        let target;
+    const allowed = (path: string) => policy.hasHosts(path) || known.some((d) => path === d || path.startsWith(`${d}/`));
+    const left: string[] = [];
+    const grant = (link: string) => {
+        let target: string;
         try {
             target = realpathSync(link);
         } catch {
@@ -301,7 +333,7 @@ export function grantSkills({ policy, home, env, warn }, roots) {
         return false;
     };
     // The root, each skill, and a linked file or dir right in one.
-    const scan = (dir, depth) => {
+    const scan = (dir: string, depth: number) => {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
             const path = join(dir, entry.name);
             if (entry.isSymbolicLink() && !grant(path)) continue;
