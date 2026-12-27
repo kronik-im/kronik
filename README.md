@@ -37,7 +37,8 @@ hand off, whom to trust), through the `coordination` skill.
   for the two agents and the user, who gets an invite
   (`<room>-bender-gizmo-polishing-thrusters-gladly@<service>`), so an
   implementor and its reviewer talk there, not in the workspace room. The
-  relay closes it once either agent has gone.
+  relay closes it once either agent has gone, and first exports the
+  conversation to a Markdown file in `~/.local/state/kronik/exports/`.
 
 ## Install
 

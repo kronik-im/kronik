@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -30,6 +30,8 @@ const takeCalls = () => {
     writeFileSync(calls, '');
     return out;
 };
+
+const exportOf = (jid: string) => join(process.env.KRONIK_STATE_DIR!, 'exports', `${jid}-1970-01-01.md`);
 
 test('a breakout room is named after the workspace room, both agents and an activity', () => {
     const name = () => breakoutRoom('Kronik@conference.example.org', 'tab-1', 'tab-3');
@@ -94,15 +96,17 @@ test('an invite that fails leaves the room open, and says why', async () => {
     }
 });
 
-test('a room is closed once an agent has gone, but not while the new one may be starting', () => {
+test('a room is closed once an agent has gone, but not while the new one may be starting', async () => {
     const room = 'ws-tab-1-tab-3@conference.example.org';
-    closeBreakouts(new Set(['ws-tab-1']), { now: 1000 + GRACE_MS - 1 });
+    await closeBreakouts(new Set(['ws-tab-1']), { now: 1000 + GRACE_MS - 1 });
     assert.ok(record(room));
-    closeBreakouts(new Set(['ws-tab-1', 'ws-tab-3']), { now: 1000 + GRACE_MS });
+    await closeBreakouts(new Set(['ws-tab-1', 'ws-tab-3']), { now: 1000 + GRACE_MS });
     assert.ok(record(room));
     writeFileSync(calls, '');
-    closeBreakouts(new Set(['ws-tab-1']), { now: 1000 + GRACE_MS });
+    await closeBreakouts(new Set(['ws-tab-1']), { now: 1000 + GRACE_MS });
     assert.deepEqual(takeCalls(), [
+        `rooms join ${room} --json --account ws-tab-1`,
+        `export ${room} --output ${exportOf(room)} --force --account ws-tab-1`,
         `rooms leave ${room} --account ws-tab-3`,
         `rooms destroy ${room} --reason Its agents are done --account ws-tab-1`,
         'daemon stop --account ws-tab-3',
@@ -110,40 +114,135 @@ test('a room is closed once an agent has gone, but not while the new one may be 
     assert.equal(record(room), null);
 });
 
-test('closing a room logs out the agents that are gone, but none that a handoff is starting', () => {
+test('closing a room logs out the agents that are gone, but none that a handoff is starting', async () => {
     const open = (jid: string, owner: string, member: string) => writeState(recordFile('breakouts', jid), { owner, members: [member], at: 0 });
-    const stopped = (live: string[], now = GRACE_MS) => {
+    const stopped = async (live: string[], now = GRACE_MS) => {
         writeFileSync(calls, '');
-        closeBreakouts(new Set(live), { now });
+        await closeBreakouts(new Set(live), { now });
         return takeCalls().filter((c) => c.startsWith('daemon stop')).map((c) => c.split(' ').pop());
     };
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
-    assert.deepEqual(stopped(['x-tab-2']), ['x-tab-1'], 'the owner, when it is the one gone');
+    assert.deepEqual(await stopped(['x-tab-2']), ['x-tab-1'], 'the owner, when it is the one gone');
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
     beginRun('x-tab-2', { pane: 'p2', tab: 't2' });
-    assert.deepEqual(stopped(['x-tab-1']), [], 'its next agent is starting');
+    assert.deepEqual(await stopped(['x-tab-1']), [], 'its next agent is starting');
     endRuns(() => false);
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
     writeState(recordFile('breakouts', 'x-3-2@c.org'), { owner: 'x-tab-3', members: ['x-tab-2'], at: GRACE_MS });
-    assert.deepEqual(stopped(['x-tab-1']), [], 'another agent has just opened a room with it');
+    assert.deepEqual(await stopped(['x-tab-1']), [], 'another agent has just opened a room with it');
     removeRecord('breakouts', 'x-3-2@c.org');
     open('stuck-x@c.org', 'x-tab-1', 'x-tab-2');
-    assert.deepEqual(stopped([]), [], 'a destroy that failed is tried again, which needs the daemon');
+    assert.deepEqual(await stopped([]), [], 'a destroy that failed is tried again, which needs the daemon');
     removeRecord('breakouts', 'stuck-x@c.org');
 });
 
-test('a room that could not be destroyed is tried again, and one already gone or not its own is forgotten', () => {
+test('a room that could not be destroyed is tried again, and one already gone or not its own is forgotten', async () => {
     for (const jid of ['stuck-a-b@c.org', 'gone-a-b@c.org', 'taken-a-b@c.org']) {
         writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: 0 });
     }
     const logged: string[] = [];
-    closeBreakouts(new Set(), { now: GRACE_MS, log: (m) => logged.push(m) });
+    await closeBreakouts(new Set(), { now: GRACE_MS, log: (m) => logged.push(m) });
     assert.deepEqual(readRecords('breakouts').map(([jid]) => jid), ['stuck-a-b@c.org']);
     assert.match(logged.join('\n'), /couldn't close the breakout room stuck-a-b@c\.org/);
     assert.match(logged.join('\n'), /a: left, since it isn't its owner, the breakout room taken-a-b@c\.org/);
 });
 
-test('a room opened while others are closing is kept', () => {
+/** Close the room `jid` while converse does `cases`, which are those of a shell's case on its arguments. */
+async function closeWith(jid: string, cases: string, live: { has(a: string): boolean } = new Set<string>()) {
+    const stub = readFileSync(bin, 'utf8');
+    for (const [other] of readRecords('breakouts')) if (other !== jid) removeRecord('breakouts', other);
+    if (!record(jid)) writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: 0 });
+    // $4 is the file of an export.
+    writeFileSync(bin, `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in ${cases} "export "*) echo all > "$4";; esac\n`);
+    writeFileSync(calls, '');
+    const logged: string[] = [];
+    try {
+        await closeBreakouts(live, { now: GRACE_MS, log: (m) => logged.push(m) });
+    } finally {
+        writeFileSync(bin, stub);
+    }
+    return { logged: logged.join('\n'), did: takeCalls().map((c) => c.split(' ').slice(0, c.startsWith('rooms') ? 2 : 1).join(' ')) };
+}
+
+test('the conversation is in a file before the room is destroyed', async () => {
+    const jid = 'told-a-b@c.org';
+    const { logged } = await closeWith(jid, `"rooms destroy"*) [ "$(cat '${exportOf(jid)}')" = all ] || exit 1;;`);
+    assert.equal(record(jid), null);
+    assert.ok(logged.includes(`a: exported the breakout room ${jid} to ${exportOf(jid)}`));
+});
+
+test('a room that could not be exported is left as it is, and tried again', async () => {
+    const jid = 'untold-a-b@c.org';
+    const { logged, did } = await closeWith(jid, '"export "*) echo "disk full" >&2; exit 1;;');
+    assert.deepEqual(did, ['rooms join', 'export'], 'nobody leaves it, and it is not destroyed');
+    assert.ok(record(jid));
+    assert.match(logged, /couldn't export the breakout room untold-a-b@c\.org, so it stays open: .*disk full/);
+    const offline = await closeWith(jid, `"rooms join"*) echo "The daemon isn't connected to the server" >&2; exit 1;;`);
+    assert.deepEqual(offline.did, ['rooms join']);
+    assert.ok(record(jid));
+    writeFileSync(exportOf(jid), 'from an earlier try');
+    await closeWith(jid, '');
+    assert.equal(record(jid), null);
+    assert.equal(readFileSync(exportOf(jid), 'utf8'), 'all\n');
+});
+
+test('an incomplete export is kept, and the room closed', async () => {
+    const jid = 'part-a-b@c.org';
+    const { logged, did } = await closeWith(jid, '"export "*) echo part > "$4"; echo "no archive" >&2; exit 13;;');
+    assert.equal(readFileSync(exportOf(jid), 'utf8'), 'part\n');
+    assert.match(logged, /part-a-b@c\.org to \S+ is incomplete: .*no archive/);
+    assert.ok(did.includes('rooms destroy'));
+    assert.equal(record(jid), null);
+});
+
+test('a room that is gone, or that keeps its owner out, is forgotten without an export', async () => {
+    const gone = await closeWith('left-a-b@c.org', `"rooms join"*) echo '{"error":{"condition":"item-not-found"}}'; exit 3;; "rooms destroy"*) exit 3;;`);
+    assert.ok(!gone.did.includes('export'));
+    assert.equal(record('left-a-b@c.org'), null);
+    for (const condition of ['registration-required', 'not-authorized']) {
+        const refused = `echo '{"error":{"condition":"${condition}"}}'; exit 1`;
+        const theirs = await closeWith('theirs-a-b@c.org', `"rooms join"*) ${refused};; "rooms destroy"*) exit 10;;`);
+        assert.ok(!theirs.did.includes('export'));
+        assert.equal(record('theirs-a-b@c.org'), null, condition);
+    }
+    assert.ok(!existsSync(exportOf('theirs-a-b@c.org')));
+});
+
+test("a room whose service can't be reached is not taken for gone, but one of a removed account is", async () => {
+    const jid = 'cut-off-a-b@c.org';
+    const join = `"rooms join"*) echo '{"error":{"message":"no service"}}'; exit 3;; "rooms destroy"*) exit 3;;`;
+    const accounts = (name: string) => `"accounts --json"*) echo '{"name":"${name}","config":"/x"}';;`;
+    const { did } = await closeWith(jid, `${join} ${accounts('a')}`);
+    assert.ok(!did.includes('rooms destroy'));
+    assert.ok(record(jid));
+    await closeWith(jid, `${join} ${accounts('other')}`);
+    assert.equal(record(jid), null);
+});
+
+test('an export holds nothing else up, and an agent that starts meanwhile stays logged in', async () => {
+    const live = new Set<string>();
+    const closed = closeWith('slow-a-b@c.org', '"export "*) sleep 0.5;;', live);
+    let ticked = false;
+    setTimeout(() => {
+        ticked = true;
+        live.add('a');
+    }, 10);
+    const { did } = await closed;
+    assert.ok(ticked);
+    assert.equal(did.filter((c) => c === 'daemon').length, 1, "only the other agent's");
+});
+
+test('a room whose agents are both back by the end of the export stays open', async () => {
+    const jid = 'back-a-b@c.org';
+    const live = new Set<string>();
+    const closed = closeWith(jid, '"export "*) sleep 0.5;;', live);
+    setTimeout(() => live.add('a').add('b'), 10);
+    assert.deepEqual((await closed).did, ['rooms join', 'export']);
+    assert.ok(record(jid));
+    removeRecord('breakouts', jid);
+});
+
+test('a room opened while others are closing is kept', async () => {
     const other = join(dir, 'opened-meanwhile.mjs');
     // What a `kronik handoff --breakout` in another process does, while the
     // relay waits for the server to close the first room.
@@ -160,7 +259,7 @@ test('a room opened while others are closing is kept', () => {
     }
     writeFileSync(calls, '');
     try {
-        closeBreakouts(new Set(), { now: GRACE_MS });
+        await closeBreakouts(new Set(), { now: GRACE_MS });
     } finally {
         writeFileSync(bin, stub);
     }
@@ -312,7 +411,7 @@ test("the relay closes the rooms of an account's earlier agent once a new one ha
     await openFor('3@c.org', 'acc-b');
     assert.deepEqual(breakoutsOf('acc-b'), new Set(['3@c.org']), 'the new agent gets nothing from the old room');
     writeFileSync(calls, '');
-    closeBreakouts(live);
+    await closeBreakouts(live);
     assert.deepEqual(readRecords('breakouts').map(([jid]) => jid).sort(), ['2@c.org', '3@c.org']);
     assert.ok(!takeCalls().some((c) => c.startsWith('daemon stop')), 'the accounts are in use');
 });
@@ -328,7 +427,7 @@ test('a room that failed to be set up is closed later, if it could not be destro
         destroy(7);
         await assert.rejects(openFor('left@c.org', 'acc-b'), /not its affiliations/);
         destroy(0);
-        closeBreakouts(new Set(), { now: record('left@c.org')!.at + GRACE_MS });
+        await closeBreakouts(new Set(), { now: record('left@c.org')!.at + GRACE_MS });
         assert.equal(record('left@c.org'), null);
     } finally {
         writeFileSync(bin, stub);

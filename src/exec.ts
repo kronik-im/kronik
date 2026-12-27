@@ -14,7 +14,7 @@ export class CommandError extends Error {
         message: string,
         /** Its exit status, null when a signal ended it. */
         readonly status: number | null,
-        /** What it printed, from {@link runAsync} only. */
+        /** What it printed. */
         readonly stdout?: string,
     ) {
         super(message);
@@ -35,12 +35,12 @@ export function run(cmd: string, args: readonly string[], { env, input, timeout 
     });
     if (r.error) throw new Error(`${cmd}: ${r.error.message}`);
     if (r.status !== 0) {
-        throw new CommandError(`${cmd} ${args[0] ?? ''} exited ${r.status}: ${(r.stderr || r.stdout).trim()}`, r.status);
+        throw new CommandError(`${cmd} ${args[0] ?? ''} exited ${r.status}: ${(r.stderr || r.stdout).trim()}`, r.status, r.stdout);
     }
     return r.stdout;
 }
 
-/** As {@link run}, without blocking meanwhile. A failure has the command's stdout too. */
+/** As {@link run}, without blocking meanwhile. */
 export const runAsync = (cmd: string, args: readonly string[], { env, input, timeout = 30_000 }: RunOptions = {}): Promise<string> =>
     new Promise((resolve, reject) => {
         const child = execFile(cmd, args, { encoding: 'utf8', env: env ?? process.env, timeout, maxBuffer: Infinity }, (error, stdout, stderr) => {
