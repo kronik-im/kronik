@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Occupants } from '../dist/hold.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-hold-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -12,29 +13,29 @@ const { createHold } = await import('../dist/hold.js');
 
 const ROOM = 'agents@muc.example.org';
 const OTHER = 'agents-a-b@muc.example.org';
-const msg = (id, nick = 'bender', conversation = ROOM) => ({ id, nick, conversation, from: `${conversation}/${nick}` });
-const people = (...nicks) => new Map(nicks.map((nick) => [nick, { nick, affiliation: 'member' }]));
+const msg = (id: string, nick = 'bender', conversation = ROOM) => ({ id, nick, conversation, from: `${conversation}/${nick}` });
+const people = (...nicks: string[]): Occupants => new Map(nicks.map((nick) => [nick, { nick, affiliation: 'member' }]));
 const notJoined = () => Promise.reject(new Error("We aren't in it"));
-const until = async (done) => {
+const until = async (done: () => unknown) => {
     for (const end = Date.now() + 5_000; !done(); await new Promise((r) => setTimeout(r, 2))) assert.ok(Date.now() < end, 'timed out');
 };
 
 // A hold whose rooms answer with rooms[jid](), and what became of its messages.
-function setUp(rooms, opts = {}) {
-    const t = { judged: [], dropped: [], logs: [], lookups: [], active: true };
-    t.hold = createHold({
+function setUp(rooms: Record<string, () => Occupants | Promise<Occupants>>, opts: Partial<Parameters<typeof createHold>[0]> = {}) {
+    const t = { judged: [] as string[], dropped: [] as string[], logs: [] as string[], lookups: [] as string[], active: true };
+    const hold = createHold({
         lookup: async (account, room) => {
             t.lookups.push(room);
             return rooms[room]();
         },
-        judge: (account, m, occupants) => t.judged.push(`${m.id} ${occupants.has(m.nick) ? 'here' : 'gone'}`),
+        judge: (account, m, occupants) => t.judged.push(`${m.id} ${occupants.has(m.nick!) ? 'here' : 'gone'}`),
         drop: (account, m) => t.dropped.push(m.id),
         active: () => t.active,
         log: (l) => t.logs.push(l),
         retryMs: 5,
         ...opts,
     });
-    return t;
+    return Object.assign(t, { hold });
 }
 
 test('messages wait for the join, in order, with one lookup for all', async () => {
@@ -53,9 +54,9 @@ test('messages wait for the join, in order, with one lookup for all', async () =
 });
 
 test('a sender who came in during a lookup is looked up again', async () => {
-    let answer;
-    const answers = [new Promise((r) => (answer = r)), people('me', 'fry')];
-    const t = setUp({ [ROOM]: () => answers.shift() });
+    let answer = (_: Occupants) => {};
+    const answers = [new Promise<Occupants>((r) => (answer = r)), people('me', 'fry')];
+    const t = setUp({ [ROOM]: () => answers.shift()! });
     t.hold.add('late', msg('1', 'gone'));
     const done = t.hold.add('late', msg('2', 'fry'));
     answer(people('me'));
@@ -72,16 +73,16 @@ test('a room that is never joined holds up no other, and gives up with a log', a
     assert.deepEqual(t.judged, ['2 here']);
     assert.deepEqual(t.dropped, ['1']);
     assert.equal(t.lookups.filter((r) => r === ROOM).length, 3);
-    assert.match(t.logs.at(-1), /dropped 1 from bender in agents@muc.*not verified: We aren't in it/);
+    assert.match(t.logs.at(-1)!, /dropped 1 from bender in agents@muc.*not verified: We aren't in it/);
     assert.equal(t.logs.length, 2, 'not a line per try');
 });
 
 test('an empty list is no join, and a failed judgement is tried again', async () => {
     const answers = [new Map(), people('bender'), people('bender')];
     let failures = 1;
-    const judged = [];
+    const judged: string[] = [];
     const t = setUp(
-        { [ROOM]: () => answers.shift() },
+        { [ROOM]: () => answers.shift()! },
         {
             judge: (account, m) => {
                 if (failures-- > 0) throw new Error('no history');

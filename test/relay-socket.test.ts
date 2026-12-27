@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
-import { createConnection } from 'node:net';
+import { createConnection, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { paneForAccount } from '../dist/agents.js';
+import type { HandoffOptions, Origin } from '../dist/handoff.js';
+import type { Answer } from '../dist/relay-socket.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-socket-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -45,8 +48,13 @@ test('requests are checked: method, params and their types', () => {
     }
 });
 
+/** A bare answer, without the result that the relay's own have. */
+const OK = { ok: true } as Answer;
+const resultOf = (a: Answer): any => (assert.ok(a.ok), a.result);
+const errorOf = (a: Answer) => (assert.ok(!a.ok), a.error);
+
 /** A converse account, as `converse accounts` lists it, that is an agent's in a room unless `cfg` says otherwise. */
-const account = (name, room, cfg = {}) => {
+const account = (name: string, room: string, cfg = {}) => {
     const config = join(root, `${name}.json`);
     writeFileSync(config, JSON.stringify({ mode: 'bot', nick: 'yoda', policy: { rooms: [room] }, ...cfg }));
     return { name, config };
@@ -60,20 +68,20 @@ test('the sockets are for every agent account of each configured workspace', () 
 
 test('a client that sends no line is dropped, and a socket takes few connections', async () => {
     const path = join(root, 'slow', 'sock');
-    let release;
-    const held = new Promise((r) => (release = r));
-    const server = await listen(path, () => held.then(() => ({ ok: true })));
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const server = await listen(path, () => held.then(() => OK));
     try {
         // Fill the socket with waiting requests: the next one gets a refusal.
         const waiting = Array.from({ length: MAX_CONNECTIONS }, () => request(path, 'presence', { show: 'dnd' }));
         await new Promise((r) => setTimeout(r, 100));
         const refused = await request(path, 'presence', { show: 'dnd' });
         assert.equal(refused.ok, false);
-        assert.match(refused.error.message, /busy/);
+        assert.match(errorOf(refused).message, /busy/);
         release();
         for (const w of await Promise.all(waiting)) assert.equal(w.ok, true);
         const started = Date.now();
-        await new Promise((resolve) => {
+        await new Promise<void>((resolve) => {
             const conn = createConnection(path);
             conn.on('error', () => {});
             // One that keeps sending doesn't put it off.
@@ -94,23 +102,22 @@ test('a client that sends no line is dropped, and a socket takes few connections
     }
 });
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LINE = '{"method":"presence","params":{"show":"dnd"}}\n';
 
 /** How many connections the server has open, each a descriptor of the relay's. */
-const openAt = (server) => new Promise((resolve, reject) => server.getConnections((e, n) => (e ? reject(e) : resolve(n))));
+const openAt = (server: Server) => new Promise<number>((resolve, reject) => server.getConnections((e, n) => (e ? reject(e) : resolve(n))));
 
 /**
  * A client that never closes its side, not even when the relay does. `text`
  * is what it has read, and `closed` resolves once the relay has gone.
  */
-const holdOn = (path, send = '') => {
+const holdOn = (path: string, send = '') => {
     const conn = createConnection({ path, allowHalfOpen: true });
-    const client = { conn, text: '' };
+    const client = { conn, text: '', closed: new Promise((r) => conn.on('end', r)) };
     conn.setEncoding('utf8');
     conn.on('error', () => {});
     conn.on('data', (chunk) => (client.text += chunk));
-    client.closed = new Promise((r) => conn.on('end', r));
     if (send) conn.write(send);
     return client;
 };
@@ -118,7 +125,7 @@ const holdOn = (path, send = '') => {
 test('an answered client that holds on is dropped, and the limit starts at the answer', async () => {
     const path = join(root, 'answered', 'sock');
     const slow = LINGER_MS + 500;
-    const server = await listen(path, () => sleep(slow).then(() => ({ ok: true })));
+    const server = await listen(path, () => sleep(slow).then(() => OK));
     const clients = Array.from({ length: MAX_CONNECTIONS }, () => holdOn(path, LINE));
     try {
         await sleep(slow - 200);
@@ -144,7 +151,7 @@ for (const [name, send] of [
         const path = join(root, `refused-${send.length}`, 'sock');
         const server = await listen(path, () => new Promise(() => {}));
         const busy = Array.from({ length: MAX_CONNECTIONS }, () => holdOn(path, LINE));
-        const refused = [];
+        const refused: ReturnType<typeof holdOn>[] = [];
         try {
             await sleep(100);
             for (let i = 0; i < 4; i++) refused.push(holdOn(path, send));
@@ -165,8 +172,8 @@ for (const [name, send] of [
 
 test('a client that connects as fast as it can stays within a fixed number of connections', async () => {
     const path = join(root, 'flood', 'sock');
-    const server = await listen(path, () => ({ ok: true }));
-    const clients = [];
+    const server = await listen(path, () => OK);
+    const clients: ReturnType<typeof holdOn>[] = [];
     let most = 0;
     try {
         for (let round = 0; round < 20; round++) {
@@ -187,8 +194,8 @@ test('a client that connects as fast as it can stays within a fixed number of co
 
 test('a client that goes while its request waits aborts it', async () => {
     const path = join(root, 'gone', 'sock');
-    let aborted;
-    const seen = new Promise((r) => (aborted = r));
+    let aborted = (_: boolean) => {};
+    const seen = new Promise<boolean>((r) => (aborted = r));
     const server = await listen(path, (line, signal) => {
         signal.addEventListener('abort', () => aborted(true));
         return new Promise(() => {});
@@ -212,9 +219,9 @@ test('a socket is in a 0700 directory, answers one line, and drops an endless on
     try {
         assert.equal(statSync(join(root, 'sockets', 'a-tab-1')).mode & 0o777, 0o700);
         const answer = await request(path, 'presence', { show: 'dnd', text: 'hi' });
-        assert.deepEqual(answer.result.got, { method: 'presence', params: { show: 'dnd', text: 'hi' } });
+        assert.deepEqual(resultOf(answer).got, { method: 'presence', params: { show: 'dnd', text: 'hi' } });
 
-        const closed = await new Promise((resolve) => {
+        const closed = await new Promise<boolean>((resolve) => {
             const conn = createConnection(path);
             conn.on('error', () => {});
             conn.on('close', () => resolve(true));
@@ -229,20 +236,20 @@ test('a socket is in a 0700 directory, answers one line, and drops an endless on
 });
 
 test('the relay keeps a socket per configured account, and removes those of accounts gone', async () => {
-    const run = process.env.KRONIK_RUNTIME_DIR;
+    const run = process.env.KRONIK_RUNTIME_DIR!;
     mkdirSync(join(run, 'old-tab-1'), { recursive: true });
     mkdirSync(join(run, 'old-kitt'), { recursive: true });
     writeFileSync(join(run, 'old-kitt', 'sock'), '');
     writeFileSync(join(run, 'old-tab-1', 'sock'), ''); // Left by a relay that died.
     const sockets = new Map();
     const config = { workspaces: { Sync: { room: 'sync@c.org' } } };
-    const onRequest = async (account) => ({ ok: true, result: { account } });
+    const onRequest = async (account: string): Promise<Answer> => ({ ok: true, result: { account } });
     await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2'].map((name) => account(name, 'sync@c.org')), onRequest, { config });
     try {
         assert.deepEqual([...sockets.keys()].sort(), ['sync-tab-1', 'sync-tab-2']);
         for (const old of ['old-tab-1', 'old-kitt']) assert.ok(!existsSync(join(run, old, 'sock')), old);
         assert.ok(existsSync(join(run, 'old-tab-1')), 'directories stay, for sandboxes that have them mounted');
-        assert.deepEqual((await request(socketPath('sync-tab-2'), 'presence', { show: 'chat' })).result, { account: 'sync-tab-2' });
+        assert.deepEqual(resultOf(await request(socketPath('sync-tab-2'), 'presence', { show: 'chat' })), { account: 'sync-tab-2' });
 
         rmSync(socketPath('sync-tab-1')); // Something cleaned the runtime dir.
         await syncSockets(sockets, [account('sync-tab-1', 'sync@c.org')], onRequest, { config });
@@ -258,7 +265,7 @@ test('the relay keeps a socket per configured account, and removes those of acco
 test("an account named after its agent has a socket, also while its config can't be read; the user's own has none", async () => {
     const accounts = [account('sync-yoda', 'sync@c.org'), account('sync-admin', 'sync@c.org', { mode: 'as_user' })];
     const sockets = new Map();
-    const sync = () => syncSockets(sockets, accounts, async () => ({ ok: true }), { config: { workspaces: { Sync: { room: 'sync@c.org' } } } });
+    const sync = () => syncSockets(sockets, accounts, async () => OK, { config: { workspaces: { Sync: { room: 'sync@c.org' } } } });
     try {
         await sync();
         assert.deepEqual([...sockets.keys()], ['sync-yoda']);
@@ -274,42 +281,42 @@ test("an account named after its agent has a socket, also while its config can't
 });
 
 test('the asker is the socket, and errors keep their exit codes', async () => {
-    const seen = [];
-    const record = (...args) => seen.push(args);
+    const seen: unknown[][] = [];
+    const record = (...args: unknown[]) => seen.push(args);
     assert.deepEqual(await answerRequest('k-tab-4', '{"method":"presence","params":{"show":"chat"}}', { record }), {
         ok: true,
         result: {},
     });
     assert.deepEqual(seen, [['k-tab-4', 'chat', '']]);
 
-    const asked = [];
-    const from = (account) => (asked.push(account), { account });
-    const runHandoff = async (opts, where) => ({ output: `${opts.ref} from ${where().account}` });
+    const asked: string[] = [];
+    const from = (account: string) => (asked.push(account), { cwd: `/of/${account}` } as Origin);
+    const runHandoff = async (opts: HandoffOptions, where: () => Origin) => ({ output: `${opts.ref} from ${where().cwd}` });
     const ok = await answerRequest('k-tab-4', '{"method":"handoff","params":{"ref":"PR 2"}}', { runHandoff, from });
-    assert.equal(ok.result.output, 'PR 2 from k-tab-4');
+    assert.equal(resultOf(ok).output, 'PR 2 from /of/k-tab-4');
 
     const signal = AbortSignal.abort();
     const passed = await answerRequest('k', '{"method":"handoff","params":{"ref":"PR 2"}}', {
         runHandoff: async (opts, where, s) => ({ output: String(s === signal) }),
         signal,
     });
-    assert.equal(passed.result.output, 'true', 'the hang-up signal reaches the handoff');
+    assert.equal(resultOf(passed).output, 'true', 'the hang-up signal reaches the handoff');
 
     const broken = await answerRequest('k', '{"method":"presence","params":{"show":"dnd"}}', {
         record: () => {
             throw new Error('read-only');
         },
     });
-    assert.deepEqual(broken.error, { exit: 1, message: 'read-only' });
+    assert.deepEqual(errorOf(broken), { exit: 1, message: 'read-only' });
 
-    const throwing = (e) => async () => {
+    const throwing = (e: Error) => async () => {
         throw e;
     };
     const line = '{"method":"handoff","params":{"ref":"PR 2"}}';
-    assert.equal((await answerRequest('k', line, { runHandoff: throwing(new UsageError('bad')) })).error.exit, 2);
-    assert.equal((await answerRequest('k', line, { runHandoff: throwing(new NoAccountError('full')) })).error.exit, 3);
-    assert.equal((await answerRequest('k', line, { runHandoff: throwing(new Error('boom')) })).error.exit, 1);
-    assert.equal((await answerRequest('k', '{"method":"nope"}')).error.exit, 2);
+    assert.equal(errorOf(await answerRequest('k', line, { runHandoff: throwing(new UsageError('bad')) })).exit, 2);
+    assert.equal(errorOf(await answerRequest('k', line, { runHandoff: throwing(new NoAccountError('full')) })).exit, 3);
+    assert.equal(errorOf(await answerRequest('k', line, { runHandoff: throwing(new Error('boom')) })).exit, 1);
+    assert.equal(errorOf(await answerRequest('k', '{"method":"nope"}')).exit, 2);
 });
 
 test('a handoff for a socket starts from the asker tab and its pane directory', async () => {
@@ -319,15 +326,15 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     execFileSync('git', ['-C', repo, 'init', '-q']);
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    mkdirSync(process.env.KRONIK_CONFIG_DIR!, { recursive: true });
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     const accounts = ['test-tab-1', 'test-tab-2'].map((name) => {
         const config = join(root, `${name}.json`);
         const nick = name === 'test-tab-2' ? 'gizmo' : 'bender';
         writeFileSync(config, JSON.stringify({ nick, mode: 'bot', owner: 'me@example.org', policy: { rooms: ['test@muc.example.org'] } }));
         return { name, config, jid: `${name}@example.org` };
     });
-    const herdr = {
+    const herdr: Record<string, any> = {
         'workspace list': { workspaces: [{ workspace_id: 'w1', label: 'Test' }] },
         'workspace get': { workspace: { workspace_id: 'w1', label: 'Test' } },
         'tab get': { tab: { tab_id: 'w1:t1', workspace_id: 'w1', label: 'Something' } },
@@ -390,7 +397,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const again = await handoff({ resume, repo, dryRun: true, worktree: true }, () => fromAgent('test-tab-1'));
     assert.match(again.output, resumed);
     assert.match(again.output, /resumed in this tab by bender, .*Your name is now gizmo and your XMPP account test-tab-2/);
-    const here = (...args) => spawnSync(process.execPath, [kronik, 'handoff', ...args], {
+    const here = (...args: string[]) => spawnSync(process.execPath, [kronik, 'handoff', ...args], {
         cwd: root,
         encoding: 'utf8',
         env: { ...process.env, KRONIK_SOCKET: '', HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1', HERDR_PANE_ID: 'w1:p1' },
@@ -400,7 +407,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.match(direct.stdout, resumed);
     // Kronik's own sandbox: the session must be in the state it gives Claude.
     const claudeState = join(root, 'claude-state');
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }));
     const saved = { CLAUDE_SANDBOX_HOME: process.env.CLAUDE_SANDBOX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
     for (const name of Object.keys(saved)) delete process.env[name];
     const sandboxed = (dir = repo) => handoff({ resume, repo: dir, dryRun: true }, () => fromAgent('test-tab-1'));
@@ -429,26 +436,26 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const belowState = join(claudeState, 'projects', below.replace(/[^A-Za-z0-9]/g, '-'));
     mkdirSync(belowState);
     writeFileSync(join(belowState, `${resume}.jsonl`), '');
-    const from = (cwd) => handoff({ resume, dryRun: true }, () => ({ ...fromAgent('test-tab-1'), cwd }));
+    const from = (cwd: string) => handoff({ resume, dryRun: true }, () => ({ ...fromAgent('test-tab-1'), cwd }));
     await assert.rejects(from(below), /test-tab-1, whose worktree that is, has an agent running/);
     // An account whose config can't be read stops only what may be its own worktree.
     const byOne = fromAgent('test-tab-1');
     const good = readFileSync(accounts[0].config, 'utf8');
     writeFileSync(accounts[0].config, '{');
-    const unread = (cwd) => handoff({ resume, dryRun: true }, { ...byOne, cwd });
+    const unread = (cwd: string) => handoff({ resume, dryRun: true }, { ...byOne, cwd });
     assert.match((await unread(free)).output, /as test-tab-2/);
     await assert.rejects(unread(busy));
     writeFileSync(accounts[0].config, good);
     // A launcher of the user's wouldn't notice a link put in its place.
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     await assert.rejects(sandboxed(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message));
     await assert.rejects(from(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message), 'without --repo');
     for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
 
     // Without a launcher, the new agent would run unsandboxed.
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
     assert.throws(() => fromAgent('test-tab-1'), /no sandbox or launcher.*unsandboxed/);
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
 
     // The pane's directory as it is: no git runs there on the host.
     writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = /nonexistent\n\tbare = maybe\n');
@@ -480,7 +487,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     );
 
     // Or one that no pane is in, inside the sandbox's rw_dirs.
-    const configured = (ws) => writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', ...ws } } }));
+    const configured = (ws: object) => writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', ...ws } } }));
     const toOther = () => handoff({ ref: 'PR 2', repo: other, dryRun: true }, () => fromAgent('test-tab-1'));
     configured({ sandbox: { rw_dirs: [root] } });
     const sibling = await toOther();
@@ -546,7 +553,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
             `const r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     // What an earlier agent in tab 2 left: its delegates, and a post it never got.
     const { recordDelegate, delegatesOf, runSince } = await import('../dist/runs.js');
     const { enqueue, pending } = await import('../dist/queue.js');
@@ -563,17 +570,18 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     );
     const asked = Date.now();
     const { output } = await handoff({ ref: 'PR 2', breakout: true }, () => fromAgent('test-tab-1'));
-    const [, breakout] = output.match(/breakout room (test-bender-gizmo-[a-z]+-[a-z]+-[a-z]+@muc\.example\.org)$/);
-    assert.ok(runSince('test-tab-2') >= asked && runSince('test-tab-2') < asked + 2000, 'its run starts with the handoff, not once it is up');
+    const [, breakout] = output.match(/breakout room (test-bender-gizmo-[a-z]+-[a-z]+-[a-z]+@muc\.example\.org)$/)!;
+    const since = runSince('test-tab-2')!;
+    assert.ok(since >= asked && since < asked + 2000, 'its run starts with the handoff, not once it is up');
     assert.equal(delegatesOf('test-tab-2').size, 0);
     assert.deepEqual(pending('test-tab-2'), []);
     assert.deepEqual([...delegatesOf('test-tab-1')], ['test-tab-2']);
     const argvs = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const create = argvs.find((a) => a[0] === 'tab' && a[1] === 'create');
-    const typed = argvs.find((a) => a[0] === 'pane' && a[1] === 'run');
+    const typed = argvs.find((a) => a[0] === 'pane' && a[1] === 'run')!;
     assert.ok(!create.includes('--env'), "the tab's shell outlives the agent, so it isn't told its account");
     assert.match(typed[3], /CONVERSE_ACCOUNT=test-tab-2/);
-    assert.deepEqual(readRecords('agents').map(([id, r]) => [id, r.account]).sort(), [['w1:p1', 'test-tab-1'], ['w1:p2', 'test-tab-2']]);
+    assert.deepEqual(readRecords<{ account: string }>('agents').map(([id, r]) => [id, r?.account]).sort(), [['w1:p1', 'test-tab-1'], ['w1:p2', 'test-tab-2']]);
     assert.match(typed[3], /KRONIK_SOCKET=/);
     assert.ok(typed[3].includes(`in the breakout room ${breakout},`), 'the agent is told the name of the room that was opened');
 
@@ -581,7 +589,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const fake = readFileSync(join(bin, 'herdr'), 'utf8');
     writeFileSync(join(bin, 'herdr'), fake.replace('[{"pid":1},{"pid":2}]', '[{"pid":1}]'));
     await assert.rejects(handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')));
-    const exited = () => readRecords('agents').find(([id]) => id === 'w1:p2')[1].exited;
+    const exited = () => readRecords<{ exited?: boolean }>('agents').find(([id]) => id === 'w1:p2')![1]!.exited;
     assert.equal(exited(), true);
 
     // So does one that can't be launched, and the error is the launch's own.
@@ -616,7 +624,7 @@ test('an agent has started once Herdr sees it, not while its launcher is still b
     const bin = join(root, 'herdr-starting');
     const polls = join(root, 'polls');
     // Busy for two polls, then what `end` says: an agent, or back at the prompt.
-    const herdrThat = (end) => {
+    const herdrThat = (end: string) => {
         writeFileSync(polls, '');
         writeFileSync(
             bin,
@@ -653,8 +661,8 @@ test('every process puts the sockets in one place, whatever its environment', ()
     try {
         delete process.env.KRONIK_RUNTIME_DIR;
         process.env.XDG_RUNTIME_DIR = '/elsewhere';
-        const run = `/run/user/${process.getuid()}`;
-        const want = existsSync(run) ? join(run, 'kronik') : join(process.env.KRONIK_STATE_DIR, 'run');
+        const run = `/run/user/${process.getuid?.()}`;
+        const want = existsSync(run) ? join(run, 'kronik') : join(process.env.KRONIK_STATE_DIR!, 'run');
         assert.equal(socketPath('a-tab-1'), join(want, 'a-tab-1', 'sock'));
     } finally {
         process.env.KRONIK_RUNTIME_DIR = saved.KRONIK_RUNTIME_DIR;
@@ -665,16 +673,16 @@ test('every process puts the sockets in one place, whatever its environment', ()
 
 test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it says', async () => {
     const path = join(root, 'cli', 'sock');
-    const answers = [
+    const answers: Answer[] = [
         { ok: true, result: { output: 'Started claude in tab "3."' } },
         { ok: false, error: { exit: 3, message: 'every tab number is in use' } },
     ];
-    const got = [];
-    const server = await listen(path, async (line) => (got.push(JSON.parse(line)), answers.shift()));
+    const got: any[] = [];
+    const server = await listen(path, async (line) => (got.push(JSON.parse(line)), answers.shift()!));
     // The server answers in this process, so the CLI runs as a child we
     // wait on without blocking.
-    const run = (args, env) =>
-        new Promise((resolve) => {
+    const run = (args: string[], env: NodeJS.ProcessEnv) =>
+        new Promise<{ stdout: string; stderr: string; status: number | null }>((resolve) => {
             const out = { stdout: '', stderr: '' };
             const child = spawn(process.execPath, [kronik, ...args], {
                 env: { ...process.env, ...env },
@@ -740,7 +748,7 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
 });
 
 test('the relay renames and reads only the asker tab', async () => {
-    const renamed = [];
+    const renamed: string[] = [];
     const herdrCalls = join(root, 'tab-herdr-calls');
     const bin = join(root, 'tab-bin');
     mkdirSync(bin, { recursive: true });
@@ -764,35 +772,34 @@ test('the relay renames and reads only the asker tab', async () => {
         pane: { pane_id: 'w1:p1' },
         workspace: { workspace_id: 'w1' },
         ws: { label: 'K', room: 'k@c.org' },
-    };
-    const agentFor = (account) => (renamed.push(account), account === 'k-tab-1' ? agent : null);
-    const tabRequest = (account, method, params) => answerTabRequest(account, method, params, agentFor);
-    const ask = (account, line) => answerRequest(account, line, { tabRequest });
+    } as NonNullable<ReturnType<typeof paneForAccount>>;
+    const agentFor = (account: string) => (renamed.push(account), account === 'k-tab-1' ? agent : null);
+    const tabRequest: typeof answerTabRequest = (account, method, params) => answerTabRequest(account, method, params, agentFor);
+    const ask = (account: string, line: string) => answerRequest(account, line, { tabRequest });
     try {
         const r = await ask('k-tab-1', '{"method":"rename","params":{"label":"PR 7"}}');
         assert.deepEqual(r, { ok: true, result: { label: 'bender: PR 7' } });
         const calls = readFileSync(herdrCalls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
         assert.deepEqual(calls.find((c) => c[1] === 'rename'), ['tab', 'rename', 'w1:t1', 'bender: PR 7'], 'the asker tab, with its name');
 
-        assert.deepEqual((await ask('k-tab-1', '{"method":"tab"}')).result, {
+        assert.deepEqual(resultOf(await ask('k-tab-1', '{"method":"tab"}')), {
             tab: 'w1:t1',
             label: 'Mine',
             account: 'k-tab-1',
             nick: 'bender',
             workspace: 'K',
         });
-        assert.deepEqual((await ask('k-tab-1', '{"method":"tabs"}')).result, { tabs: ['Mine'] }, 'only its own workspace');
+        assert.deepEqual(resultOf(await ask('k-tab-1', '{"method":"tabs"}')), { tabs: ['Mine'] }, 'only its own workspace');
 
         const long = await ask('k-tab-1', '{"method":"rename","params":{"label":"far too long for the tab bar"}}');
-        assert.equal(long.ok, false);
-        assert.match(long.error.message, /keep it to 20/);
-        assert.match((await ask('k-tab-9', '{"method":"tab"}')).error.message, /no pane has the account k-tab-9/);
-        assert.match((await ask('k-tab-1', '{"method":"rename","params":{"label":"PR 7\\u001b[2J"}}')).error.message, /control characters/);
+        assert.match(errorOf(long).message, /keep it to 20/);
+        assert.match(errorOf(await ask('k-tab-9', '{"method":"tab"}')).message, /no pane has the account k-tab-9/);
+        assert.match(errorOf(await ask('k-tab-1', '{"method":"rename","params":{"label":"PR 7\\u001b[2J"}}')).message, /control characters/);
 
-        assert.equal((await ask('k-tab-1', '{"method":"rename","params":{"label":"4 x"}}')).result.label, 'bender: 4 x');
-        assert.equal((await ask('k-tab-1', '{"method":"rename","params":{"label":"4. x"}}')).result.label, 'bender: x');
-        assert.throws(() => answerTabRequest('k-tab-1', 'handoff', {}, agentFor), /not a tab request/);
-        assert.equal((await ask('k-tab-1', '{"method":"rename","params":{"tab":"w2:t1"}}')).error.exit, 2, 'no naming another tab');
+        assert.equal(resultOf(await ask('k-tab-1', '{"method":"rename","params":{"label":"4 x"}}')).label, 'bender: 4 x');
+        assert.equal(resultOf(await ask('k-tab-1', '{"method":"rename","params":{"label":"4. x"}}')).label, 'bender: x');
+        assert.throws(() => answerTabRequest('k-tab-1', 'handoff' as 'tab', {}, agentFor), /not a tab request/);
+        assert.equal(errorOf(await ask('k-tab-1', '{"method":"rename","params":{"tab":"w2:t1"}}')).exit, 2, 'no naming another tab');
     } finally {
         process.env.HERDR_BIN_PATH = saved;
     }
@@ -800,8 +807,8 @@ test('the relay renames and reads only the asker tab', async () => {
 
 test('with KRONIK_SOCKET, the agent commands need no Herdr and post as the environment says', async () => {
     const path = join(root, 'agent', 'sock');
-    const got = [];
-    const answers = {
+    const got: any[] = [];
+    const answers: Record<string, (params: { label?: string }) => Answer> = {
         rename: (p) => ({ ok: true, result: { label: `4. ${p.label}` } }),
         tab: () => ({ ok: true, result: { tab: 'w1:t4', label: '4. Old', account: 'k-tab-4', nick: 'tab-4', workspace: 'K' } }),
         tabs: () => ({ ok: true, result: { tabs: ['1. A', '4. Old'] } }),
@@ -830,8 +837,8 @@ test('with KRONIK_SOCKET, the agent commands need no Herdr and post as the envir
         HERDR_ENV: '',
         HERDR_BIN_PATH: '/nonexistent/herdr',
     };
-    const run = (args) =>
-        new Promise((resolve) => {
+    const run = (args: string[]) =>
+        new Promise<{ stdout: string; stderr: string; status: number | null }>((resolve) => {
             const out = { stdout: '', stderr: '' };
             const child = spawn(process.execPath, [kronik, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
             child.stdout.on('data', (d) => (out.stdout += d));

@@ -2,7 +2,7 @@
 // kernel can show: that what is mounted holds against root in a container. It
 // pulls an image and leaves nothing else behind. To run it on your own daemon:
 //
-//   KRONIK_TEST_DOCKER=1 node --test test/docker-live.test.js
+//   KRONIK_TEST_DOCKER=1 node --experimental-strip-types --test test/docker-live.test.ts
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,22 +18,22 @@ const skip = process.env.KRONIK_TEST_DOCKER !== '1' && 'set KRONIK_TEST_DOCKER=1
 const IMAGE = 'busybox:1.37';
 const account = `test-live-${process.pid}`;
 const top = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-live-')));
-const at = (p) => join(top, p);
+const at = (p: string) => join(top, p);
 const socket = at('run/docker.sock');
-let upstream;
-let server;
+let upstream: string;
+let server: Awaited<ReturnType<typeof serveDocker>>;
 
-const cli = (host, args, opts = {}) =>
-    new Promise((resolve) => {
+const cli = (host: string, args: string[], opts = {}) =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
         const child = spawn('docker', args, { env: { ...process.env, DOCKER_HOST: `unix://${host}`, DOCKER_BUILDKIT: '0' }, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
         let out = '';
         for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (out += d));
         child.on('close', (code) => resolve({ code, out }));
     });
-const docker = (...args) => cli(socket, args);
+const docker = (...args: string[]) => cli(socket, args);
 /** Run a shell script in a container, with these binds. */
-const sh = (binds, script) => docker('run', '--rm', ...binds.flatMap((b) => ['-v', b]), IMAGE, 'sh', '-c', script);
-const git = (...args) => assert.equal(spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.org', ...args], { cwd: at('src/repo') }).status, 0, args.join(' '));
+const sh = (binds: string[], script: string) => docker('run', '--rm', ...binds.flatMap((b) => ['-v', b]), IMAGE, 'sh', '-c', script);
+const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.org', ...args], { cwd: at('src/repo') }).status, 0, args.join(' '));
 
 before(async () => {
     if (skip) return;
@@ -57,7 +57,7 @@ after(async () => {
     const ids = (await docker('ps', '-aq')).out.split(/\s+/).filter(Boolean);
     if (ids.length) await docker('rm', '-f', '-v', ...ids);
     // Kronik's volumes for these directories, which the agent can't remove.
-    const { body } = await askDaemon(upstream)('GET', '/v1.45/volumes');
+    const { body } = (await askDaemon(upstream)('GET', '/v1.45/volumes')) as { body: { Volumes: { Name: string; Options?: { device?: string } }[] } };
     const mine = body.Volumes.filter((v) => v.Name.startsWith('kronik-bind-') && v.Options?.device?.startsWith(`${top}/`)).map((v) => v.Name);
     if (mine.length) await cli(upstream, ['volume', 'rm', ...mine]);
     // Root's files, which this user can't remove.
@@ -78,7 +78,7 @@ test("a container writes to the agent's directory, as root", { skip }, async () 
 });
 
 test("root in a container can't change git's hooks, or put others in their place", { skip }, async () => {
-    const tries = (dir) => [
+    const tries = (dir: string) => [
         `echo x > ${dir}/.git/hooks/pre-commit`,
         `rm -rf ${dir}/.git/hooks`,
         `mv ${dir}/.git/hooks ${dir}/.git/old`,
@@ -90,7 +90,7 @@ test("root in a container can't change git's hooks, or put others in their place
         `mv ${dir}/trees/a ${dir}/trees/b`,
         `mv ${dir}/trees ${dir}/other`,
     ];
-    for (const [bind, dir, more] of [[at('src/repo'), '/w', []], [at('src'), '/w/repo', ['mv /w/repo /w/other']]]) {
+    for (const [bind, dir, more] of [[at('src/repo'), '/w', []], [at('src'), '/w/repo', ['mv /w/repo /w/other']]] as [string, string, string[]][]) {
         const all = [...tries(dir), ...more];
         const r = await sh([`${bind}:/w`], all.map((t, i) => `if ${t} 2>/dev/null; then echo "worked ${i}"; fi`).join('\n'));
         assert.equal(r.code, 0, r.out);
@@ -105,7 +105,9 @@ test("root in a container can't change git's hooks, or put others in their place
 test('no device file gets into a writable bind', { skip }, async () => {
     const w = `${at('src/repo')}:/w`;
     const r = await sh([w], 'mknod /w/data/disk b 8 0; mknod /w/data/null c 1 3; mkfifo /w/data/pipe && echo piped');
-    assert.match(r.out, /Operation not permitted[^]*piped/);
+    // In either order, as stdout and stderr come through separate pipes.
+    assert.match(r.out, /Operation not permitted/);
+    assert.match(r.out, /^piped$/m);
     assert.deepEqual(readdirSync(at('src/repo/data')).sort(), ['file', 'pipe']);
     assert.equal((await docker('create', '--name', `${account}-cp`, '-v', w, IMAGE, 'true')).code, 0);
     assert.match((await docker('cp', at('outside/secret'), `${account}-cp:/w/x`)).out, /copying into a container that has a writable bind/);
@@ -147,7 +149,9 @@ test('a container with a writable bind is restarted by Kronik, and not by Docker
     const { out } = await docker('inspect', '-f', '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}', name);
     assert.equal(out.trim(), 'true no');
     const r = await docker('exec', name, 'sh', '-c', 'cat /w/data/starts; touch /w/.git/hooks/x');
-    assert.match(r.out, /x\nx\n[^]*Read-only file system/);
+    // In either order, as above.
+    assert.match(r.out, /^x\nx$/m);
+    assert.match(r.out, /Read-only file system/);
     assert.equal((await docker('start', name)).code, 0); // As it is running, that does nothing.
 });
 
@@ -175,7 +179,7 @@ test('compose starts a project with writable binds and a missing directory, unch
     const dir = at('src/project');
     mkdirSync(join(dir, 'conf'), { recursive: true });
     writeFileSync(join(dir, 'conf/a'), 'a');
-    const file = (www) => writeFileSync(join(dir, 'compose.yml'), `services:\n  web:\n    image: ${IMAGE}\n    command: sh -c 'cat /etc/web/a && touch /www/made /etc/web/certs/b && ls /www'\n    volumes:\n      - ./conf:/etc/web\n      - ./certs:/etc/web/certs\n      - ${www}\n`);
+    const file = (www: string) => writeFileSync(join(dir, 'compose.yml'), `services:\n  web:\n    image: ${IMAGE}\n    command: sh -c 'cat /etc/web/a && touch /www/made /etc/web/certs/b && ls /www'\n    volumes:\n      - ./conf:/etc/web\n      - ./certs:/etc/web/certs\n      - ${www}\n`);
     const up = () => cli(socket, ['compose', '-p', account, 'up', '--abort-on-container-exit'], { cwd: dir });
     file('{ type: bind, source: ./www, target: /www, bind: { create_host_path: false } }');
     assert.match((await up()).out, /www doesn't exist/);
@@ -187,7 +191,7 @@ test('compose starts a project with writable binds and a missing directory, unch
         assert.equal(r.code, 0, r.out);
         assert.match(r.out, /made/);
     }
-    assert.equal(statSync(join(dir, 'www')).uid, process.getuid());
+    assert.equal(statSync(join(dir, 'www')).uid, process.getuid?.());
     assert.ok(existsSync(join(dir, 'certs/b')));
     const down = await cli(socket, ['compose', '-p', account, 'down'], { cwd: dir });
     assert.equal(down.code, 0, down.out);

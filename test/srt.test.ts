@@ -2,11 +2,11 @@
 // order SRT mounts things in, which only a launch shows. The harnesses are
 // stand-ins that run the test's own probe.
 
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HARNESSES, workspaceKey } from '../dist/srt/harness.js';
@@ -20,9 +20,9 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const bwrap = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
 const skip = process.platform !== 'linux' ? 'Linux only' : bwrap ? false : 'bwrap is missing or may not make user namespaces';
-const real = (name, fn) => test(name, { skip, concurrency: true }, fn);
+const real = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip, concurrency: true }, fn);
 
-const write = (path, text = '') => {
+const write = (path: string, text = '') => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
     return path;
@@ -40,7 +40,7 @@ function fixture() {
     write(join(home, '.ssh/id_test'), 'private key');
     write(join(home, 'src/other/file'), 'other');
     const repo = join(home, 'src/app');
-    const git = (...args) => {
+    const git = (...args: string[]) => {
         const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } });
         assert.equal(r.status, 0, r.stderr);
         return r.stdout;
@@ -54,7 +54,21 @@ function fixture() {
     return { home, repo, worktree, git };
 }
 
-function start(f, probe, { harness = 'claude', args = [], cwd = f.worktree, env = {} } = {}) {
+type Fixture = ReturnType<typeof fixture>;
+interface Options {
+    harness?: string;
+    args?: string[];
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+}
+interface Result {
+    status: number | null;
+    stdout: string;
+    stderr: string;
+    lines: string[];
+}
+
+function start(f: Fixture, probe: string, { harness = 'claude', args = [], cwd = f.worktree, env = {} }: Options = {}) {
     const path = [...AGENTS, 'bin'].map((n) => join(f.home, 'apps', n)).join(':');
     return {
         argv: [launcher, harness, ...args],
@@ -65,9 +79,9 @@ function start(f, probe, { harness = 'claude', args = [], cwd = f.worktree, env 
     };
 }
 
-function run(f, probe, options) {
+function run(f: Fixture, probe: string, options?: Options) {
     const { argv, opts } = start(f, probe, options);
-    return new Promise((done) => {
+    return new Promise<Result>((done) => {
         const child = spawn(process.execPath, argv, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
         let [stdout, stderr] = ['', ''];
         child.stdout.on('data', (d) => (stdout += d));
@@ -77,18 +91,18 @@ function run(f, probe, options) {
 }
 
 /** A command of the host's, found before the real one. */
-const stub = (f, name, script) => chmodSync(write(join(f.home, 'apps/bin', name), `#!/bin/sh\n${script}\n`), 0o755);
+const stub = (f: Fixture, name: string, script: string) => chmodSync(write(join(f.home, 'apps/bin', name), `#!/bin/sh\n${script}\n`), 0o755);
 
 /** A socket that says hello, in a directory with a short path. */
-const listen = (path) =>
-    new Promise((done) => {
+const listen = (path: string) =>
+    new Promise<Server>((done) => {
         mkdirSync(dirname(path), { recursive: true });
         const server = createServer((c) => c.on('error', () => {}).end('hello\n')).listen(path, () => done(server));
     });
 
 /** A probe that tries to write each path, printing "W <n>" or "- <n>". */
-const tryWrites = (...paths) => `i=0; for p in ${paths.map((p) => `'${p}'`).join(' ')}; do if (echo x >> "$p") 2>/dev/null; then echo "W $i"; else echo "- $i"; fi; i=$((i+1)); done`;
-const writes = (r) => r.lines.filter((l) => /^[W-] \d+$/.test(l)).map((l) => l[0]).join('');
+const tryWrites = (...paths: string[]) => `i=0; for p in ${paths.map((p) => `'${p}'`).join(' ')}; do if (echo x >> "$p") 2>/dev/null; then echo "W $i"; else echo "- $i"; fi; i=$((i+1)); done`;
+const writes = (r: Result) => r.lines.filter((l) => /^[W-] \d+$/.test(l)).map((l) => l[0]).join('');
 
 real('what is not granted is not there, and writes to the throwaway home stay in it', async () => {
     const f = fixture();
@@ -100,7 +114,7 @@ real('what is not granted is not there, and writes to the throwaway home stay in
     assert.equal(r.lines[0], `secret=[] herdr=[] pwd=${f.worktree}`);
     assert.equal(r.lines[1], 'x');
     assert.ok(!existsSync(join(f.home, 'new')));
-    const tmp = /^tmp=(.*)$/m.exec(r.stdout)[1];
+    const tmp = /^tmp=(.*)$/m.exec(r.stdout)![1];
     assert.deepEqual(readdirSync(tmp), ['kept'], "the launcher's own files are gone");
 });
 
@@ -243,7 +257,7 @@ real('only sockets that are granted can be reached, at their own path', async ()
     const f = fixture();
     const dir = mkdtempSync(join(root, 's'));
     const servers = await Promise.all([listen(join(dir, 'a/sock')), listen(join(dir, 'b/sock'))]);
-    const ask = (s) => `${process.execPath} -e 'require("net").connect(process.argv[1]).on("data",(d)=>process.stdout.write(d)).on("error",(e)=>console.log(e.code))' ${join(dir, s)}`;
+    const ask = (s: string) => `${process.execPath} -e 'require("net").connect(process.argv[1]).on("data",(d)=>process.stdout.write(d)).on("error",(e)=>console.log(e.code))' ${join(dir, s)}`;
     const r = await run(f, `${ask('a/sock')}; ${ask('b/sock')}`, { env: { RO_BINDS: `${join(dir, 'a')}:${process.execPath}` } });
     for (const s of servers) s.close();
     assert.deepEqual(r.lines, ['hello', 'ENOENT', ''], r.stderr);
@@ -254,7 +268,7 @@ real('the opt-ins: ssh gives public files and the agent socket, a token stays ou
     write(join(f.home, '.ssh/id_test.pub'), 'public key\n');
     write(join(f.home, '.ssh/known_hosts'), 'github.com ssh-ed25519 AAAA\nprivate.example ssh-ed25519 BBBB\n');
     const path = join(mkdtempSync(join(root, 's')), 'agent');
-    const server = await new Promise((done) => {
+    const server = await new Promise<Server>((done) => {
         const s = createServer((c) => c.destroy()).listen(path, () => done(s));
     });
     const probe = 'ls ~/.ssh; cat ~/.ssh/known_hosts; [ -S "$SSH_AUTH_SOCK" ] && echo socket; echo "token=$GH_TOKEN"; tr "\\0" " " < /proc/1/cmdline | grep -c tok3n';
@@ -321,7 +335,7 @@ real("settings it can't honour, and conflicting or broad grants, stop it before 
         [{ PROJECT_ROOT: '/' }, /PROJECT_ROOT is too broad/],
         [{ REF_DIRS: join(f.home, 'nope') }, /REF_DIRS entry not found/],
         [{ PASS_ENV: 'NOPE' }, /PASS_ENV variable is unset: NOPE/],
-    ];
+    ] as const;
     await Promise.all(
         cases.map(async ([env, why]) => {
             const r = await run(f, 'echo started', { env });
@@ -409,7 +423,7 @@ real("a tool's virtualenv comes with its Python, but can't name any directory as
     symlinkSync(join(venv, 'bin/tool'), join(f.home, '.local/bin/tool'));
     mkdirSync(join(f.home, '.ssh/bin'));
     const probe = `tool; cat ${f.home}/tools/alias/lib/python3.13/os.py; cat ~/.ssh/id_test; ls ~/src/other`;
-    const naming = (home, env = {}) => {
+    const naming = (home: string, env = {}) => {
         write(join(venv, 'pyvenv.cfg'), `home = ${home}\n`);
         return run(f, probe, { env });
     };
@@ -428,7 +442,7 @@ real("Node is the one .nvmrc names, else the shell's, without what is beside it"
     chmodSync(write(join(bin, 'node'), `#!/bin/sh\n[ "$1" = -p ] && echo ${bin}/node || echo shell\n`), 0o755);
     write(join(f.home, 'shell/private'), 'beside node');
     const PATH = `${AGENTS.map((n) => join(f.home, 'apps', n)).join(':')}:${bin}:${process.env.PATH}`;
-    const node = async (rc, env = {}) => {
+    const node = async (rc: string, env = {}) => {
         write(join(f.worktree, '.nvmrc'), `${rc}\n`);
         return (await run(f, 'node; cat ~/shell/private', { env: { PATH, ...env } })).stdout;
     };
@@ -476,10 +490,10 @@ real("the gpg-agent is forwarded when the user's own git config signs with gpg, 
     stub(f, 'gpgconf', `[ "$2" = agent-extra-socket ] && echo ${dir}/extra`);
     write(join(f.home, '.gnupg/pubring.kbx'), 'public keys\n');
     write(join(f.home, '.gnupg/private-keys-v1.d/k.key'), 'private key\n');
-    const user = (text) => write(join(f.home, '.gitconfig'), `[user]\nname = a\nemail = a@example.org\n${text}`);
+    const user = (text: string) => write(join(f.home, '.gitconfig'), `[user]\nname = a\nemail = a@example.org\n${text}`);
     const signs = '[commit]\ngpgsign = true\n';
     const probe = `[ -S /run/user/$(id -u)/gnupg/S.gpg-agent ] && echo socket; ls ~/.gnupg; cat ~/.gnupg/pubring.kbx`;
-    const forwarded = async (env) => {
+    const forwarded = async (env?: NodeJS.ProcessEnv) => {
         const r = await run(f, probe, { env });
         assert.ok(['', 'socket\npubring.kbx\npublic keys\n'].includes(r.stdout), r.stdout);
         return { on: r.stdout !== '', stderr: r.stderr };
@@ -536,7 +550,7 @@ real('the agent is told whether gh is logged in', async () => {
     const server = await listen(join(mkdtempSync(join(root, 's')), 'agent'));
     // Undefined leaves the launcher's own note.
     const told = async () => {
-        const r = await run(f, '', { env: { ALLOW_SSH: '1', ARGS: '1', SSH_AUTH_SOCK: server.address(), SANDBOX_NOTE: undefined } });
+        const r = await run(f, '', { env: { ALLOW_SSH: '1', ARGS: '1', SSH_AUTH_SOCK: String(server.address()), SANDBOX_NOTE: undefined } });
         return r.stdout + r.stderr;
     };
     write(config, 'github.com:\n    user: me\n');
@@ -576,7 +590,7 @@ real('Docker and the display are there only when allowed', async () => {
 real('an X server open to every program of the user is reported', async () => {
     const f = fixture();
     const env = { DISPLAY: ':0', USER: 'me' };
-    for (const [says, open] of [['SI:localuser:me', true], ['LOCAL:', true], ['access control disabled, clients can connect from any host', true], ['access control enabled, only authorized clients can connect', false]]) {
+    for (const [says, open] of [['SI:localuser:me', true], ['LOCAL:', true], ['access control disabled, clients can connect from any host', true], ['access control enabled, only authorized clients can connect', false]] as [string, boolean][]) {
         stub(f, 'xhost', `echo "${says}"`);
         assert.equal(/WARNING: your X server/.test((await run(f, '', { env })).stderr), open, says);
     }
@@ -625,16 +639,16 @@ real("a .claude.json that can't be locked doesn't hold up the launch", async () 
 
 test("the temporary directory is in the cache when $TMPDIR can't be used or can't hold programs", () => {
     const cache = mkdtempSync(join(root, 'cache-'));
-    const warnings = [];
-    const tmp = (TMPDIR) => makeTmp('claude', { env: { TMPDIR }, cache, warn: (w) => warnings.push(w) });
+    const warnings: string[] = [];
+    const tmp = (TMPDIR: string) => makeTmp('claude', { env: { TMPDIR }, cache, warn: (w) => warnings.push(w) });
     assert.equal(dirname(tmp(join(root, 'gone'))), join(cache, 'tmp'));
-    assert.match(warnings.pop(), /no temporary directory for the sandbox in/);
+    assert.match(warnings.pop()!, /no temporary directory for the sandbox in/);
     // Debian and Ubuntu mount this one noexec, and let everyone write there.
     const noexec = '/run/lock';
     if (!/^\S+ \/run\/lock \S+ \S*\bnoexec\b/m.test(existsSync('/proc/mounts') ? readFileSync('/proc/mounts', 'utf8') : '')) return;
     const before = readdirSync(noexec);
     assert.equal(dirname(tmp(noexec)), join(cache, 'tmp'));
-    assert.match(warnings.pop(), /does not allow execution/);
+    assert.match(warnings.pop()!, /does not allow execution/);
     assert.deepEqual(readdirSync(noexec), before, 'something was left there');
 });
 

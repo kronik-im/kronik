@@ -24,12 +24,12 @@ test('a new run forgets the earlier delegates and undelivered room posts, not di
     beginRun('a-tab-3', { pane: 'p3', tab: 't3', since });
     assert.equal(delegatesOf('a-tab-3').size, 0);
     assert.deepEqual([...delegatesOf('a-tab-1')], ['a-tab-3']);
-    const got = [];
+    const got: string[] = [];
     flush('a-tab-3', (t) => got.push(...t.split('\n')));
     assert.deepEqual(got.sort(), ['dm', 'new post']);
 });
 
-const agent = (account, pane, tab) => ({ account, pane: { pane_id: pane }, tab: { tab_id: tab } });
+const agent = (account: string, pane: string, tab: string) => ({ account, pane: { pane_id: pane }, tab: { tab_id: tab } });
 
 test('a run lasts until its agent is gone or another pane has the agent', () => {
     const since = Date.parse('2026-12-19T19:37:00Z');
@@ -43,21 +43,21 @@ test('a run lasts until its agent is gone or another pane has the agent', () => 
     endRuns((run) => run.pane !== 'p1');
     assert.equal(runSince('b-tab-1'), null);
     ensureRuns([agent('b-tab-1', 'p1', 't1')]);
-    assert.ok(runSince('b-tab-1') > since);
+    assert.ok(runSince('b-tab-1')! > since);
     assert.equal(delegatesOf('b-tab-1').size, 0);
     beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
     ensureRuns([agent('b-tab-1', 'p7', 't7')]);
-    assert.ok(runSince('b-tab-1') > since);
+    assert.ok(runSince('b-tab-1')! > since);
 });
 
 const ROOM = 'test@muc.example.org';
-const iso = (ms) => new Date(ms).toISOString();
+const iso = (ms: number) => new Date(ms).toISOString();
 
 // A workspace with one agent, in tab 1, and what its account hasn't seen.
 // `converse watch` prints that and stays, as the real one does.
 // The daemon refuses the first `refusals` lookups of the room's occupants, as
 // it does before it has joined.
-function fakeWorld(name, { unseen, delegates = [], refusals = 0 }) {
+function fakeWorld(name: string, { unseen, delegates = [], refusals = 0 }: { unseen: { nick?: string; [key: string]: unknown }[]; delegates?: string[]; refusals?: number }) {
     const dir = join(root, name);
     const state = join(dir, 'state');
     mkdirSync(join(dir, 'config'), { recursive: true });
@@ -69,7 +69,7 @@ function fakeWorld(name, { unseen, delegates = [], refusals = 0 }) {
     for (const account of delegates) writeFileSync(join(handoffs, `${account}.json`), '{}');
     mkdirSync(join(state, 'agents'));
     writeFileSync(join(state, 'agents', 'p1.json'), JSON.stringify({ account: 'test-tab-1', at: 1 }));
-    const script = (cmd, body) => {
+    const script = (cmd: string, body: string) => {
         writeFileSync(join(dir, cmd), `#!/usr/bin/env node\n${body}`);
         chmodSync(join(dir, cmd), 0o755);
         return join(dir, cmd);
@@ -125,18 +125,18 @@ function fakeWorld(name, { unseen, delegates = [], refusals = 0 }) {
         lookups: () => readFileSync(join(dir, 'lookups'), 'utf8').length,
         // The pids of the watches the relay has started.
         watches: () => (existsSync(join(dir, 'watches')) ? readFileSync(join(dir, 'watches'), 'utf8').trim().split('\n').map(Number) : []),
-        setRun: (since) => {
+        setRun: (since: number) => {
             mkdirSync(join(state, 'runs'), { recursive: true });
             writeFileSync(runFile, JSON.stringify({ since, pane: 'p1', tab: 't1' }));
         },
-        hook: (event, data) =>
+        hook: (event: string, data: object) =>
             execFileSync(process.execPath, [kronik, 'hook'], {
                 env: { ...env, HERDR_PLUGIN_EVENT: event, HERDR_PLUGIN_EVENT_JSON: JSON.stringify({ data }) },
                 stdio: 'pipe',
             }),
         typed: () => readFileSync(prompts, 'utf8').trim().split('\n').filter(Boolean),
         // Run the relay until it has typed `last`; what it typed.
-        relay: async (last) => {
+        relay: async (last: string) => {
             const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
             log = '';
             child.stdout.on('data', (d) => (log += d));
@@ -255,7 +255,7 @@ test("Herdr's events start and end a run", () => {
 
 test('an agent that exits is logged out, unless another pane has its account by then', () => {
     const world = fakeWorld('logout', { delegates: [], unseen: [] });
-    const at = (...path) => join(world.env.KRONIK_STATE_DIR, ...path);
+    const at = (...path: string[]) => join(world.env.KRONIK_STATE_DIR, ...path);
     writeFileSync(at('relay.pid'), String(process.pid));
     mkdirSync(at('presence'));
     const showAfterExit = () => {
@@ -280,7 +280,7 @@ test("an idle event before the agent is detected types none of an earlier agent'
     const state = world.env.KRONIK_STATE_DIR;
     writeFileSync(join(state, 'relay.pid'), String(process.pid));
     mkdirSync(join(state, 'queue', 'test-tab-1'), { recursive: true });
-    const queue = (id, postedAt) =>
+    const queue = (id: string, postedAt?: string) =>
         writeFileSync(join(state, 'queue', 'test-tab-1', `${id}.json`), JSON.stringify({ id, text: id, postedAt }));
     queue('1-post', iso(Date.now() - 5 * DAY));
     queue('2-dm');
@@ -290,8 +290,8 @@ test("an idle event before the agent is detected types none of an earlier agent'
 });
 
 test('a watch that ends is started again, unless the agent has gone', async () => {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const watchesAfterExit = async (name, gone) => {
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const watchesAfterExit = async (name: string, gone: boolean) => {
         const world = fakeWorld(name, { delegates: [], unseen: [] });
         const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: 'ignore' });
         try {
@@ -317,13 +317,13 @@ test('a watch that ends is started again, unless the agent has gone', async () =
 for (const [why, file, value, said] of [
     ['whose account lost its nick', 'account.json', { mode: 'bot', nick: 'tab-1', policy: { rooms: [ROOM] } }, /its XMPP account test-tab-1 can't be used/],
     ['whose workspace has no room yet', 'config/config.json', { workspaces: { Test: {} } }, /"Test" has no "room"/],
-]) test(`the relay keeps the breakout room of an agent ${why}, and closes that of one gone`, async () => {
+] as [string, string, object, RegExp][]) test(`the relay keeps the breakout room of an agent ${why}, and closes that of one gone`, async () => {
     const world = fakeWorld(why, { unseen: [] });
     const dir = join(root, why);
     writeFileSync(join(dir, file), JSON.stringify(value));
     const rooms = join(dir, 'state', 'breakouts');
     mkdirSync(rooms);
-    const record = (name) => join(rooms, `${encodeURIComponent(`${name}@muc.example.org`)}.json`);
+    const record = (name: string) => join(rooms, `${encodeURIComponent(`${name}@muc.example.org`)}.json`);
     writeFileSync(record('kept'), JSON.stringify({ owner: 'test-tab-1', members: [], at: 1 }));
     writeFileSync(record('zgone'), JSON.stringify({ owner: 'test-tab-5', members: [], at: 1 }));
     const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: ['ignore', 'pipe', 'inherit'] });

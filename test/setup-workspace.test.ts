@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { completeAccount, completeSpec } from '../dist/account-files.js';
@@ -17,9 +17,9 @@ const ME = { jid: 'me@example.org', mode: 'as_user', websocket_url: 'wss://examp
 // Those of Kronik's names that are given out first.
 const NAMES = ['bender', 'gizmo', 'einstein', 'marvin'];
 /** The config of an agent's account in the room, which converse and Kronik need no more of to tell. */
-const agent = (nick, more = {}) => ({ mode: 'bot', nick, policy: { rooms: [ROOM] }, ...more });
-const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const write = (file, value) => {
+const agent = (nick: string, more = {}) => ({ mode: 'bot', nick, policy: { rooms: [ROOM] }, ...more });
+const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+const write = (file: string, value: unknown) => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(value));
 };
@@ -77,11 +77,11 @@ export const connect = async ({ access, env }) => ({
 `;
 
 /** A home with the user's own converse account, and the command run in it. */
-function newHome({ accounts = { me: ME }, config } = {}) {
+function newHome({ accounts = { me: ME }, config }: { accounts?: Record<string, object>; config?: object } = {}) {
     const home = mkdtempSync(join(root, 'home-'));
     const bin = join(home, 'bin');
     mkdirSync(bin);
-    const script = (name, body) => {
+    const script = (name: string, body: string) => {
         writeFileSync(join(bin, name), body);
         chmodSync(join(bin, name), 0o755);
     };
@@ -112,22 +112,22 @@ esac
     write(join(home, 'world.json'), { running: [], invites: true });
     const h = {
         home,
-        account: (name) => join(home, '.config/converse/accounts', `${name}.json`),
+        account: (name: string) => join(home, '.config/converse/accounts', `${name}.json`),
         spec: join(home, '.config/converse/rooms', `${ROOM}.json`),
         config: join(home, '.config/kronik/config.json'),
         room: join(home, 'room.json'),
         calls: () => readFileSync(join(home, 'calls'), 'utf8'),
-        run: (args, env = {}) =>
+        run: (args: string[], env = {}) =>
             spawnSync(process.execPath, [kronik, 'setup', ...args], {
                 encoding: 'utf8',
                 env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, HERDR_BIN_PATH: join(bin, 'herdr'), KRONIK_STATE_DIR: join(home, 'state'), ...env },
             }),
-        setup: (tabs, ...more) => h.run(['Webshop', '--room', ROOM, '--agents', String(tabs), ...more]),
+        setup: (tabs: number, ...more: string[]): SpawnSyncReturns<string> => h.run(['Webshop', '--room', ROOM, '--agents', String(tabs), ...more]),
         /** Every config file's contents, to see that nothing changed. */
         files: () =>
             readdirSync(join(home, '.config'), { recursive: true, withFileTypes: true })
                 .filter((f) => f.isFile())
-                .map((f) => [join(f.parentPath, f.name), readFileSync(join(f.parentPath, f.name), 'utf8')])
+                .map((f): [string, string] => [join(f.parentPath, f.name), readFileSync(join(f.parentPath, f.name), 'utf8')])
                 .sort(),
     };
     for (const [name, value] of Object.entries(accounts)) write(h.account(name), value);
@@ -135,7 +135,7 @@ esac
     return h;
 }
 
-const ok = (r) => assert.equal(r.status, 0, r.stderr);
+const ok = (r: SpawnSyncReturns<string>) => assert.equal(r.status, 0, r.stderr);
 
 test('one command lists the workspace, writes the accounts and creates the room', () => {
     const h = newHome();
@@ -241,7 +241,7 @@ test("the user's own values stay, what is missing is added, and conflicts are re
 
 test('what the user has to fix first is said, and nothing is written', () => {
     const two = { me: ME, work: { ...ME, jid: 'work@example.org' } };
-    const cases = [
+    const cases: [Parameters<typeof newHome>[0], string[], RegExp][] = [
         [{ accounts: {} }, [], /your own converse account isn't set up/],
         [{ accounts: two }, [], /Name it with --as: me, work/],
         [{}, ['--as', 'nobody'], /no converse account "nobody"/],
@@ -316,7 +316,7 @@ test("a changed account's daemon restarts only when Herdr shows its agent idle",
     }
     // The third has no agent in its pane, and the fourth no daemon.
     write(join(h.home, 'world.json'), { running: ['bender', 'gizmo', 'einstein'] });
-    const pane = (n, agent_status) => ({ pane_id: `p${n}`, tab_id: `t${n}`, workspace_id: 'w2', ...(agent_status && { agent: 'claude', agent_status }) });
+    const pane = (n: number, agent_status?: string) => ({ pane_id: `p${n}`, tab_id: `t${n}`, workspace_id: 'w2', ...(agent_status && { agent: 'claude', agent_status }) });
     write(join(h.home, 'panes.json'), { result: { panes: [pane(1, 'idle'), pane(2, 'working'), pane(3), pane(4, 'idle')] } });
     const r = h.setup(4);
     ok(r);
@@ -328,7 +328,7 @@ test("a changed account's daemon restarts only when Herdr shows its agent idle",
 test('an account whose workspace room is another one is reported, and a wider pattern will do', () => {
     const want = { jid: 'a@x.org', owner: 'o@x.org', nick: 'bender', room: ROOM };
     const r = completeAccount({ policy: { rooms: ['old@conference.example.org', '*@conference.example.org'] } }, want);
-    assert.deepEqual(r.config.policy.rooms, ['old@conference.example.org', '*@conference.example.org', ROOM]);
+    assert.deepEqual(r.config.policy?.rooms, ['old@conference.example.org', '*@conference.example.org', ROOM]);
     assert.match(r.conflicts.join(), /its workspace room.* is old@conference/);
     assert.deepEqual(completeAccount(r.config, want).added, []);
 });
@@ -359,7 +359,7 @@ test('new accounts get the owner the others have, with no --owner', () => {
 test("an agent's account is never taken for the user's own, nor its JID for the owner's", () => {
     const old = { jid: 'old-tab-1@example.org', owner: 'me@example.org', mode: 'bot', websocket_url: ME.websocket_url };
     const tab = { ...old, ...agent('kitt'), jid: 'webshop-tab-1@example.org' };
-    const cases = [
+    const cases: [Record<string, object>, string[], RegExp][] = [
         [{ 'old-tab-1': old }, [], /your own converse account isn't set up/],
         [{ me: ME, 'webshop-tab-1': tab }, ['--as', 'webshop-tab-1'], /"webshop-tab-1" is an agent's account/],
         [{ me: ME }, ['--owner', 'bender@example.org'], /the owner can't be bender@example\.org/],
@@ -449,7 +449,7 @@ test('without invites the accounts are left to register by hand, for no agent, u
     ok(r);
     assert.match(r.stderr, /bender: couldn't register bender@example\.org: .*no invites for you/);
     assert.deepEqual(r.stdout.match(/register --account \S+/g), ['register --account bender', 'register --account gizmo']);
-    assert.equal(h.calls().match(/^invites create/gm).length, 1);
+    assert.equal(h.calls().match(/^invites create/gm)?.length, 1);
     const unfinished = join(h.home, 'state/unfinished');
     assert.equal(readdirSync(unfinished).length, 2);
     // The user registers them.
@@ -458,7 +458,7 @@ test('without invites the accounts are left to register by hand, for no agent, u
     ok(again);
     assert.match(again.stdout, /Registered bender, gizmo\./);
     assert.deepEqual(readdirSync(unfinished), []);
-    assert.equal(h.calls().match(/^invites create/gm).length, 1);
+    assert.equal(h.calls().match(/^invites create/gm)?.length, 1);
 });
 
 test('an account that runs is not taken for unregistered when the keyring is locked', () => {
@@ -496,7 +496,7 @@ test('an account of the user in the config that is null counts as not set, and o
     const h = newHome();
     ok(h.setup(1));
     const config = read(h.config);
-    const set = (owner_account) => write(h.config, { ...config, workspaces: { Webshop: { ...config.workspaces.Webshop, owner_account } } });
+    const set = (owner_account: unknown) => write(h.config, { ...config, workspaces: { Webshop: { ...config.workspaces.Webshop, owner_account } } });
     set(null);
     ok(h.setup(1, '--as', 'me'));
     assert.equal(read(h.config).workspaces.Webshop.owner_account, 'me');

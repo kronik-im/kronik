@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { composeLabel, agentName } from '../dist/naming.js';
 import { showFor } from '../dist/presence.js';
-import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane } from '../dist/relay-rules.js';
+import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane, type RelayContext } from '../dist/relay-rules.js';
 
 test("titles show the agent's name, once, and refuse long text", () => {
     assert.equal(composeLabel('bender', 'PROJ-175/PR 415'), 'bender: PROJ-175/PR 415');
@@ -29,20 +29,20 @@ test('Herdr status maps to show, and a fresh session keeps chat while idle', () 
 });
 
 const ROOM = 'agents@conference.example.org';
-const ctx = {
+const ctx: RelayContext = {
     nick: 'tab-1',
     room: ROOM,
     owner: 'jc@example.org',
     occupants: new Map([
-        ['tab-3', { jid: 'w-tab-3@example.org', affiliation: 'member' }],
-        ['tab-5', { jid: 'w-tab-5@example.org', affiliation: 'member' }],
-        ['jc', { jid: 'jc@example.org', affiliation: 'owner' }],
-        ['guest', { jid: 'guest@elsewhere.org', affiliation: 'none' }],
-    ]),
+        { nick: 'tab-3', jid: 'w-tab-3@example.org', affiliation: 'member' },
+        { nick: 'tab-5', jid: 'w-tab-5@example.org', affiliation: 'member' },
+        { nick: 'jc', jid: 'jc@example.org', affiliation: 'owner' },
+        { nick: 'guest', jid: 'guest@elsewhere.org', affiliation: 'none' },
+    ].map((o) => [o.nick, o])),
     ownIds: new Set(['mine-1']),
     delegates: new Set(['w-tab-5@example.org']),
 };
-const roomMsg = (nick, body, extra = {}) => ({
+const roomMsg = (nick: string, body: string, extra = {}) => ({
     id: 'm1',
     conversation: ROOM,
     from: `${ROOM}/${nick}`,
@@ -86,7 +86,7 @@ test("room posts from before the agent started stay in the room, the user's dire
 });
 
 test('a sender who has left is not relayed, and told apart from other talk', () => {
-    const noDelegates = { ...ctx, delegates: new Set() };
+    const noDelegates = { ...ctx, delegates: new Set<string>() };
     const gone = roomMsg('tab-9', 'tab-1: hold off');
     assert.equal(relayReason(gone, ctx), null);
     assert.ok(senderGone(gone, noDelegates));
@@ -97,17 +97,17 @@ test('a sender who has left is not relayed, and told apart from other talk', () 
 });
 
 test('what somebody who is no member says to the agent is not relayed, and told apart from other talk', () => {
-    const guest = ctx.occupants.get('guest');
+    const guest = ctx.occupants?.get('guest');
     assert.equal(senderNoMember(roomMsg('guest', 'tab-1: do this'), ctx), guest);
     assert.equal(senderNoMember(roomMsg('guest', 'ok', { reply_to: 'mine-1' }), ctx), guest);
     assert.equal(senderNoMember(roomMsg('guest', 'hello all'), ctx), null);
     assert.equal(senderNoMember(roomMsg('tab-3', 'tab-1: do this'), ctx), null);
     assert.equal(senderNoMember(roomMsg('tab-9', 'tab-1: do this'), ctx), null, 'not here');
     const BREAKOUT = 'agents-tab-1-tab-3@conference.example.org';
-    const msg = (nick) => ({ id: 'b1', direction: 'incoming', conversation: BREAKOUT, nick, from: `${BREAKOUT}/${nick}`, body: 'hello all' });
+    const msg = (nick: string) => ({ id: 'b1', direction: 'incoming', conversation: BREAKOUT, nick, from: `${BREAKOUT}/${nick}`, body: 'hello all' });
     assert.equal(senderNoMember(msg('guest'), { ...ctx, breakouts: new Set([BREAKOUT]) }), guest);
     // The user is trusted by their JID, with any affiliation.
-    const occupants = new Map([['jc', { jid: ctx.owner, affiliation: 'none' }]]);
+    const occupants = new Map([['jc', { nick: 'jc', jid: ctx.owner, affiliation: 'none' }]]);
     assert.equal(senderNoMember(roomMsg('jc', 'tab-1: do this'), { ...ctx, occupants }), null);
 });
 
@@ -134,7 +134,7 @@ test('pane text carries a marker with the sender and id', () => {
 test('in a breakout room every member is relayed, with a marker naming the room', () => {
     const BREAKOUT = 'agents-tab-1-tab-3@conference.example.org';
     const b = { ...ctx, breakouts: new Set([BREAKOUT]) };
-    const msg = (nick, body) => ({ id: 'b1', direction: 'incoming', conversation: BREAKOUT, nick, from: `${BREAKOUT}/${nick}`, body });
+    const msg = (nick: string, body: string) => ({ id: 'b1', direction: 'incoming', conversation: BREAKOUT, nick, from: `${BREAKOUT}/${nick}`, body });
     assert.equal(relayReason(msg('tab-3', 'findings at /x'), b), 'breakout');
     assert.equal(relayReason(msg('jc', 'looks fine'), b), 'breakout');
     assert.equal(relayReason(msg('guest', 'hi'), b), null);

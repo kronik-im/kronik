@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const { accountConfig, visibleAccounts, setPresence } = await import('../dist/converse.js');
 
 // A scratch dir for one test, removed after it.
-const withDir = (fn) => {
+const withDir = (fn: (dir: string) => void) => {
     const dir = mkdtempSync(join(tmpdir(), 'kronik-converse-'));
     try {
         return fn(dir);
@@ -17,14 +17,14 @@ const withDir = (fn) => {
 };
 
 // A stand-in converse: a shell script with this body.
-const fakeConverse = (dir, body) => {
+const fakeConverse = (dir: string, body: string) => {
     const bin = join(dir, 'converse');
     writeFileSync(bin, `#!/bin/sh\n${body}\n`);
     chmodSync(bin, 0o755);
     return bin;
 };
 
-const withEnv = (env, fn) => {
+const withEnv = (env: NodeJS.ProcessEnv, fn: () => void) => {
     const saved = { ...process.env };
     Object.assign(process.env, env);
     try {
@@ -80,7 +80,7 @@ test('with only a socket, an unreadable config gives its own account from the en
         writeFileSync(config, '{}');
         chmodSync(config, 0o000);
         const listed = [{ name: 'ws-tab-3', config, jid: 'ws-tab-3@example.org' }];
-        withEnv(SOCKET_ONLY, () => assert.equal(accountConfig('ws-tab-3', listed).room, 'ws@conference.example.org'));
+        withEnv(SOCKET_ONLY, () => assert.equal(accountConfig('ws-tab-3', listed)?.room, 'ws@conference.example.org'));
         withEnv({ ...SOCKET_ONLY, CONVERSE_SOCKET: '' }, () => assert.throws(() => accountConfig('ws-tab-3', listed)));
     }));
 
@@ -122,9 +122,9 @@ test('presence without text leaves the message to the daemon, and empty text cle
 test('the workspace room is the first one listed that is not a pattern', () => {
     withDir((dir) => {
         const config = join(dir, 'account.json');
-        const room = (rooms) => {
+        const room = (rooms: string[]) => {
             writeFileSync(config, JSON.stringify({ policy: { rooms } }));
-            return accountConfig('ws-tab-1', [{ name: 'ws-tab-1', config }]).room;
+            return accountConfig('ws-tab-1', [{ name: 'ws-tab-1', config }])?.room;
         };
         assert.equal(room(['ws-*@c.org', 'ws@c.org']), 'ws@c.org');
         assert.equal(room(['ws@c.org', 'ws-*@c.org']), 'ws@c.org');

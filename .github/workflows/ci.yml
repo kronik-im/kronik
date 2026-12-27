@@ -47,11 +47,15 @@ jobs:
       # Compiles too, and fails on a type error.
       - run: npm ci
 
+      - name: Type check of the tests
+        run: npx tsc -p test
+
       - name: Node tests
         env:
-          KRONIK_TEST_DOCKER: '1' # For test/docker-live.test.js.
+          KRONIK_TEST_DOCKER: '1' # For test/docker-live.test.ts.
+        # The flag is for Node 22.15. Later ones run .ts files without it.
         run: >-
-          node --test
+          node --experimental-strip-types --test
           --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/tests.tap"
 
