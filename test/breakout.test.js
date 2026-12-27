@@ -19,11 +19,11 @@ writeFileSync(
 chmodSync(bin, 0o755);
 process.env.KRONIK_CONVERSE_BIN = bin;
 
-const { breakoutRoom, openBreakout, openNewBreakout, breakoutsOf, closeBreakouts, GRACE_MS } = await import('../src/breakout.js');
-const { VERBS, NOUNS, ADVERBS } = await import('../src/activity.js');
-const { nameList } = await import('../src/names.js');
-const { beginRun, endRuns } = await import('../src/runs.js');
-const { readState, writeState, recordFile, readRecords, removeRecord } = await import('../src/config.js');
+const { breakoutRoom, openBreakout, openNewBreakout, breakoutsOf, closeBreakouts, GRACE_MS } = await import('../dist/breakout.js');
+const { VERBS, NOUNS, ADVERBS } = await import('../dist/activity.js');
+const { nameList } = await import('../dist/names.js');
+const { beginRun, endRuns } = await import('../dist/runs.js');
+const { readState, writeState, recordFile, readRecords, removeRecord } = await import('../dist/config.js');
 const record = (jid) => readState(recordFile('breakouts', jid), null);
 const takeCalls = () => {
     const out = readFileSync(calls, 'utf8').trim().split('\n');
@@ -149,7 +149,7 @@ test('a room opened while others are closing is kept', () => {
     // relay waits for the server to close the first room.
     writeFileSync(
         other,
-        `import { writeState, recordFile } from ${JSON.stringify(new URL('../src/config.js', import.meta.url).href)};
+        `import { writeState, recordFile } from ${JSON.stringify(new URL('../dist/config.js', import.meta.url).href)};
         for (const jid of ['3-new@c.org']) writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: ${GRACE_MS} });`,
     );
     const stub = readFileSync(bin, 'utf8');

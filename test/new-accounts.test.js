@@ -143,7 +143,7 @@ function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
         handoff: (...args) => run(['handoff', '--no-worktree', '--note', 'go', ...args], { HERDR_PANE_ID: 'w1:p1' }),
         /** A module's code, run with new-accounts.js as `m`. Prints what it returns. */
         script: async (code) => {
-            const url = (f) => JSON.stringify(new URL(`../src/${f}.js`, import.meta.url));
+            const url = (f) => JSON.stringify(new URL(`../dist/${f}.js`, import.meta.url));
             const js = `import * as m from ${url('new-accounts')}; import { NoAccountError } from ${url('accounts')}; import { loadConfig } from ${url('config')}; import { listAccounts } from ${url('converse')};
                 console.log(JSON.stringify(await (async () => { ${code} })() ?? null));`;
             const r = await spawned(process.execPath, ['--input-type=module', '-e', js], { cwd: home, env });

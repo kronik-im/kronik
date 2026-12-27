@@ -9,12 +9,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { HARNESSES, workspaceKey } from '../src/srt/harness.js';
-import { Policy } from '../src/srt/policy.js';
-import { makeTmp } from '../src/srt/host.js';
-import { parseArgs } from '../src/srt/launch.js';
+import { HARNESSES, workspaceKey } from '../dist/srt/harness.js';
+import { Policy } from '../dist/srt/policy.js';
+import { makeTmp } from '../dist/srt/host.js';
+import { parseArgs } from '../dist/srt/launch.js';
 
-const launcher = new URL('../src/srt/launch.js', import.meta.url).pathname;
+const launcher = new URL('../dist/srt/launch.js', import.meta.url).pathname;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-srt-')));
 test.after(() => rmSync(root, { recursive: true, force: true }));
 

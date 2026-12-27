@@ -9,6 +9,15 @@ platforms = ["linux", "macos"]
 # the hooks work before `npm install -g kronik`; agents need that install for
 # the kronik command itself.
 
+# Compiling src/ to dist/ takes the dev dependencies. npm ci does it too (the
+# "prepare" script), but not for a user whose npm ignores scripts.
+# `herdr plugin link` doesn't run these.
+[[build]]
+command = ["npm", "ci", "--include=dev"]
+
+[[build]]
+command = ["npm", "run", "build"]
+
 [[startup]]
 command = ["node", "bin/kronik.js", "hook"]
 

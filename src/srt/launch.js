@@ -161,7 +161,7 @@ function writeStart({ policy, workspace, tmp }, argv) {
     return `exec /bin/sh ${quote(join(dir, 'start'))}`;
 }
 
-/** SRT, from Kronik's own install, or that of the `kronik` on PATH: Herdr installs the plugin without its dependencies. */
+/** SRT, from Kronik's own install, or that of the `kronik` on PATH, when a linked checkout has no dependencies. */
 async function loadSrt(env) {
     const name = '@anthropic-ai/sandbox-runtime';
     const want = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).dependencies[name];

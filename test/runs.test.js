@@ -10,8 +10,8 @@ const root = mkdtempSync(join(tmpdir(), 'kronik-runs-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 process.env.KRONIK_STATE_DIR = join(root, 'state');
 
-const { beginRun, ensureRuns, runSince, endRuns, recordDelegate, delegatesOf } = await import('../src/runs.js');
-const { enqueue, flush } = await import('../src/queue.js');
+const { beginRun, ensureRuns, runSince, endRuns, recordDelegate, delegatesOf } = await import('../dist/runs.js');
+const { enqueue, flush } = await import('../dist/queue.js');
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
 test('a new run forgets the earlier delegates and undelivered room posts, not direct messages', () => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { claudeDraft, undimmed } from '../src/relay.js';
+import { claudeDraft, undimmed } from '../dist/relay.js';
 
 // The bottom of Claude Code's screen, as `herdr pane read --ansi` gives it
 // (Claude Code 2.1.333).

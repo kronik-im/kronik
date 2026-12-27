@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { completeAccount, completeSpec } from '../src/account-files.js';
+import { completeAccount, completeSpec } from '../dist/account-files.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-setup-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));

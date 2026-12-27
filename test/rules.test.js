@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeLabel, agentName } from '../src/naming.js';
-import { showFor } from '../src/presence.js';
-import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane } from '../src/relay-rules.js';
+import { composeLabel, agentName } from '../dist/naming.js';
+import { showFor } from '../dist/presence.js';
+import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane } from '../dist/relay-rules.js';
 
 test("titles show the agent's name, once, and refuse long text", () => {
     assert.equal(composeLabel('bender', 'PROJ-175/PR 415'), 'bender: PROJ-175/PR 415');

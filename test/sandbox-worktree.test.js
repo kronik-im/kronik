@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { worktreeOption } from '../src/sandbox.js';
+import { worktreeOption } from '../dist/sandbox.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-worktree-')));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));

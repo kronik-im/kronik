@@ -75,12 +75,12 @@ script(
     else require('fs').appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { runHook } = await import('../src/hook.js');
-const { findEmptyTab, handoff } = await import('../src/handoff.js');
-const { refreshShared } = await import('../src/titles.js');
-const { allAgents, agentForPane, isVacated, noteStarted } = await import('../src/agents.js');
-const { renameOwnTab, ownTab } = await import('../src/status.js');
-const { writeState, readRecords, recordFile } = await import('../src/config.js');
+const { runHook } = await import('../dist/hook.js');
+const { findEmptyTab, handoff } = await import('../dist/handoff.js');
+const { refreshShared } = await import('../dist/titles.js');
+const { allAgents, agentForPane, isVacated, noteStarted } = await import('../dist/agents.js');
+const { renameOwnTab, ownTab } = await import('../dist/status.js');
+const { writeState, readRecords, recordFile } = await import('../dist/config.js');
 
 const pane = (pane_id, tab_id, agent = null) => ({ pane_id, tab_id, workspace_id: tab_id.split(':')[0], agent, agent_status: agent ? 'working' : 'unknown' });
 const world = () => JSON.parse(readFileSync(worldFile, 'utf8'));
@@ -439,7 +439,7 @@ test("a handoff with --split keeps the user's title, and one that fails frees th
 });
 
 test('--split uses a pane again that it opened, once its agent has exited, and no other', async () => {
-    const { findFreeSplit } = await import('../src/handoff.js');
+    const { findFreeSplit } = await import('../dist/handoff.js');
     start('w1:p1');
     await rename('w1:p1', 'PR 1');
     // This process's own pid, so that its jobs can be seen.

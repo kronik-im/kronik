@@ -14,12 +14,12 @@ process.env.KRONIK_CONFIG_DIR = join(root, 'config');
 process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 
 const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, LINE_TIMEOUT_MS } = await import(
-    '../src/relay-socket.js'
+    '../dist/relay-socket.js'
 );
-const { answerRequest, answerTabRequest, syncSockets } = await import('../src/relay.js');
-const { handoff, agentStarted, fromAgent, UsageError } = await import('../src/handoff.js');
-const { socketPath, writeState, recordFile, readRecords } = await import('../src/config.js');
-const { NoAccountError } = await import('../src/accounts.js');
+const { answerRequest, answerTabRequest, syncSockets } = await import('../dist/relay.js');
+const { handoff, agentStarted, fromAgent, UsageError } = await import('../dist/handoff.js');
+const { socketPath, writeState, recordFile, readRecords } = await import('../dist/config.js');
+const { NoAccountError } = await import('../dist/accounts.js');
 
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
@@ -449,8 +449,8 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     );
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
     // What an earlier agent in tab 2 left: its delegates, and a post it never got.
-    const { recordDelegate, delegatesOf, runSince } = await import('../src/runs.js');
-    const { enqueue, pending } = await import('../src/queue.js');
+    const { recordDelegate, delegatesOf, runSince } = await import('../dist/runs.js');
+    const { enqueue, pending } = await import('../dist/queue.js');
     recordDelegate('test-tab-2', 'test-tab-9');
     enqueue('test-tab-2', 'old', 'old', { postedAt: '2026-12-14T00:00:00.000Z' });
     // With a breakout room.
@@ -491,7 +491,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.equal(exited(), true);
 
     // And one refused before its launch in a tab that is reused.
-    const { noteStarted, markVacated } = await import('../src/agents.js');
+    const { noteStarted, markVacated } = await import('../dist/agents.js');
     noteStarted('w1:p2');
     markVacated('w1:p2', 'old');
     const reusable = { ...herdr };

@@ -10,9 +10,9 @@ import { PassThrough } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ask } from '../src/ask.js';
-import { installSkills } from '../src/skills.js';
-import { installHooks } from '../src/claude-hooks.js';
+import { ask } from '../dist/ask.js';
+import { installSkills } from '../dist/skills.js';
+import { installHooks } from '../dist/claude-hooks.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-harness-')));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));

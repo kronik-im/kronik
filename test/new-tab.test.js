@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkNewTab, tabProblems as problemsIn } from '../src/new-tab.js';
+import { checkNewTab, tabProblems as problemsIn } from '../dist/new-tab.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-new-tab-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -141,7 +141,7 @@ test('a Node that is too old or missing is reported, and what fails to run with 
 test('a link left behind by a removed Node version counts as missing', () => {
     const dir = mkdtempSync(join(root, 'link-'));
     symlinkSync(join(dir, 'gone'), join(dir, 'kronik'));
-    const probe = new URL('../src/tab-probe.js', import.meta.url).pathname;
+    const probe = new URL('../dist/tab-probe.js', import.meta.url).pathname;
     const out = join(dir, 'out');
     spawnSync(process.execPath, [probe, out, 'kronik'], { env: { PATH: dir } });
     assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')).commands, { kronik: { file: null } });
@@ -180,7 +180,7 @@ function silentHerdr(more = '') {
 }
 /** The check in a process of its own, to send signals to. */
 function checkIn(env) {
-    const module = new URL('../src/new-tab.js', import.meta.url).href;
+    const module = new URL('../dist/new-tab.js', import.meta.url).href;
     const child = spawn(process.execPath, ['--input-type=module', '-e', `await (await import(${JSON.stringify(module)})).checkNewTab()`], { env, stdio: 'ignore' });
     return { child, exited: new Promise((r) => child.on('exit', r)) };
 }

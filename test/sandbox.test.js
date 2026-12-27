@@ -5,9 +5,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cliSkill } from '../src/converse.js';
-import { under } from '../src/paths.js';
-import { BWRAP_READ_ONLY } from '../src/sandbox.js';
+import { cliSkill } from '../dist/converse.js';
+import { under } from '../dist/paths.js';
+import { BWRAP_READ_ONLY } from '../dist/sandbox.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-sandbox-'));
 const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
@@ -415,7 +415,7 @@ test('the backend is the block\'s, the workspace\'s before the top one\'s, and t
     const backend = (cfg, env = {}) => {
         // Through a stand-in Node and script, which show what would be started.
         const r = spawnSync(process.execPath, ['--input-type=module', '-e', `
-            import { sandboxCommand } from ${JSON.stringify(new URL('../src/sandbox.js', import.meta.url).href)};
+            import { sandboxCommand } from ${JSON.stringify(new URL('../dist/sandbox.js', import.meta.url).href)};
             try { const c = await sandboxCommand(['codex']); console.log(c.argv.slice(0, -1).at(-1).split('/').at(-1), c.env.HERDR_AGENT); } catch (e) { console.log(e.message); }`], {
             encoding: 'utf8',
             env: {
