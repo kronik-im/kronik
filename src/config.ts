@@ -115,7 +115,7 @@ function readRaw(file: string): { raw: JsonObject; workspaces: JsonObject } {
 }
 
 /** A workspace's entry. One that isn't an object has no settings. */
-const entryOf = (workspaces: JsonObject, key: string): JsonObject => {
+export const entryOf = (workspaces: JsonObject, key: string): JsonObject => {
     const entry = workspaces[key];
     return isObject(entry) ? entry : {};
 };

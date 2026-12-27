@@ -16,6 +16,7 @@ export interface AccountFile extends JsonObject {
     websocket_url?: string;
     mode?: string;
     nick?: string;
+    password?: unknown;
     policy?: JsonObject & { rooms?: string[] };
     rooms?: JsonObject;
 }

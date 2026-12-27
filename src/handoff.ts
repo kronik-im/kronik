@@ -16,34 +16,81 @@ import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath } from './config.js';
+import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath, type Config, type SandboxSettings, type WorkspaceSettings } from './config.js';
+import { codeOf, messageOf } from './json.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
-import { accountNamed, agentForAccount, ownPaneAgent, forgetSplit, isFreeSplit, isVacated, noteSplit, noteSplitFailed, noteStarted, panesInUse, titleOf } from './agents.js';
+import { accountNamed, agentForAccount, ownPaneAgent, forgetSplit, isFreeSplit, isVacated, noteSplit, noteSplitFailed, noteStarted, panesInUse, titleOf, type Agent } from './agents.js';
 import { nextAccount, withAccount } from './new-accounts.js';
 import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
 import { agentName, composeLabel, MAX_LABEL_TEXT } from './naming.js';
 import { breakoutRoom, openNewBreakout } from './breakout.js';
-import { HARNESSES as KNOWN, skillDirs } from './skills.js';
+import type { Params } from './relay-socket.js';
+import { HARNESSES, isHarness, skillDirs, type Harness } from './skills.js';
 import { giveTitle, noteTitle, refreshTitle } from './titles.js';
 
 export class UsageError extends Error {}
 
-const HARNESSES = Object.keys(KNOWN);
-const SPLITS = ['right', 'down'];
+const SPLITS = ['right', 'down'] as const;
+type Split = (typeof SPLITS)[number];
+
+/** What a handoff is asked for, by the command or through the relay. */
+export type HandoffOptions = Params<'handoff'>;
+/** The same, once {@link validate} has passed it. */
+type CheckedOptions = Omit<HandoffOptions, 'harness' | 'split'> & { harness?: Harness; split?: Split };
+
+type Accounts = readonly converse.Account[];
+
+/** Where a handoff is asked from. */
+export interface Origin {
+    config: Config;
+    workspace: herdr.Workspace;
+    ws: WorkspaceSettings;
+    accounts: Accounts;
+    /** The agent that asks. */
+    asker: Agent | null;
+    /** Its pane. */
+    paneId?: string;
+    /** The checkout to start from. */
+    cwd: string;
+    /** The asker may be sandboxed, and able to write to that checkout. */
+    untrusted?: boolean;
+}
+
+/** What a handoff did. The ids are null in a dry run that would open a new tab. */
+export interface HandoffResult {
+    tab: string;
+    tabId: string | null;
+    pane: string | null;
+    nick: string;
+    output: string;
+}
+
+/** A tab, and the id of the pane in it to use. */
+interface Spot {
+    tab: herdr.Tab;
+    pane: string;
+}
+
+/** The account a new agent gets: see {@link claimAccount}. */
+interface Claim {
+    account: string;
+    give: (paneId: string) => void;
+    release: () => void;
+}
 
 /** Quote an argument for a POSIX shell. */
-export const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+export const shq = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 
 /** How a prompt asks a harness to use a skill. */
-function skillRef(harness, name) {
+function skillRef(harness: Harness, name: string): string {
     if (harness === 'claude') return `/${name}`;
     if (harness === 'codex') return `$${name}`;
     return `the ${name} skill`;
 }
 
-function skillInstalled(harness, name, cwd) {
-    const roots = [...skillDirs(harness), ...KNOWN[harness].project.map((d) => join(cwd, d))];
+function skillInstalled(harness: Harness, name: string, cwd: string): boolean {
+    const roots = [...skillDirs(harness), ...HARNESSES[harness].project.map((d) => join(cwd, d))];
     return roots.some((r) => existsSync(join(r, name, 'SKILL.md')));
 }
 
@@ -54,7 +101,7 @@ function skillInstalled(harness, name, cwd) {
  * agent may have sent the reference, and it ends up in a command typed into a
  * host shell.
  */
-function parseRef(ref) {
+function parseRef(ref: string): { what: string; where: string; title: string; pr?: string } {
     const where = 'in the tracker or on GitHub';
     if (/^[A-Z][A-Z0-9]*-\d+$/.test(ref)) return { what: ref, where, title: ref };
     const pr = /^PR (\d+)$/.exec(ref)?.[1];
@@ -69,9 +116,9 @@ function parseRef(ref) {
     return { what: `GitHub issue ${number}${repo ? ` in ${repo}` : ''}`, where: 'on GitHub', title: number };
 }
 
-export function validate(opts) {
+export function validate(opts: HandoffOptions): asserts opts is CheckedOptions {
     const { ref, note = '', run: skill, auto, harness = 'claude', model, repo, resume, split } = opts;
-    if (split !== undefined && !SPLITS.includes(split)) throw new UsageError('--split must be right or down');
+    if (split !== undefined && !SPLITS.some((s) => s === split)) throw new UsageError('--split must be right or down');
     if (resume !== undefined) {
         // It's typed into a shell, like the note. Lowercase, as Claude writes
         // it: it finds no session by any other spelling.
@@ -84,7 +131,7 @@ export function validate(opts) {
         if (harness !== 'claude') throw new UsageError('--resume works only with claude');
     } else if (!ref && !note) throw new UsageError('give a ticket key, a PR or a GitHub issue (quote "#17"), or --note');
     const task = ref ? parseRef(ref) : null;
-    if (!HARNESSES.includes(harness)) throw new UsageError('--harness must be claude, codex or opencode');
+    if (!isHarness(harness)) throw new UsageError('--harness must be claude, codex or opencode');
     if (model && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*(\[[0-9a-z]+\])?$/.test(model)) {
         throw new UsageError(`"${model}" is not a model name`);
     }
@@ -106,10 +153,10 @@ export function validate(opts) {
 }
 
 /** Where a prompt tells the new agent it is. */
-const placeOf = (split) => (split ? 'a pane of this tab' : 'this tab');
+const placeOf = (split?: Split) => (split ? 'a pane of this tab' : 'this tab');
 
 /** The first message to a session that is resumed: what differs from what its transcript says. */
-export const resumePrompt = ({ sender, nick, account, split }) =>
+export const resumePrompt = ({ sender, nick, account, split }: { sender: string; nick: string; account: string; split?: Split }): string =>
     `This session was resumed in ${placeOf(split)} by ${sender}, using kronik handoff.` +
     ` Your name is now ${nick} and your XMPP account ${account}, whatever this session said before.` +
     ' Rename your tab and announce yourself, as the coordination skill describes.' +
@@ -117,7 +164,17 @@ export const resumePrompt = ({ sender, nick, account, split }) =>
     ' Then tell the user in short where this session left off, and wait for them.';
 
 /** The new agent's first prompt. */
-export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claude', sender, worktree = true, breakout, split }) {
+export function buildPrompt({
+    ref,
+    note = '',
+    run: skill,
+    auto,
+    harness = 'claude',
+    sender,
+    worktree = true,
+    breakout,
+    split,
+}: Omit<CheckedOptions, 'breakout'> & { sender: string; breakout?: string | null }): string {
     let hints = worktree
         ? ' Your worktree may be left from an earlier task, so start any new branch' +
           ' from an up to date default branch, not from the branch it is on.'
@@ -127,7 +184,7 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
             ` Talk with ${sender} in the breakout room ${breakout}, which Kronik has put you both in,` +
             ' and keep the workspace room for your status posts.';
     }
-    let p;
+    let p: string;
     if (ref) {
         const { what, where, pr } = parseRef(ref);
         p = `You were started in ${placeOf(split)} by ${sender}, using kronik handoff, to take ${what}.`;
@@ -158,11 +215,19 @@ export function buildPrompt({ ref, note = '', run: skill, auto, harness = 'claud
 }
 
 /** The argv that starts the agent. */
-export function agentCommand({ harness = 'claude', model, resume, prompt, worktreeName, worktreeDir, launcher }) {
-    const opts = [];
-    if (worktreeName) {
-        if (harness === 'claude') opts.push('--worktree', worktreeName);
-        else if (harness === 'codex') opts.push('--cd', worktreeDir);
+export function agentCommand({ harness = 'claude', model, resume, prompt, worktreeName, worktreeDir, launcher }: Pick<CheckedOptions, 'harness' | 'model' | 'resume'> & {
+    prompt: string;
+    /** For Claude, which makes the worktree itself. */
+    worktreeName?: string | null;
+    /** For the others. */
+    worktreeDir?: string | null;
+    launcher?: readonly string[] | null;
+}): string[] {
+    const opts: string[] = [];
+    if (harness === 'claude') {
+        if (worktreeName) opts.push('--worktree', worktreeName);
+    } else if (worktreeDir) {
+        if (harness === 'codex') opts.push('--cd', worktreeDir);
         else opts.push(worktreeDir);
     }
     if (resume) opts.push('--resume', resume);
@@ -174,7 +239,7 @@ export function agentCommand({ harness = 'claude', model, resume, prompt, worktr
 }
 
 /** Does dir look like a repo's main checkout (a .git directory), without running git? */
-function isMainCheckout(dir) {
+function isMainCheckout(dir: string): boolean {
     try {
         return lstatSync(join(dir, '.git')).isDirectory();
     } catch {
@@ -187,7 +252,7 @@ function isMainCheckout(dir) {
  * linked worktree, the checkout it was made from. A submodule, or a repo with
  * its git dir elsewhere, is its own main checkout.
  */
-function mainCheckout(cwd) {
+function mainCheckout(cwd: string): string {
     const [top, gitDir, common] = run('git', [
         '-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir',
     ]).trim().split('\n');
@@ -195,7 +260,7 @@ function mainCheckout(cwd) {
 }
 
 /** The real path of dir, or dir itself if it can't be read. */
-function real(dir) {
+function real(dir: string): string {
     try {
         return realpathSync(dir);
     } catch {
@@ -204,10 +269,11 @@ function real(dir) {
 }
 
 /** The main checkout that `dir`, a real path, is a linked worktree inside of, or null. Runs no git. */
-function worktreeOf(dir) {
+function worktreeOf(dir: string): string | null {
     const git = gitDirs(dir);
-    const main = git?.linked && git.top === dir ? dirname(git.common) : null;
-    return main && join(main, '.git') === git.common && under(dir, [main]) ? main : null;
+    if (!git?.linked || git.top !== dir) return null;
+    const main = dirname(git.common);
+    return join(main, '.git') === git.common && under(dir, [main]) ? main : null;
 }
 
 /**
@@ -216,7 +282,7 @@ function worktreeOf(dir) {
  * account, so that no later agent of that name shares the worktree with it.
  * Only the path counts: an agent could put a .git of its own further down.
  */
-function worktreeAccount(dir, { ws, accounts }) {
+function worktreeAccount(dir: string, { ws, accounts }: Pick<Origin, 'ws' | 'accounts'>): string | null {
     const name = /.*\/\.claude\/worktrees\/([^/]+)/.exec(dir)?.[1];
     return name ? accountNamed(name, { ws, accounts }) : null;
 }
@@ -235,12 +301,22 @@ function worktreeAccount(dir, { ws, accounts }) {
  * To resume a session (`resume`), it may also be a linked worktree inside such
  * a checkout, where most agents' sessions run.
  */
-export function repoDir(repo, { worktree, untrusted, panes, writable = [], readOnly = [], resume }) {
+export function repoDir(
+    repo: string,
+    { worktree, untrusted, panes, writable = [], readOnly = [], resume }: {
+        worktree: boolean;
+        untrusted?: boolean;
+        panes: readonly Pick<herdr.Pane, 'cwd'>[];
+        writable?: readonly string[];
+        readOnly?: readonly string[];
+        resume?: string;
+    },
+): string {
     const dir = real(normalize(repo)).replace(/(.)\/+$/, '$1');
     if (untrusted) {
         const main = (resume && worktreeOf(dir)) || dir;
         // The nearest of `dirs` that holds p, as the length of its path.
-        const nearest = (p, dirs) => Math.max(0, ...dirs.filter(isAbsolute).map(real).filter((d) => under(p, [d])).map((d) => d.length));
+        const nearest = (p: string, dirs: readonly string[]) => Math.max(0, ...dirs.filter(isAbsolute).map(real).filter((d) => under(p, [d])).map((d) => d.length));
         const rw = nearest(main, writable);
         const inside = rw > 0 && rw < main.length && nearest(main, readOnly) <= rw;
         // Not real(p.cwd): an agent could have put a link in that place.
@@ -263,7 +339,7 @@ export function repoDir(repo, { worktree, untrusted, panes, writable = [], readO
         try {
             st = statSync(dir);
         } catch (e) {
-            throw new UsageError(`--repo ${dir}: ${e.code === 'ENOENT' ? 'no such directory' : e.message}`);
+            throw new UsageError(`--repo ${dir}: ${codeOf(e) === 'ENOENT' ? 'no such directory' : messageOf(e)}`);
         }
         if (!st.isDirectory()) throw new UsageError(`--repo ${dir} is not a directory`);
         return dir;
@@ -271,12 +347,12 @@ export function repoDir(repo, { worktree, untrusted, panes, writable = [], readO
     try {
         return mainCheckout(dir);
     } catch (e) {
-        throw new UsageError(`--repo ${dir} isn't in a git checkout (${e.message})`);
+        throw new UsageError(`--repo ${dir} isn't in a git checkout (${messageOf(e)})`);
     }
 }
 
 /** Whether a workspace's agents start with `kronik sandbox`, not a launcher of the user's. */
-const usesBundledSandbox = (ws) => ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
+const usesBundledSandbox = (ws: Pick<WorkspaceSettings, 'launcher'>) => ws.launcher?.[0] === KRONIK_BIN && ws.launcher[1] === 'sandbox';
 
 /**
  * Check that Claude has a session of `dir` to resume, in the state directory
@@ -285,10 +361,10 @@ const usesBundledSandbox = (ws) => ws.launcher?.[0] === KRONIK_BIN && ws.launche
  * cut at 200 characters and with a hash after it when that is longer.
  * `sandboxed` is whether it will run in Kronik's sandbox, for the error.
  */
-export function checkSession(id, dir, env = process.env, { sandboxed = false } = {}) {
+export function checkSession(id: string, dir: string, env: NodeJS.ProcessEnv = process.env, { sandboxed = false } = {}): void {
     const state = env.CLAUDE_SANDBOX_HOME || env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const projects = join(state, 'projects');
-    let names = [];
+    let names: string[] = [];
     try {
         names = readdirSync(projects);
     } catch {
@@ -307,11 +383,11 @@ export function checkSession(id, dir, env = process.env, { sandboxed = false } =
 }
 
 /** The directories a workspace's sandbox settings make read-only. */
-const readOnlyDirs = ({ ref_dirs, project_root, env }) =>
-    [project_root, env.PROJECT_ROOT, ...ref_dirs, ...splitDirs(env.REF_DIRS), ...(env.RO_BINDS ?? '').split(':')].filter(Boolean);
+const readOnlyDirs = ({ ref_dirs, project_root, env }: SandboxSettings): string[] =>
+    [project_root, env.PROJECT_ROOT, ...ref_dirs, ...splitDirs(env.REF_DIRS), ...(env.RO_BINDS ?? '').split(':')].filter((d): d is string => Boolean(d));
 
 /** Make Claude's worktree layout for a harness that doesn't: .claude/worktrees/<name>. */
-function makeWorktree(repo, name) {
+function makeWorktree(repo: string, name: string): string {
     const dir = join(repo, '.claude/worktrees', name);
     if (existsSync(join(dir, '.git'))) return dir;
     const branch = `worktree-${name}`;
@@ -336,7 +412,7 @@ function makeWorktree(repo, name) {
 }
 
 /** Whether a pane's shell is at its prompt, with nothing running or suspended. */
-function atPrompt(paneId) {
+function atPrompt(paneId: string): boolean {
     try {
         return herdr.shellIdle(paneId, { stopped: 'strict' });
     } catch {
@@ -350,7 +426,7 @@ function atPrompt(paneId) {
  * (`vacated`), and the tab has no agent, and that pane is unfocused, at a bare
  * shell prompt that shows the agent gone, not suspended.
  */
-export function findEmptyTab(tabs, panes, vacated = isVacated, idle = atPrompt) {
+export function findEmptyTab(tabs: readonly herdr.Tab[], panes: readonly herdr.Pane[], vacated = isVacated, idle = atPrompt): Spot | null {
     for (const tab of tabs) {
         const own = panes.filter((p) => p.tab_id === tab.tab_id);
         if (own.some((p) => p.agent || hasUnseenAgent(p))) continue;
@@ -365,7 +441,7 @@ export function findEmptyTab(tabs, panes, vacated = isVacated, idle = atPrompt) 
  * An earlier --split opened it, the agent started there has exited (`free`), and
  * it is unfocused, at a bare shell prompt. Never one the user opened.
  */
-export function findFreeSplit(tab, panes, free = isFreeSplit, idle = atPrompt) {
+export function findFreeSplit(tab: herdr.Tab, panes: readonly herdr.Pane[], free = isFreeSplit, idle = atPrompt): Spot | null {
     const pane = panes.find(
         (p) => p.tab_id === tab.tab_id && !p.agent && !p.focused && free(p.pane_id) && !hasUnseenAgent(p) && idle(p.pane_id),
     );
@@ -373,13 +449,13 @@ export function findFreeSplit(tab, panes, free = isFreeSplit, idle = atPrompt) {
 }
 
 /** The exit code for an error from {@link handoff}. */
-export const exitCodeFor = (e) => (e instanceof UsageError ? 2 : e instanceof NoAccountError ? 3 : 1);
+export const exitCodeFor = (e: unknown): number => (e instanceof UsageError ? 2 : e instanceof NoAccountError ? 3 : 1);
 
 /**
  * Where a handoff is asked from, when it's this process's own pane: its
  * workspace, the asking agent (or null), the pane and the checkout to start from.
  */
-function fromHere() {
+function fromHere(): Origin {
     const workspaceId = herdr.ownWorkspaceId();
     if (!workspaceId) throw new Error('not in a Herdr workspace');
     const config = loadConfig();
@@ -405,7 +481,7 @@ function fromHere() {
  * checkout, its git config and hooks included, so `untrusted` says to run no
  * git there on the host.
  */
-export function fromAgent(account) {
+export function fromAgent(account: string): Origin {
     const config = loadConfig();
     const accounts = converse.listAccounts();
     const asker = agentForAccount(account, { config, accounts });
@@ -433,8 +509,8 @@ export function fromAgent(account) {
  * the requested harness. A custom launcher may hide the agent from Herdr,
  * so without an expected harness a pane still busy at the deadline counts.
  */
-export async function agentStarted(paneId, { harness, min = 2500, max = 30_000, every = 500 } = {}) {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function agentStarted(paneId: string, { harness, min = 2500, max = 30_000, every = 500 }: { harness?: Harness; min?: number; max?: number; every?: number } = {}): Promise<boolean | null> {
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const end = performance.now() + max;
     // The shell needs a moment to start the command at all.
     for (await sleep(Math.min(min, max)); ; await sleep(Math.min(every, end - performance.now()))) {
@@ -446,19 +522,16 @@ export async function agentStarted(paneId, { harness, min = 2500, max = 30_000, 
 }
 
 /**
- * Start an agent for a task. `from` says where the handoff is asked from
- * ({ config, workspace, ws, accounts, asker, paneId, cwd, untrusted }), or is a function that
- * returns it; by default it's this process's own pane. Returns what it did:
- * { tab, tabId, pane, nick, output }.
+ * Start an agent for a task. `from` says where the handoff is asked from, or
+ * is a function that returns it; by default it's this process's own pane.
  */
-export async function handoff(opts, from = fromHere) {
+export async function handoff(opts: HandoffOptions, from: Origin | (() => Origin) = fromHere): Promise<HandoffResult> {
     validate(opts);
     // A session is resumed where it ran, never in a new worktree.
-    if (opts.resume) opts = { ...opts, worktree: false };
-    return start(opts, typeof from === 'function' ? from() : from);
+    return start(opts.resume ? { ...opts, worktree: false } : opts, typeof from === 'function' ? from() : from);
 }
 
-async function start(opts, { config, workspace, ws, accounts, asker, paneId, cwd, untrusted }) {
+async function start(opts: CheckedOptions, { config, workspace, ws, accounts, asker, paneId, cwd, untrusted }: Origin): Promise<HandoffResult> {
     const since = Date.now();
     const { worktree = true, dryRun, resume } = opts;
     const tabs = herdr.listTabs(workspace.workspace_id);
@@ -482,16 +555,16 @@ async function start(opts, { config, workspace, ws, accounts, asker, paneId, cwd
     const only = resume ? worktreeAccount(cwd, { ws, accounts }) : null;
     // A pane keeps its account, so one that has another isn't used again here,
     // nor one whose account's config can't be read.
-    const usable = (id) => {
+    const usable = (id: string) => {
         const own = accountOfPane(id, ws, accounts);
         return (!only || own === only) && !(own && converse.accountRole(ws, own, accounts) === 'unreadable');
     };
     if (opts.split && !paneId) throw new UsageError('--split needs a Herdr pane to hand off from');
-    const beside = opts.split ? { pane: paneId, tab: herdr.getTab(herdr.getPane(paneId).tab_id) } : null;
+    const beside = opts.split && paneId ? { direction: opts.split, pane: paneId, tab: herdr.getTab(herdr.getPane(paneId).tab_id) } : null;
     const reuse = beside
         ? findFreeSplit(beside.tab, panes, (id) => isFreeSplit(id) && usable(id))
         : findEmptyTab(tabs, panes, (id, tab) => isVacated(id, tab) && usable(id));
-    let claim;
+    let claim: Claim;
     ({ result: claim, accounts } = await claimAccount(reuse?.pane ?? null, { config, ws, accounts, dryRun, only }));
     try {
         return await startAs(claim, opts, { workspace, ws, accounts, asker, cwd, untrusted, beside, reuse, since });
@@ -499,7 +572,7 @@ async function start(opts, { config, workspace, ws, accounts, asker, paneId, cwd
         try {
             claim.release();
         } catch (failed) {
-            console.error(`kronik: couldn't free the account ${claim.account}: ${failed.message}`);
+            console.error(`kronik: couldn't free the account ${claim.account}: ${messageOf(failed)}`);
         }
         throw e;
     }
@@ -511,8 +584,11 @@ async function start(opts, { config, workspace, ws, accounts, asker, paneId, cwd
  * before the launch, makes it a new pane's, and `release()` frees it if that
  * never came. A dry run takes none. `only` is the one account it may be, if set.
  */
-async function claimAccount(paneId, { config, ws, accounts, dryRun, only }) {
-    const claim = (accounts) => claimFrom(accounts, paneId, { ws, dryRun, only });
+async function claimAccount(
+    paneId: string | null,
+    { config, ws, accounts, dryRun, only }: Pick<Origin, 'config' | 'ws' | 'accounts'> & ClaimOptions,
+): Promise<{ result: Claim; accounts: Accounts }> {
+    const claim = (accounts: Accounts) => claimFrom(accounts, paneId, { ws, dryRun, only });
     if (!dryRun) return withAccount(claim, { config, ws, accounts });
     try {
         return { result: claim(accounts), accounts };
@@ -523,8 +599,14 @@ async function claimAccount(paneId, { config, ws, accounts, dryRun, only }) {
     }
 }
 
-function claimFrom(accounts, paneId, { ws, dryRun, only }) {
-    if (!dryRun && !paneId) {
+interface ClaimOptions {
+    dryRun?: boolean;
+    only: string | null;
+}
+
+function claimFrom(accounts: Accounts, paneId: string | null, { ws, dryRun, only }: Pick<Origin, 'ws'> & ClaimOptions): Claim {
+    if (dryRun) return { account: pickAccount(paneId, { ws, accounts, only }).account, give: () => {}, release: () => {} };
+    if (!paneId) {
         const r = reserveAccount({ ws, accounts, only });
         let given = false;
         return {
@@ -536,7 +618,6 @@ function claimFrom(accounts, paneId, { ws, dryRun, only }) {
             release: () => given || r.release(),
         };
     }
-    if (dryRun) return { account: pickAccount(paneId, { ws, accounts, only }).account, give: () => {}, release: () => {} };
     const startedAt = Date.now();
     const account = assignAccount(paneId, { ws, accounts, only, now: startedAt });
     let given = false;
@@ -550,14 +631,29 @@ function claimFrom(accounts, paneId, { ws, dryRun, only }) {
     };
 }
 
-async function startAs({ account, give }, opts, { workspace, ws, accounts, asker, cwd, untrusted, beside, reuse, since }) {
+interface StartOptions extends Omit<Origin, 'config' | 'paneId'> {
+    /** With --split: the asker's pane and tab, and where the new pane goes. */
+    beside: (Spot & { direction: Split }) | null;
+    /** The pane to use again, if there is one. */
+    reuse: Spot | null;
+    /** When the handoff began, in ms. */
+    since: number;
+}
+
+async function startAs(
+    { account, give }: Claim,
+    opts: CheckedOptions,
+    { workspace, ws, accounts, asker, cwd, untrusted, beside, reuse, since }: StartOptions,
+): Promise<HandoffResult> {
     const { harness = 'claude', worktree = true, dryRun } = opts;
     const sender = asker?.nick ?? 'another agent';
     const cfg = converse.accountConfig(account, accounts);
-    const nick = agentName(account, cfg.nick);
-    if (opts.breakout && !(asker && cfg.room)) {
+    const nick = agentName(account, cfg?.nick);
+    if (!cfg || !nick) throw new Error(`the converse account ${account} has no name for an agent any more`);
+    const talk = opts.breakout && asker?.nick && cfg.room ? { room: cfg.room, asker: { account: asker.account, nick: asker.nick } } : null;
+    if (opts.breakout && !talk) {
         throw new UsageError(
-            asker ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',
+            asker?.nick ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',
         );
     }
     const env = {
@@ -587,12 +683,12 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
     }
     const repo = worktree && !untrusted ? mainCheckout(cwd) : cwd;
     const worktreeName = worktree ? nick : null;
-    const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', worktreeName) : null;
+    const worktreeDir = worktree && harness !== 'claude' ? join(repo, '.claude/worktrees', nick) : null;
     const title = opts.ref && parseRef(opts.ref).title;
     const label = title && title.length <= MAX_LABEL_TEXT ? composeLabel(nick, title) : nick;
     // On the command, not in a new tab's env: the tab's shell outlives the
     // agent, and the account may be another pane's by then.
-    const commandLineFor = (breakout) => {
+    const commandLineFor = (breakout: string | null) => {
         const prompt = opts.resume ? resumePrompt({ sender, nick, account, split: opts.split }) : buildPrompt({ ...opts, harness, sender, worktree, breakout });
         const argv = agentCommand({ ...opts, harness, prompt, worktreeName, worktreeDir, launcher: ws.launcher });
         return ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv].map(shq).join(' ');
@@ -600,11 +696,11 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
 
     if (dryRun) {
         // An example: a real handoff picks the name as it opens the room.
-        const breakout = opts.breakout ? breakoutRoom(cfg.room, asker.nick, nick) : null;
+        const breakout = talk ? breakoutRoom(talk.room, talk.asker.nick, nick) : null;
         const where = reuse
             ? `use tab "${reuse.tab.label}" (${reuse.tab.tab_id}), pane ${reuse.pane}`
             : beside
-              ? `split pane ${beside.pane} (${opts.split}) of tab "${beside.tab.label}" (${beside.tab.tab_id})`
+              ? `split pane ${beside.pane} (${beside.direction}) of tab "${beside.tab.label}" (${beside.tab.tab_id})`
               : `open tab "${label}"`;
         const tab = (reuse ?? beside)?.tab;
         return {
@@ -617,28 +713,29 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
                 `${breakout ? `, open the breakout room ${breakout}` : ''} and run:\n  ${commandLineFor(breakout)}`,
         };
     }
-    let breakout = null;
-    if (opts.breakout) {
+    let breakout: string | null = null;
+    if (talk) {
         const jid = accounts.find((a) => a.name === account)?.jid;
         if (!jid) throw new Error(`the converse accounts don't say what ${account}'s JID is, so it can't join a breakout room`);
-        let opened;
+        let opened: Awaited<ReturnType<typeof openNewBreakout>>;
         try {
-            opened = await openNewBreakout({ room: cfg.room, asker, agent: { account, nick, jid }, owner: cfg.owner, about: opts.ref });
+            opened = await openNewBreakout({ ...talk, agent: { account, nick, jid }, owner: cfg.owner, about: opts.ref });
         } catch (e) {
-            throw new Error(`couldn't open the breakout room ${e.message}`);
+            throw new Error(`couldn't open the breakout room ${messageOf(e)}`);
         }
         breakout = opened.jid;
         if (opened.inviteError) console.error(`kronik: the user wasn't invited to ${breakout}: ${opened.inviteError}`);
     }
     const commandLine = commandLineFor(breakout);
-    if (worktreeDir) makeWorktree(repo, worktreeName);
-    let tab, pane;
+    if (worktreeDir) makeWorktree(repo, nick);
+    let tab: herdr.Tab;
+    let pane: Pick<herdr.Pane, 'pane_id'>;
     // Making an account or a breakout room takes a while, in which the user may
     // have moved the asker's pane, also to another workspace.
     if (beside) {
         const now = herdr.getPane(beside.pane);
         if (now.workspace_id !== workspace.workspace_id) throw new Error('the pane to split moved to another workspace while this handoff started; try again');
-        beside = { pane: now.pane_id, tab: herdr.getTab(now.tab_id) };
+        beside = { ...beside, pane: now.pane_id, tab: herdr.getTab(now.tab_id) };
     }
     // No agent runs there after all. The caller has an error to throw, which
     // a failure here mustn't replace.
@@ -648,25 +745,25 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
             noteExited(pane.pane_id);
             if (beside) noteSplitFailed(pane.pane_id);
         } catch (e) {
-            console.error(`kronik: couldn't note that no agent runs in the tab: ${e.message}`);
+            console.error(`kronik: couldn't note that no agent runs in the tab: ${messageOf(e)}`);
         }
     };
     // Before the agent is launched, so that Herdr detecting it doesn't start
     // a later run, which would leave out what is sent to it until then.
-    const launch = (command) => {
+    const launch = (command: string) => {
         // Not after: the agent may have renamed its tab by then.
         noteTitle(pane.pane_id, label);
         try {
             beginRun(account, { pane: pane.pane_id, tab: tab.tab_id, since });
         } catch (e) {
-            console.error(`kronik: couldn't note when the agent started: ${e.message}`);
+            console.error(`kronik: couldn't note when the agent started: ${messageOf(e)}`);
         }
         // In the asker's tab, only another --split may use the pane again.
         // Noted now, so that the hook for the agent's exit always finds it.
         try {
             if (beside) noteSplit(pane.pane_id);
         } catch (e) {
-            console.error(`kronik: couldn't note that --split opened the pane: ${e.message}`);
+            console.error(`kronik: couldn't note that --split opened the pane: ${messageOf(e)}`);
         }
         try {
             herdr.runInPane(pane.pane_id, command);
@@ -702,7 +799,7 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
         launch(`cd ${shq(repo)} && ${commandLine}`);
     } else if (beside) {
         tab = beside.tab;
-        pane = herdr.splitPane(beside.pane, { direction: opts.split, cwd: repo });
+        pane = herdr.splitPane(beside.pane, { direction: beside.direction, cwd: repo });
         try {
             give(pane.pane_id);
         } catch (e) {
@@ -736,13 +833,13 @@ async function startAs({ account, give }, opts, { workspace, ws, accounts, asker
             tab = herdr.getTab(tab.tab_id);
         }
     } catch (e) {
-        console.error(`kronik: the handoff worked, but the tab couldn't be renamed: ${e.message}`);
+        console.error(`kronik: the handoff worked, but the tab couldn't be renamed: ${messageOf(e)}`);
     }
     try {
         recordDelegate(asker?.account, account);
         if (!beside) noteStarted(pane.pane_id);
     } catch (e) {
-        console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${e.message}`);
+        console.error(`kronik: the handoff worked, but Kronik couldn't note it: ${messageOf(e)}`);
     }
     return {
         tab: tab.label ?? label,

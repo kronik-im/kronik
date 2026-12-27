@@ -13,26 +13,43 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import { shq } from './handoff.js';
+import { codeOf, messageOf } from './json.js';
 
-const PACKAGES = { kronik: 'kronik', converse: '@converse/cli' };
+const PACKAGES: Record<string, string> = { kronik: 'kronik', converse: '@converse/cli' };
 const PROBE = fileURLToPath(new URL('tab-probe.js', import.meta.url));
-const NEEDS = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).engines.node.replace('>=', '');
+const NEEDS: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).engines.node.replace('>=', '');
+
+/** A command, as the probe found it: where, and its version, or the error it gives instead. */
+interface Look {
+    file: string | null;
+    version?: string;
+    error?: string;
+}
+
+/** What tab-probe.js writes. */
+interface Found {
+    path: string;
+    node: Look;
+    commands: Record<string, Look>;
+}
+
+type Opener = NonNullable<ReturnType<typeof herdr.newTabOpener>>;
 
 /** Run the probe in a new tab, which `open` types a command line into. Returns what tab-probe.js found. */
-async function probe(open, timeout) {
+async function probe(open: Opener['open'], timeout: number): Promise<Found> {
     const dir = mkdtempSync(join(tmpdir(), 'kronik-tab-'));
-    let close;
+    let close: (() => void) | undefined;
     const cleanUp = () => {
         close?.();
         rmSync(dir, { recursive: true, force: true });
     };
     // Ctrl-C while it waits must not leave the tab open.
-    const signals = { SIGINT: 130, SIGTERM: 143 };
-    const stop = (signal) => {
+    const signals = new Map<NodeJS.Signals, number>([['SIGINT', 130], ['SIGTERM', 143]]);
+    const stop = (signal: NodeJS.Signals) => {
         cleanUp();
-        process.exit(signals[signal]);
+        process.exit(signals.get(signal));
     };
-    for (const signal of Object.keys(signals)) process.on(signal, stop);
+    for (const signal of signals.keys()) process.on(signal, stop);
     try {
         const out = join(dir, 'found.json');
         // The space keeps it out of the history of most shells.
@@ -42,7 +59,7 @@ async function probe(open, timeout) {
             try {
                 return JSON.parse(readFileSync(out, 'utf8'));
             } catch (e) {
-                if (e.code !== 'ENOENT') throw e;
+                if (codeOf(e) !== 'ENOENT') throw e;
             }
         }
         throw new Error(`its shell gave no answer in ${timeout / 1000}s`);
@@ -50,19 +67,19 @@ async function probe(open, timeout) {
         // A signal that came while `open` blocked gets its turn first. Node
         // reads it as it polls, which only the second is sure to come after.
         for (let i = 0; i < 2; i++) await new Promise(setImmediate);
-        for (const signal of Object.keys(signals)) process.off(signal, stop);
+        for (const signal of signals.keys()) process.off(signal, stop);
         cleanUp();
     }
 }
 
-const older = (version, than) => {
+const older = (version: string, than: string) => {
     const [a, b] = [version.replace(/^v/, ''), than].map((v) => v.split('.').map(Number));
     return a[0] !== b[0] ? a[0] < b[0] : a[1] < (b[1] ?? 0);
 };
 
 /** What is wrong with what the probe found in a new tab, which the user knows as a `kind`, each with its fix. */
-export function tabProblems({ path, node, commands }, kind, home = homedir()) {
-    const problems = [];
+export function tabProblems({ path, node, commands }: Found, kind: string, home = homedir()): string[] {
+    const problems: string[] = [];
     // First, since the npm that installs the commands comes with it.
     const badNode = !node.version || older(node.version, NEEDS);
     if (badNode) {
@@ -93,7 +110,7 @@ export function tabProblems({ path, node, commands }, kind, home = homedir()) {
  * Returns { problems, hint, ok }, where the hint is how the user can check it
  * without that, which is no problem, and `ok` whether it was checked and is good.
  */
-export async function checkNewTab({ timeout = 20_000 } = {}) {
+export async function checkNewTab({ timeout = 20_000 } = {}): Promise<{ problems: string[]; hint?: string; ok: boolean }> {
     const names = Object.keys(PACKAGES);
     const opener = herdr.newTabOpener();
     const hint =
@@ -104,6 +121,6 @@ export async function checkNewTab({ timeout = 20_000 } = {}) {
         const problems = tabProblems(await probe(opener.open, timeout), opener.kind);
         return { problems, ok: !problems.length };
     } catch (e) {
-        return { problems: [`couldn't check a new ${opener.kind}: ${e.message}`], hint, ok: false };
+        return { problems: [`couldn't check a new ${opener.kind}: ${messageOf(e)}`], hint, ok: false };
     }
 }
