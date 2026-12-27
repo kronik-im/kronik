@@ -5,7 +5,6 @@
     "include": ["."],
     "compilerOptions": {
         "rootDir": "..",
-        "allowJs": false,
         "noEmit": true
     }
 }
