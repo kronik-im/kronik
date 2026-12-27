@@ -7,20 +7,20 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkNewTab, tabProblems as problemsIn } from '../dist/new-tab.js';
+import { checkNewTab, tabProblems as problemsIn, type Found } from '../dist/new-tab.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-new-tab-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
 
-const script = (file, body) => {
+const script = (file: string, body: string) => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, `#!/bin/sh\n${body}\n`);
     chmodSync(file, 0o755);
 };
 
 /** Run `kronik setup Webshop` where new tabs have the commands in `tab`, and this shell has them all. `claude` is Claude Code's settings, if it's there, with the hooks on. */
-function setup(tab, { herdr = '', env = {}, claude } = {}) {
+function setup(tab: Record<string, string>, { herdr = '', env = {}, claude }: { herdr?: string; env?: NodeJS.ProcessEnv; claude?: object } = {}) {
     const home = mkdtempSync(join(root, 'home-'));
     const [here, there] = [join(home, 'here'), join(home, '.local/bin')];
     mkdirSync(there, { recursive: true });
@@ -67,7 +67,7 @@ test('setup says nothing when a new Herdr tab finds both commands, and closes th
     assert.match(calls, /tab create[^]*pane run w1:p9[^]*tab close w1:t9/);
 });
 
-const agentHook = (name) => [{ hooks: [{ type: 'command', command: `node ${new URL(`../agent-hooks/${name}.mjs`, import.meta.url).pathname}` }] }];
+const agentHook = (name: string) => [{ hooks: [{ type: 'command', command: `node ${new URL(`../agent-hooks/${name}.mjs`, import.meta.url).pathname}` }] }];
 const HOOKED = { hooks: { SessionStart: agentHook('session-start'), PostToolUse: agentHook('tab-reminder') } };
 const TAB = { node: NODE, kronik: OK, converse: OK };
 
@@ -78,7 +78,7 @@ test('setup ends by saying that all is in order', () => {
 });
 
 test('the last line leaves out a part with a problem, and one that was not checked', () => {
-    const last = (...args) => setup(...args).stdout.trimEnd().split('\n').at(-1);
+    const last = (...args: Parameters<typeof setup>) => setup(...args).stdout.trimEnd().split('\n').at(-1);
     assert.equal(last({ node: NODE }, { claude: HOOKED }), 'Skills and hooks: all in order.');
     assert.equal(last({}, { claude: HOOKED, herdr: 'exit 1' }), 'Skills and hooks: all in order.');
     assert.equal(last(TAB, { claude: { ...HOOKED, disableAllHooks: true } }), 'Skills and new tabs: all in order.');
@@ -114,8 +114,8 @@ test('a tab that Herdr fails to open is reported, with how to check by hand', ()
     assert.match(stdout, /in a new Herdr tab: node/);
 });
 
-const tabProblems = (what, home) => problemsIn(what, 'Herdr tab', home);
-const found = (more) => ({
+const tabProblems = (what: Found, home?: string) => problemsIn(what, 'Herdr tab', home);
+const found = (more: Partial<Found> = {}): Found => ({
     path: '/usr/bin',
     node: { file: '/usr/bin/node', version: 'v24.1.0' },
     commands: { kronik: { file: '/usr/bin/kronik', version: '1' }, converse: { file: '/usr/bin/converse', version: '1' } },
@@ -129,7 +129,7 @@ test('without ~/.local/bin on its PATH, the fix is to install under the Node of 
 });
 
 test('a Node that is too old or missing is reported, and what fails to run with a good one', () => {
-    const node = (version) => tabProblems(found({ node: { file: '/usr/bin/node', version } }));
+    const node = (version: string) => tabProblems(found({ node: { file: '/usr/bin/node', version } }));
     for (const good of ['v22.15.0', 'v22.16.1', 'v26.0.0']) assert.deepEqual(node(good), []);
     for (const old of ['v18.20.0', 'v22.14.9']) assert.match(node(old).join(), new RegExp(`has Node ${old.slice(1)}, and Kronik needs 22\\.15 or later`));
     assert.match(tabProblems(found({ node: { file: null } })).join(), /finds no Node/);
@@ -174,17 +174,17 @@ function silentHerdr(more = '') {
         "tab create") echo '{"result":{"tab":{"tab_id":"w1:t9","workspace_id":"w1","label":"Kronik"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}';;
         esac`,
     );
-    const env = { ...process.env, HERDR_BIN_PATH: join(dir, 'herdr'), TMPDIR: dir };
+    const env: NodeJS.ProcessEnv = { ...process.env, HERDR_BIN_PATH: join(dir, 'herdr'), TMPDIR: dir };
     delete env.HERDR_ENV;
     return { dir, env, calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8') : '') };
 }
 /** The check in a process of its own, to send signals to. */
-function checkIn(env) {
+function checkIn(env: NodeJS.ProcessEnv) {
     const module = new URL('../dist/new-tab.js', import.meta.url).href;
     const child = spawn(process.execPath, ['--input-type=module', '-e', `await (await import(${JSON.stringify(module)})).checkNewTab()`], { env, stdio: 'ignore' });
     return { child, exited: new Promise((r) => child.on('exit', r)) };
 }
-const leftovers = (dir) => readdirSync(dir).filter((f) => f.startsWith('kronik-tab-'));
+const leftovers = (dir: string) => readdirSync(dir).filter((f) => f.startsWith('kronik-tab-'));
 
 test('a tab whose shell never answers is closed, and reported with how to check by hand', async (t) => {
     const { dir, env, calls } = silentHerdr();
@@ -193,7 +193,7 @@ test('a tab whose shell never answers is closed, and reported with how to check 
     process.env = env;
     const { problems, hint } = await checkNewTab({ timeout: 300 });
     assert.match(problems.join(), /couldn't check a new Herdr tab: its shell gave no answer in 0\.3s/);
-    assert.match(hint, /in a new Herdr tab: node/);
+    assert.match(hint!, /in a new Herdr tab: node/);
     assert.match(calls(), /tab close w1:t9/);
     assert.deepEqual(leftovers(dir), []);
 });

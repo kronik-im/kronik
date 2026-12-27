@@ -32,8 +32,8 @@ test('a record replaced since it was read is not removed', () => {
 
 test('processes that note handoffs at once lose none', async () => {
     const runs = new URL('../dist/runs.js', import.meta.url).href;
-    const writer = (p) =>
-        new Promise((resolve, reject) => {
+    const writer = (p: number) =>
+        new Promise<void>((resolve, reject) => {
             const code = `const { recordDelegate } = await import(${JSON.stringify(runs)});
                 for (let i = 0; i < 50; i++) recordDelegate('a-tab-1', 'tab-${p}-' + i);`;
             const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'inherit' });

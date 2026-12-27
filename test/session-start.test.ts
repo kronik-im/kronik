@@ -19,7 +19,7 @@ const CLAUDE_LIMIT = 10_000;
 const MARGIN = 5_000;
 
 /** Run the hook for a session that started for this reason, in a tab with this label. */
-function start(source, { label = 'gizmo: PROJ-180', room = 'webshop@conference.example.org', on = true } = {}) {
+function start(source: string, { label = 'gizmo: PROJ-180', room = 'webshop@conference.example.org', on = true } = {}) {
     const home = mkdtempSync(join(root, 'home-'));
     const bin = join(home, 'bin');
     mkdirSync(bin);
@@ -69,7 +69,7 @@ test("it gives the skill's path, this tab's context and the rules that can't wai
 });
 
 test('only a session that starts afresh is shown as looking for work', () => {
-    for (const [source, fresh] of [['startup', true], ['clear', true], ['resume', false], ['compact', false]]) {
+    for (const [source, fresh] of [['startup', true], ['clear', true], ['resume', false], ['compact', false]] as [string, boolean][]) {
         assert.equal(start(source).calls.includes('fresh'), fresh, source);
     }
 });

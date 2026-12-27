@@ -1,0 +1,11 @@
+{
+    // Checks the tests against the declarations in dist/, so build first. Node
+    // runs the tests as they are, without the types, so nothing is compiled.
+    "extends": "../tsconfig.json",
+    "include": ["."],
+    "compilerOptions": {
+        "rootDir": "..",
+        "allowJs": false,
+        "noEmit": true
+    }
+}

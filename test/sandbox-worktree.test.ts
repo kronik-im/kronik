@@ -10,12 +10,12 @@ import { worktreeOption } from '../dist/sandbox.js';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-worktree-')));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
-const script = (path, body) => {
+const script = (path: string, body: string) => {
     writeFileSync(path, `#!${process.execPath}\n${body}`);
     chmodSync(path, 0o755);
     return path;
 };
-const git = (...args) => {
+const git = (...args: string[]) => {
     const r = spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.org', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
@@ -26,9 +26,9 @@ let n = 0;
  * A workspace with the agents bender and gizmo, a repo, and `run(tab, args)`
  * for `kronik sandbox` there. `agents` are the tabs with a running agent.
  */
-function world({ agents = [] } = {}) {
+function world({ agents = [] }: { agents?: string[] } = {}) {
     const dir = join(root, `w${++n}`);
-    const at = (p) => join(dir, p);
+    const at = (p: string) => join(dir, p);
     mkdirSync(at('config'), { recursive: true });
     mkdirSync(at('home'));
     writeFileSync(at('config/config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.example.org' } } }));
@@ -52,7 +52,7 @@ function world({ agents = [] } = {}) {
     const repo = at('repo');
     git('init', '-q', repo);
     git('-C', repo, 'commit', '-q', '--allow-empty', '-m', 'x');
-    const run = (tab, args, { cwd = repo, env = {} } = {}) => {
+    const run = (tab: string, args: string[], { cwd = repo, env = {} } = {}) => {
         rmSync(at('record'), { force: true });
         const r = spawnSync(process.execPath, [kronik, 'sandbox', ...args], {
             cwd,
@@ -66,21 +66,21 @@ function world({ agents = [] } = {}) {
         const got = existsSync(at('record')) ? JSON.parse(readFileSync(at('record'), 'utf8')) : null;
         return { ...r, argv: got?.argv, name: got?.shared.split('/').at(-1), worktreeName: got?.worktree };
     };
-    const setTab = (tab, account, age = 0) => {
+    const setTab = (tab: string, account: string, age = 0) => {
         mkdirSync(at('state/agents'), { recursive: true });
         writeFileSync(join(at('state/agents'), `${encodeURIComponent(`${tab}a`)}.json`), JSON.stringify({ account, at: Date.now() - age }));
     };
-    const stateFile = (key) => join(at('state'), `${key}.json`);
-    const setState = (key, value) => {
+    const stateFile = (key: string) => join(at('state'), `${key}.json`);
+    const setState = (key: string, value: unknown) => {
         mkdirSync(join(stateFile(key), '..'), { recursive: true });
         writeFileSync(stateFile(key), JSON.stringify(value));
     };
-    const state = (key) => (existsSync(stateFile(key)) ? JSON.parse(readFileSync(stateFile(key), 'utf8')) : null);
-    return { repo, run, setTab, setState, state, worktree: (name) => join(repo, '.claude/worktrees', name) };
+    const state = (key: string) => (existsSync(stateFile(key)) ? JSON.parse(readFileSync(stateFile(key), 'utf8')) : null);
+    return { repo, run, setTab, setState, state, worktree: (name: string) => join(repo, '.claude/worktrees', name) };
 }
 
 test('worktreeOption: -w with or without a name, only before --, and the arguments without it', () => {
-    const read = (...argv) => {
+    const read = (...argv: string[]) => {
         const o = worktreeOption(argv, root);
         return o && [o.name, ...o.before, ...o.after];
     };
@@ -217,7 +217,7 @@ test('what cannot work is refused before the tab gets an agent', () => {
 
 test('worktree.sh makes the worktree once, and runs the command in it', () => {
     const w = world();
-    const sh = (name) => spawnSync('sh', ['-c', readFileSync(new URL('../sandbox/worktree.sh', import.meta.url), 'utf8'), 'sh', name, 'sh', '-c', 'pwd; git branch --show-current; ls; echo "$1"', 'sh', 'a b'], { cwd: w.repo, encoding: 'utf8' });
+    const sh = (name: string) => spawnSync('sh', ['-c', readFileSync(new URL('../sandbox/worktree.sh', import.meta.url), 'utf8'), 'sh', name, 'sh', '-c', 'pwd; git branch --show-current; ls; echo "$1"', 'sh', 'a b'], { cwd: w.repo, encoding: 'utf8' });
     assert.equal(sh('bender').stdout, `${w.worktree('bender')}\nworktree-bender\na b\n`);
     writeFileSync(join(w.worktree('bender'), 'left'), '');
     assert.equal(sh('bender').stdout, `${w.worktree('bender')}\nworktree-bender\nleft\na b\n`);

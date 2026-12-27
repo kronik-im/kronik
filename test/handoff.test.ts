@@ -16,7 +16,7 @@ test('the prompt names the ref, the sender and the skill', () => {
 });
 
 test('the prompt says that a GitHub issue is one, and in which repo', () => {
-    const start = (ref) => buildPrompt({ ref, sender: 'gizmo' }).split(', then')[0];
+    const start = (ref: string) => buildPrompt({ ref, sender: 'gizmo' }).split(', then')[0];
     const by = 'You were started in this tab by gizmo, using kronik handoff, to take';
     assert.equal(start('#17'), `${by} GitHub issue #17. Read it on GitHub`);
     assert.equal(start('owner/repo#17'), `${by} GitHub issue #17 in owner/repo. Read it on GitHub`);
@@ -79,7 +79,7 @@ test('the queue delivers everything pending in one prompt, oldest first', async 
     enqueue('a-tab-1', 'x1', 'first');
     await new Promise((r) => setTimeout(r, 2));
     enqueue('a-tab-1', 'x2', 'second');
-    const got = [];
+    const got: string[] = [];
     assert.equal(flush('a-tab-1', (t) => got.push(t)), 2);
     assert.deepEqual(got, ['first\nsecond']);
     assert.equal(pending('a-tab-1').length, 0);
@@ -93,11 +93,11 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
         { tab_id: 't1', label: 'bender: Busy' },
         { tab_id: 't2', label: 'gizmo: PR 3' },
         { tab_id: 't3', label: '3.' },
-    ];
-    const panes = tabs.map(({ tab_id: t }) => ({ tab_id: t, pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
+    ].map((t) => ({ ...t, workspace_id: 'w' }));
+    const panes = tabs.map(({ tab_id: t }) => ({ tab_id: t, workspace_id: 'w', pane_id: `p${t}`, agent: t === 't1' ? 'claude' : null }));
     const idle = () => true;
-    const vacated = (pane) => pane !== 'pt3';
-    assert.equal(findEmptyTab(tabs, panes, vacated, idle).tab.tab_id, 't2');
+    const vacated = (pane: string) => pane !== 'pt3';
+    assert.equal(findEmptyTab(tabs, panes, vacated, idle)?.tab.tab_id, 't2');
     assert.equal(findEmptyTab(tabs, panes, () => false, idle), null, "a bare number is the user's title like any other");
     assert.equal(findEmptyTab(tabs, panes, vacated, () => false), null);
     assert.equal(findEmptyTab(tabs, panes.map((p) => ({ ...p, focused: true })), vacated, idle), null);
@@ -106,7 +106,7 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
 test('a tab is vacated only when the agent Kronik started there exits, until its title changes', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
     const { noteStarted, markVacated, isVacated, forgetPanes } = await import('../dist/agents.js');
-    const vacated = (pane, label) => isVacated(pane, { tab_id: 'wJ:t1', label });
+    const vacated = (pane: string, label: string) => isVacated(pane, { label });
     // An agent the user ran in tab 4 themselves.
     markVacated('wJ:p4', 'My debugging');
     assert.equal(vacated('wJ:p4', 'My debugging'), false);
@@ -129,12 +129,12 @@ test('a tab is vacated only when the agent Kronik started there exits, until its
 
 test('stoppedJobs: a stopped child, none, or unknown', async () => {
     const { stoppedJobs } = await import('../dist/herdr.js');
-    const ps = (stdout, status = 0) => () => ({ stdout, status });
+    const ps = (stdout: string, status = 0) => () => ({ stdout, status });
     assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  11 10 Sl\n')), false, 'a running child, such as gitstatusd');
     assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  12 10 T\n')), true);
     assert.equal(stoppedJobs(10, ps('  11  1 Ss\n')), null, 'the shell is in another PID namespace');
     assert.equal(stoppedJobs(10, ps('', 1)), null);
-    assert.equal(stoppedJobs(10, () => ({ error: new Error('ENOENT') })), null);
+    assert.equal(stoppedJobs(10, () => ({ error: new Error('ENOENT'), status: null, stdout: '' })), null);
 });
 
 test('--repo must be an absolute path with no control characters', () => {
@@ -237,7 +237,7 @@ test('checkSession: the session must be kept for that directory', () => {
     const state = mkdtempSync(join(tmpdir(), 'kronik-claude-'));
     const env = { CLAUDE_SANDBOX_HOME: state, CLAUDE_CONFIG_DIR: '/nonexistent' };
     assert.throws(() => checkSession(SESSION, '/src/a', env), (e) => e instanceof UsageError && e.message.includes(`no session ${SESSION} in ${state}/projects`));
-    const keep = (name) => {
+    const keep = (name: string) => {
         mkdirSync(join(state, 'projects', name), { recursive: true });
         writeFileSync(join(state, 'projects', name, `${SESSION}.jsonl`), '');
     };
@@ -253,7 +253,7 @@ test('checkSession: the session must be kept for that directory', () => {
 
 test('repoDir: through the relay, a worktree of an allowed repo, only to resume a session', () => {
     const top = mkdtempSync(join(tmpdir(), 'kronik-wt-'));
-    const git = (...args) => execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false', ...args]);
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false', ...args]);
     for (const name of ['a', 'b']) {
         git('init', '-q', join(top, name));
         git('-C', join(top, name), 'commit', '-q', '--allow-empty', '-m', 'x');

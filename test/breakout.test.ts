@@ -24,7 +24,7 @@ const { VERBS, NOUNS, ADVERBS } = await import('../dist/activity.js');
 const { nameList } = await import('../dist/names.js');
 const { beginRun, endRuns } = await import('../dist/runs.js');
 const { readState, writeState, recordFile, readRecords, removeRecord } = await import('../dist/config.js');
-const record = (jid) => readState(recordFile('breakouts', jid), null);
+const record = (jid: string) => readState<{ at: number } | null>(recordFile('breakouts', jid), null);
 const takeCalls = () => {
     const out = readFileSync(calls, 'utf8').trim().split('\n');
     writeFileSync(calls, '');
@@ -39,7 +39,7 @@ test('a breakout room is named after the workspace room, both agents and an acti
 
 test('the words of an activity are plain, and no agent is called one', () => {
     const agents = new Set(nameList({}));
-    for (const [words, form] of [[VERBS, /^[a-z]+ing$/], [NOUNS, /^[a-z]+s$/], [ADVERBS, /^[a-z]+ly$/]]) {
+    for (const [words, form] of [[VERBS, /^[a-z]+ing$/], [NOUNS, /^[a-z]+s$/], [ADVERBS, /^[a-z]+ly$/]] as [string[], RegExp][]) {
         assert.equal(new Set(words).size, words.length, 'none twice');
         assert.ok(words.length >= 60);
         for (const w of words) assert.ok(form.test(w) && !agents.has(w), w);
@@ -82,7 +82,7 @@ test('an invite that fails leaves the room open, and says why', async () => {
             owner: 'jc@example.org',
             now: 1000,
         });
-        assert.match(opened.inviteError, /offline/);
+        assert.match(opened.inviteError!, /offline/);
         assert.ok(breakoutsOf('ws-tab-4').has(jid));
     } finally {
         writeFileSync(
@@ -111,8 +111,8 @@ test('a room is closed once an agent has gone, but not while the new one may be 
 });
 
 test('closing a room logs out the agents that are gone, but none that a handoff is starting', () => {
-    const open = (jid, owner, member) => writeState(recordFile('breakouts', jid), { owner, members: [member], at: 0 });
-    const stopped = (live, now = GRACE_MS) => {
+    const open = (jid: string, owner: string, member: string) => writeState(recordFile('breakouts', jid), { owner, members: [member], at: 0 });
+    const stopped = (live: string[], now = GRACE_MS) => {
         writeFileSync(calls, '');
         closeBreakouts(new Set(live), { now });
         return takeCalls().filter((c) => c.startsWith('daemon stop')).map((c) => c.split(' ').pop());
@@ -136,7 +136,7 @@ test('a room that could not be destroyed is tried again, and one already gone or
     for (const jid of ['stuck-a-b@c.org', 'gone-a-b@c.org', 'taken-a-b@c.org']) {
         writeState(recordFile('breakouts', jid), { owner: 'a', members: ['b'], at: 0 });
     }
-    const logged = [];
+    const logged: string[] = [];
     closeBreakouts(new Set(), { now: GRACE_MS, log: (m) => logged.push(m) });
     assert.deepEqual(readRecords('breakouts').map(([jid]) => jid), ['stuck-a-b@c.org']);
     assert.match(logged.join('\n'), /couldn't close the breakout room stuck-a-b@c\.org/);
@@ -169,7 +169,7 @@ test('a room opened while others are closing is kept', () => {
 
 test('the other agent joins once its daemon has connected, and a join that fails leaves the room to be closed', async () => {
     const stub = readFileSync(bin, 'utf8');
-    const open = (n) =>
+    const open = (n: number) =>
         openBreakout({
             jid: `ws-tab-1-tab-${n}@c.org`,
             asker: { account: 'ws-tab-1', nick: 'tab-1' },
@@ -177,7 +177,7 @@ test('the other agent joins once its daemon has connected, and a join that fails
             now: 1000,
         });
     const connected = join(dir, 'connected');
-    const refuse = (when, why) =>
+    const refuse = (when: string, why: string) =>
         writeFileSync(bin, `#!/bin/sh\n${CREATED}echo "$*" >> ${calls}\ncase "$*" in "rooms join"*) ${when} { echo "${why}" >&2; exit 1; };; esac\n`);
     writeFileSync(calls, '');
     try {
@@ -197,16 +197,16 @@ test('the other agent joins once its daemon has connected, and a join that fails
 test('a room is noted before it is created, and a refused create leaves no note', async () => {
     const stub = readFileSync(bin, 'utf8');
     const jid = 'ws-tab-1-tab-8@c.org';
-    const file = join(process.env.KRONIK_STATE_DIR, recordFile('breakouts', jid));
+    const file = join(process.env.KRONIK_STATE_DIR!, recordFile('breakouts', jid));
     const seen = join(dir, 'seen');
-    const open = (now) =>
+    const open = (now: number) =>
         openBreakout({
             jid,
             asker: { account: 'ws-tab-1', nick: 'tab-1' },
             agent: { account: 'ws-tab-8', nick: 'tab-8', jid: 'ws-tab-8@c.org' },
             now,
         });
-    const onCreate = (then) => writeFileSync(bin, `#!/bin/sh\n${CREATED}case "$*" in "rooms create"*) cp ${file} ${seen}; ${then};; esac\n`);
+    const onCreate = (then: string) => writeFileSync(bin, `#!/bin/sh\n${CREATED}case "$*" in "rooms create"*) cp ${file} ${seen}; ${then};; esac\n`);
     try {
         writeFileSync(calls, '');
         onCreate(`echo "$*" >> ${calls}; exit 1`);
@@ -217,7 +217,7 @@ test('a room is noted before it is created, and a refused create leaves no note'
         process.env.KRONIK_CONVERSE_BIN = join(dir, 'cannot-run');
         await assert.rejects(open(1));
         process.env.KRONIK_CONVERSE_BIN = bin;
-        assert.equal(record(jid).at, 1, 'kept when converse gave no answer');
+        assert.equal(record(jid)?.at, 1, 'kept when converse gave no answer');
         removeRecord('breakouts', jid);
         onCreate('exit 0');
         await open(2);
@@ -230,7 +230,7 @@ test('a room is noted before it is created, and a refused create leaves no note'
 });
 
 /** Hand `account` to a new agent, with a room of its own. */
-const openFor = (jid, account) =>
+const openFor = (jid: string, account: string) =>
     openBreakout({ jid, asker: { account: 'acc-a', nick: 'a' }, agent: { account, nick: 'b', jid: `${account}@c.org` }, owner: 'jc@c.org' });
 
 test("a room that exists already fails the handoff, and isn't touched or noted", async () => {
@@ -251,7 +251,7 @@ test('another name is tried when a room exists, a few times, and not for any oth
     const once = join(dir, 'created-once');
     const open = () =>
         openNewBreakout({ room: 'n@c.org', asker: { account: 'acc-n', nick: 'a' }, agent: { account: 'acc-m', nick: 'b', jid: 'acc-m@c.org' } });
-    const onCreate = (then) => writeFileSync(bin, `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in "rooms create"*) ${then};; esac\n`);
+    const onCreate = (then: string) => writeFileSync(bin, `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in "rooms create"*) ${then};; esac\n`);
     const creates = () => takeCalls().filter((c) => c.startsWith('rooms create')).map((c) => c.split(' ')[2]);
     writeFileSync(calls, '');
     try {
@@ -290,7 +290,8 @@ test('another name is tried when a room that is still to be closed has the first
     const names = ['n-old@c.org', 'n-new@c.org'];
     try {
         const { jid } = await openNewBreakout({
-            newName: () => names.shift(),
+            room: 'n@c.org',
+            newName: () => names.shift()!,
             asker: { account: 'acc-n', nick: 'a' },
             agent: { account: 'acc-m', nick: 'b', jid: 'acc-m@c.org' },
         });
@@ -318,7 +319,7 @@ test("the relay closes the rooms of an account's earlier agent once a new one ha
 
 test('a room that failed to be set up is closed later, if it could not be destroyed at once', async () => {
     const stub = readFileSync(bin, 'utf8');
-    const destroy = (status) =>
+    const destroy = (status: number) =>
         writeFileSync(bin, `#!/bin/sh\ncase "$*" in "rooms create"*) echo "Created it, but not its affiliations" >&2; exit 1;; "rooms destroy"*) exit ${status};; esac\n`);
     try {
         destroy(3);
@@ -327,7 +328,7 @@ test('a room that failed to be set up is closed later, if it could not be destro
         destroy(7);
         await assert.rejects(openFor('left@c.org', 'acc-b'), /not its affiliations/);
         destroy(0);
-        closeBreakouts(new Set(), { now: record('left@c.org').at + GRACE_MS });
+        closeBreakouts(new Set(), { now: record('left@c.org')!.at + GRACE_MS });
         assert.equal(record('left@c.org'), null);
     } finally {
         writeFileSync(bin, stub);

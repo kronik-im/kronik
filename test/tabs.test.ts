@@ -22,7 +22,7 @@ const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 // Without the user's own git config, which may sign commits, and without a
 // GIT_DIR, which would have these commands write to that repo.
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-const git = (...args) =>
+const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.org', ...args], {
         env: { ...gitEnv, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
@@ -40,7 +40,7 @@ git('-C', shop, 'worktree', 'add', '-q', worktree);
 
 const bin = join(root, 'bin');
 mkdirSync(bin);
-const script = (name, body) => {
+const script = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/usr/bin/env node\n${body}`);
     chmodSync(join(bin, name), 0o755);
 };
@@ -60,8 +60,8 @@ const workspaces = [
     { workspace_id: 'w1', label: 'Test' },
     { workspace_id: 'w2', label: 'Other' },
 ];
-const tab = (id, label) => ({ tab_id: id, workspace_id: id.split(':')[0], label });
-const pane = (id, tabId, rest) => ({ pane_id: id, tab_id: tabId, workspace_id: id.split(':')[0], title: 'secret title', ...rest });
+const tab = (id: string, label: string) => ({ tab_id: id, workspace_id: id.split(':')[0], label });
+const pane = (id: string, tabId: string, rest: object) => ({ pane_id: id, tab_id: tabId, workspace_id: id.split(':')[0], title: 'secret title', ...rest });
 const herdr = {
     'workspace list': { workspaces },
     'workspace get': { workspace: workspaces[0] },
@@ -82,15 +82,15 @@ const herdr = {
         ],
     },
 };
-const herdrSays = (answers) =>
+const herdrSays = (answers: object) =>
     script(
         'herdr',
         `const r = ${JSON.stringify(answers)}[process.argv.slice(2, 4).join(' ')];\nif (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
 herdrSays(herdr);
 
-mkdirSync(process.env.KRONIK_CONFIG_DIR, { recursive: true });
-writeFileSync(join(process.env.KRONIK_CONFIG_DIR, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
+mkdirSync(process.env.KRONIK_CONFIG_DIR!, { recursive: true });
+writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
 ['w1:p1', 'w1:p3', 'w1:p4', 'w1:p6'].forEach((id, i) => writeState(recordFile('agents', id), { account: `test-tab-${i + 1}`, at: 1 }));
 
 writeState(recordFile('labels', 'w1:p6'), 'gizmo: PR 41');
@@ -101,7 +101,7 @@ const agents = {
     gort: { name: 'gort', account: 'test-tab-3', own: false, title: null, state: null, repo: null },
     gizmo: { name: 'gizmo', account: 'test-tab-4', own: false, title: 'gizmo: PR 41', state: 'done', repo: shop },
 };
-const tabsWith = ({ bender, marvin, gort, gizmo }) => [
+const tabsWith = ({ bender, marvin, gort, gizmo }: Record<string, object>) => [
     { tab: 'w1:t1', label: 'bender: PR 39', own: true, agents: [bender, gizmo] },
     { tab: 'w1:t2', label: 'tab-4: #21/PR 24', own: false, agents: [marvin] },
     { tab: 'w1:t3', label: 'gort: PR 40', own: false, agents: [gort] },
@@ -110,18 +110,18 @@ const tabsWith = ({ bender, marvin, gort, gizmo }) => [
 const expected = tabsWith(agents);
 const labels = expected.map((t) => `${t.label}\n`).join('');
 
-const run = (args, env) =>
-    new Promise((resolve) => {
+const run = (args: string[], env: NodeJS.ProcessEnv) =>
+    new Promise<{ stdout: string; stderr: string; status: number | null }>((resolve) => {
         const out = { stdout: '', stderr: '' };
         const child = spawn(process.execPath, [kronik, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
         child.stdout.on('data', (d) => (out.stdout += d));
         child.stderr.on('data', (d) => (out.stderr += d));
         child.on('close', (status) => resolve({ ...out, status }));
     });
-const lines = (text) => text.trim().split('\n').map((l) => JSON.parse(l));
+const lines = (text: string) => text.trim().split('\n').map((l) => JSON.parse(l));
 
 // What an agent in a sandbox has: the relay's socket, and no Herdr, converse or Kronik state.
-const sandboxed = (socket) => ({
+const sandboxed = (socket: string) => ({
     PATH: process.env.PATH,
     HOME: join(root, 'nohome'),
     KRONIK_SOCKET: socket,
@@ -177,7 +177,7 @@ test('an agent that is starting, or that Herdr cannot see, has the state unknown
         assert.deepEqual(await gort(), agents.gort, 'back at the prompt');
         herdrSays({ ...herdr, 'pane process-info': busy });
         assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'hidden by its launcher');
-        rmSync(join(process.env.KRONIK_STATE_DIR, runs));
+        rmSync(join(process.env.KRONIK_STATE_DIR!, runs));
         // Started by hand with kronik sandbox, which became the process that is the agent.
         const record = recordFile('agents', 'w1:p4');
         writeState(record, { account: 'test-tab-3', at: 1, pid: process.pid });
@@ -185,7 +185,7 @@ test('an agent that is starting, or that Herdr cannot see, has the state unknown
         writeState(record, { account: 'test-tab-3', at: 1, pid: deadPid });
         assert.deepEqual(await gort(), agents.gort, 'the user runs something where an agent exited');
     } finally {
-        rmSync(join(process.env.KRONIK_STATE_DIR, runs), { force: true });
+        rmSync(join(process.env.KRONIK_STATE_DIR!, runs), { force: true });
         herdrSays(herdr);
     }
 });
@@ -204,7 +204,7 @@ test('account configs that cannot be read cost only the names', async () => {
         r = await run(['tabs', '--json'], env);
         assert.equal(r.status, 0, r.stderr);
         assert.deepEqual(lines(r.stdout), tabsWith({ ...agents, marvin: { ...agents.marvin, name: null } }));
-        assert.throws(() => accountConfig('test-tab-2', accounts), (e) => /not valid JSON/.test(e.message) && !e.message.includes('hunter'));
+        assert.throws(() => accountConfig('test-tab-2', accounts), (e: Error) => /not valid JSON/.test(e.message) && !e.message.includes('hunter'));
     } finally {
         writeFileSync(config, good);
     }

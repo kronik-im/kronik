@@ -5,7 +5,7 @@ import { claudeDraft, undimmed } from '../dist/relay.js';
 // The bottom of Claude Code's screen, as `herdr pane read --ansi` gives it
 // (Claude Code 2.1.333).
 const RULE = '─'.repeat(40);
-const screen = (...input) =>
+const screen = (...input: string[]) =>
     ['● ok', '', RULE, ...input, RULE, '  Haiku 5.5 | 5% context', '  -- INSERT -- ⏵⏵ auto mode on'].join('\r\n');
 
 test('claudeDraft: text the user typed, not the placeholder', () => {
@@ -40,7 +40,7 @@ test('claudeDraft: coloured drafts, long drafts, and rules in a reply', () => {
     const long = Array.from({ length: 40 }, (_, i) => `  line ${i}`);
     assert.equal(claudeDraft(screen('❯\u00a0start', ...long)), true);
     // A rule in the reply, and the box's top rule carrying a label.
-    const labelled = (input) => ['● text', RULE, 'more reply', `── label ${RULE}`, input, RULE, '  status'].join('\r\n');
+    const labelled = (input: string) => ['● text', RULE, 'more reply', `── label ${RULE}`, input, RULE, '  status'].join('\r\n');
     assert.equal(claudeDraft(labelled('❯\u00a0')), false);
     assert.equal(claudeDraft(labelled('❯\u00a0a draft')), true);
     // A border drawn dim is still a border.

@@ -25,8 +25,8 @@ const { handoff } = await import('../dist/handoff.js');
 const { CommandError } = await import('../dist/exec.js');
 const { NoAnswerError, RelayError, request, viaRelay } = await import('../dist/relay-socket.js');
 
-const says = (bin, answer) => writeFileSync(bin, `#!/bin/sh\ncat <<'E'\n${JSON.stringify(answer)}\nE\n`, { mode: 0o755 });
-const herdrSays = (answer) => says(process.env.HERDR_BIN_PATH, answer);
+const says = (bin: string, answer: unknown) => writeFileSync(bin, `#!/bin/sh\ncat <<'E'\n${JSON.stringify(answer)}\nE\n`, { mode: 0o755 });
+const herdrSays = (answer: unknown) => says(process.env.HERDR_BIN_PATH!, answer);
 
 test('an answer of Herdr without a field Kronik needs is an error that names the field', () => {
     herdrSays({ result: { pane: { pane_id: 'p1', workspace_id: 'w1' } } });
@@ -57,7 +57,7 @@ test('a rename that worked stands, whatever Herdr answers', () => {
 
 test('a config that is malformed at the top says so, and one bad entry leaves the others working', () => {
     const file = join(dir, 'config.json');
-    const load = (config) => {
+    const load = (config: unknown) => {
         writeFileSync(file, JSON.stringify(config));
         return loadConfig();
     };
@@ -66,7 +66,7 @@ test('a config that is malformed at the top says so, and one bad entry leaves th
     const config = load({ workspaces: { Shop: 'x', Bad: { launcher: 7 }, Web: { room: 'Web@c.org' } } });
     assert.deepEqual(workspacesOf(config).map((w) => w.room), [null, null, 'web@c.org']);
     const live = ['Shop', 'Bad', 'Web'].map((label, i) => ({ workspace_id: `w${i}`, label }));
-    assert.equal(workspaceConfig(config, live[2], { live }).room, 'web@c.org');
+    assert.equal(workspaceConfig(config, live[2], { live })?.room, 'web@c.org');
     // What the relay asks for all of them.
     herdrSays({ result: { workspaces: live, panes: [], tabs: [] } });
     assert.deepEqual(allAgents({ config, accounts: [] }), []);
@@ -77,7 +77,7 @@ test('a config that is malformed at the top says so, and one bad entry leaves th
 test('a malformed launcher stops a handoff, which would have no sandbox without it', async () => {
     const workspace = { workspace_id: 'w1', label: 'Bad' };
     const config = { workspaces: { Bad: { room: 'b@c.org', launcher: 7, sandbox: {} } } };
-    const ws = workspaceConfig(config, workspace, { live: [workspace] });
+    const ws = workspaceConfig(config, workspace, { live: [workspace] })!;
     herdrSays({ result: { tabs: [], panes: [] } });
     await assert.rejects(handoff({ ref: 'PR 2', dryRun: true }, { config, workspace, ws, accounts: [], asker: null, cwd: dir }), /"launcher" of workspace "Bad" .* must be a string/);
 });
@@ -102,7 +102,7 @@ test('adding skill dirs to a sandbox block keeps the rest of it as it was', () =
 });
 
 test('an answer of converse without what Kronik needs is an error that says so', async () => {
-    const room = (r) => ({ created: true, affiliations: [], changes: [], kept: [], ...r });
+    const room = (r: object) => ({ created: true, affiliations: [], changes: [], kept: [], ...r });
     for (const [answer, ask, error] of [
         [{ name: 'bender' }, () => converse.listAccounts(), /account has no "config"/],
         [{ account: 'bender' }, () => converse.runningDaemons(), /daemon has no "started"/],
@@ -112,19 +112,19 @@ test('an answer of converse without what Kronik needs is an error that says so',
         [room({ kept: 'x' }), () => converse.addMember('bender', 'r@c.org', 'x@c.org'), /"kept" of the room is not a list/],
         [room({ kept: [{ affiliation: 'outcast' }] }), () => converse.addMember('bender', 'r@c.org', 'x@c.org'), /"kept" of the room has no "jid"/],
         [room({ changes: [{}] }), () => converse.applyRoomSpec('bender', 'r@c.org'), /change of the room has no "name"/],
-    ]) {
-        says(process.env.KRONIK_CONVERSE_BIN, answer);
+    ] as [unknown, () => unknown, RegExp][]) {
+        says(process.env.KRONIK_CONVERSE_BIN!, answer);
         await assert.rejects(async () => ask(), error);
     }
 });
 
 test('a line of converse watch gives its message, nothing when it has none, and an error when the message is malformed', () => {
-    const line = (message) => JSON.stringify({ type: 'message', message });
+    const line = (message: unknown) => JSON.stringify({ type: 'message', message });
     const message = { id: 'm1', nick: 'gizmo', body: null, reply_to: null, reactions: {} };
     assert.deepEqual(converse.watchedMessage(line(message)), message);
     for (const none of ['', 'x', 'null', '[]', '{"type":"presence"}', line(null), line({ body: 'hi' }), line({ id: null })]) assert.equal(converse.watchedMessage(none), null, none);
     assert.throws(() => converse.watchedMessage(line({ id: 7 })), /message has no "id"/);
-    assert.throws(() => converse.watchedMessage(line({ id: 'm1', body: 's3cret', nick: {} })), (e) => /"nick" that isn't a string/.test(e.message) && !e.message.includes('s3cret'));
+    assert.throws(() => converse.watchedMessage(line({ id: 'm1', body: 's3cret', nick: {} })), (e: Error) => /"nick" that isn't a string/.test(e.message) && !e.message.includes('s3cret'));
 });
 
 test("the data of Herdr's event is checked, and may be missing", () => {
@@ -135,7 +135,7 @@ test("the data of Herdr's event is checked, and may be missing", () => {
         [null, /event is not an object/],
         [{ data: { pane_id: 7 } }, /event has a "pane_id" that isn't a string/],
         [{ data: { pane: { pane_id: 'p1' } } }, /pane has no "tab_id"/],
-    ]) {
+    ] as [unknown, RegExp][]) {
         assert.throws(() => herdr.eventData(JSON.stringify(event)), error);
     }
 });
@@ -145,7 +145,7 @@ test('an account config that is malformed is unreadable, and its error does not 
     const accounts = [{ name: 'bender', config }];
     for (const content of ['"s3cret"', '{"password":"s3cret","policy":{"rooms":["a@c.org",7]}}', '{"password":"s3cret"']) {
         writeFileSync(config, content);
-        assert.throws(() => accountConfig('bender', accounts), (e) => /converse config of bender/.test(e.message) && !e.message.includes('s3cret'));
+        assert.throws(() => accountConfig('bender', accounts), (e: Error) => /converse config of bender/.test(e.message) && !e.message.includes('s3cret'));
         assert.equal(accountRole({ room: 'a@c.org' }, 'bender', accounts), 'unreadable');
     }
 });
@@ -159,9 +159,9 @@ test("converse's reason is read from a failed command only", () => {
 
 test('an answer of the relay that is not one counts as none, and a bare refusal is still a refusal', async () => {
     const socket = join(dir, 'sock');
-    let answer;
+    let answer: string;
     const server = createServer((conn) => conn.on('data', () => conn.end(`${answer}\n`)));
-    await new Promise((r) => server.listen(socket, r));
+    await new Promise<void>((r) => server.listen(socket, r));
     process.env.KRONIK_SOCKET = socket;
     try {
         const local = () => assert.fail('the relay took the request');
@@ -173,7 +173,7 @@ test('an answer of the relay that is not one counts as none, and a bare refusal 
             ['tab', { label: 'x' }, { tab: 't1', label: 'x', account: null }],
             ['tabs', { tabs: [7] }, { tabs: ['x'] }],
             ['tab_details', { tabs: [{}] }, { tabs: [{ tab: 't1', label: 'x', own: true, agents: [] }] }],
-        ]) {
+        ] as ['rename' | 'tab' | 'tabs' | 'tab_details', object, object][]) {
             answer = JSON.stringify({ ok: true, result: good });
             assert.deepEqual(await viaRelay(method, {}, local), good);
             for (const result of [bad, null, undefined]) {

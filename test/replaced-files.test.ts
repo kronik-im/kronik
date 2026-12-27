@@ -14,28 +14,28 @@ import { claudeEntry } from '../dist/srt/harness.js';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-claude-state-')));
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
-const path = (p) => new URL(p, import.meta.url).pathname;
+const path = (p: string) => new URL(p, import.meta.url).pathname;
 const BACKENDS = { srt: [process.execPath, path('../dist/srt/launch.js')], bwrap: ['bash', path('../sandbox/agent-sandbox.sh')] };
 
 const bwrap = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
 const skip = process.platform !== 'linux' ? 'Linux only' : bwrap ? false : 'bwrap is missing or may not make user namespaces';
-const both = (name, fn) => {
+const both = (name: string, fn: (command: string[]) => Promise<void>) => {
     for (const [backend, command] of Object.entries(BACKENDS)) test(`${backend}: ${name}`, { skip, concurrency: true }, () => fn(command));
 };
 
-const write = (file, text = '') => {
+const write = (file: string, text = '') => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
     return file;
 };
 /** As Claude and most editors save a file. */
-const replace = (file, text) => renameSync(write(`${file}.new`, text), file);
+const replace = (file: string, text: string) => renameSync(write(`${file}.new`, text), file);
 /** As those that keep a backup do. */
-const backUp = (file, text) => {
+const backUp = (file: string, text: string) => {
     renameSync(file, `${file}~`);
     write(file, text);
 };
-const until = async (what, done) => {
+const until = async (what: string, done: () => boolean) => {
     for (const end = Date.now() + 15_000; !done(); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end) assert.fail(`never happened: ${what}`);
 };
 
@@ -49,7 +49,12 @@ function fixture() {
 }
 
 /** Run `probe`. In it, `turn n` lets `turns[n]` run on the host before it goes on. */
-async function run(command, { home, ws }, probe, { turns = [], cwd = ws, env = {} } = {}) {
+async function run(
+    command: string[],
+    { home, ws }: { home: string; ws: string },
+    probe: string,
+    { turns = [], cwd = ws, env = {} }: { turns?: (() => unknown)[]; cwd?: string; env?: NodeJS.ProcessEnv } = {},
+) {
     const PROBE = `turn() { : > ${ws}/at$1; while [ ! -e ${ws}/go$1 ]; do sleep 0.05; done; }\n${probe}`;
     const child = spawn(command[0], [...command.slice(1), 'claude'], {
         cwd,
@@ -75,14 +80,14 @@ async function run(command, { home, ws }, probe, { turns = [], cwd = ws, env = {
 }
 
 /** Every way to change a file, each of which may fail. */
-const attack = (...files) => files.map((f) => `(echo evil >> '${f}'; echo evil > '${f}.x' && mv -f '${f}.x' '${f}'; rm -f '${f}'; echo evil > '${f}') 2>/dev/null || :`).join('\n');
+const attack = (...files: string[]) => files.map((f) => `(echo evil >> '${f}'; echo evil > '${f}.x' && mv -f '${f}.x' '${f}'; rm -f '${f}'; echo evil > '${f}') 2>/dev/null || :`).join('\n');
 
 both("a file of ~/.claude that the host replaces stays out of the agent's reach", async (command) => {
     const f = fixture();
     const files = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'daemon.json', 'statusline.sh', 'later-claude.json'].map((n) => write(join(f.state, n), 'old'));
     const dirs = ['hooks', 'skills', 'plugins', 'tools'].map((n) => write(join(f.state, n, 'file'), 'old'));
     const all = [...files, ...dirs];
-    const change = (how, text) => () => {
+    const change = (how: typeof replace, text: string) => () => {
         for (const file of files) how(file, text);
         for (const file of dirs) {
             how(file, text);
@@ -115,16 +120,16 @@ both('what is missing in ~/.claude cannot be planted, and what Claude writes the
     assert.equal(readFileSync(join(f.state, 'stats-cache.json'), 'utf8'), 'stats');
 });
 
-const login = (n, expires = n) => JSON.stringify({ claudeAiOauth: { accessToken: `access-${n}`, refreshToken: `refresh-${n}`, expiresAt: expires } });
+const login = (n: number, expires = n) => JSON.stringify({ claudeAiOauth: { accessToken: `access-${n}`, refreshToken: `refresh-${n}`, expiresAt: expires } });
 
 both('a login renewed on either side reaches the other, as do locks, and it is kept for the next sandbox', async (command) => {
     const f = fixture();
     const file = write(join(f.state, '.credentials.json'), login(1));
     const lock = join(f.state, '.oauth_refresh.lock');
-    const wait = (test, say) => `for i in $(seq 200); do if ${test}; then echo ${say}; break; fi; sleep 0.05; done`;
-    const has = (n) => wait(`grep -q refresh-${n} ~/.claude/.credentials.json`, `has ${n}`);
-    const renew = (n) => `cd "$CLAUDE_SECURESTORAGE_CONFIG_DIR"; echo '${login(n)}' > new; mv -f new .credentials.json`;
-    const hostHas = (n) => () => until(`login ${n} on the host`, () => readFileSync(file, 'utf8').includes(`refresh-${n}`));
+    const wait = (test: string, say: string) => `for i in $(seq 200); do if ${test}; then echo ${say}; break; fi; sleep 0.05; done`;
+    const has = (n: number) => wait(`grep -q refresh-${n} ~/.claude/.credentials.json`, `has ${n}`);
+    const renew = (n: number) => `cd "$CLAUDE_SECURESTORAGE_CONFIG_DIR"; echo '${login(n)}' > new; mv -f new .credentials.json`;
+    const hostHas = (n: number) => () => until(`login ${n} on the host`, () => readFileSync(file, 'utf8').includes(`refresh-${n}`));
     const probe = [
         has(1), renew(2), 'turn 0', 'turn 1', has(3),
         'mkdir .oauth_refresh.lock; turn 2; rmdir .oauth_refresh.lock; turn 3; turn 4',
@@ -172,7 +177,7 @@ both('what the user has read-only in ~/.claude stays so, and what they have writ
     const state = join(f.home, 'state');
     for (const d of ['projects/p', 'plans', 'plugin-data']) write(join(state, d, 'file'), 'old');
     const env = { CLAUDE_SANDBOX_HOME: state, REF_DIRS: join(state, 'projects'), RO_BINDS: join(state, 'plans'), RW_DIRS: `${f.ws} ${join(state, 'plugin-data')}` };
-    const at = (dir) => ['projects/p/new', 'plans/new', 'plugin-data/new'].map((p) => join(dir, p));
+    const at = (dir: string) => ['projects/p/new', 'plans/new', 'plugin-data/new'].map((p) => join(dir, p));
     await run(command, f, attack(...at(state), ...at(f.state)), { env });
     assert.deepEqual(at(state).map((p) => existsSync(p)), [false, false, true]);
     await assert.rejects(run(command, f, ':', { env: { ...env, RO_BINDS: state } }), /conflicts with a protected/);
@@ -205,12 +210,12 @@ test('both backends make the same of each entry of ~/.claude', () => {
     const names = ['agent-memory', 'projects', 'todos', 'history.jsonl', '.credentials.json', 'stats-cache.json', '.last-cleanup', 'jobs', 'daemon', 'daemon.log', 'daemon.json',
         '.oauth_refresh.lock', '.oauth_refresh.lock.owner', '.credentials.json.tmp.12', 'a.tmp', 'settings.json', 'settings.local.json', 'settings.json.bak', 'CLAUDE.md', 'hooks', 'skills', 'bin', 'x.sh', 'x.ts', 'x.txt', 'plugin-data'];
     const script = readFileSync(path('../sandbox/agent-sandbox.sh'), 'utf8');
-    const entry = /^CLAUDE_DIRS=[^]*?^}$/m.exec(script)[0];
+    const entry = /^CLAUDE_DIRS=[^]*?^}$/m.exec(script)![0];
     const { stdout } = spawnSync('bash', ['-c', `${entry}\necho "\${CLAUDE_DIRS[*]}"; for n; do claude_entry "$n"; echo "$REPLY"; done`, 'sh', ...names], { encoding: 'utf8' });
     const [dirs, ...kinds] = stdout.trim().split('\n');
     assert.deepEqual(kinds, names.map(claudeEntry));
     for (const d of dirs.split(' ')) assert.equal(claudeEntry(d), 'dir', d);
-    const [, own] = /^const CLAUDE_DIRS = \[(.*)\];$/m.exec(readFileSync(path('../dist/srt/harness.js'), 'utf8'));
+    const [, own] = /^const CLAUDE_DIRS = \[(.*)\];$/m.exec(readFileSync(path('../dist/srt/harness.js'), 'utf8'))!;
     assert.deepEqual(own.replace(/[',]/g, '').split(' '), dirs.split(' '));
 });
 
@@ -219,10 +224,10 @@ function sides() {
     const dir = mkdtempSync(join(root, 'bridge-'));
     const [host, box] = ['host', 'box'].map((d) => join(dir, d));
     for (const d of [host, box]) mkdirSync(d);
-    const file = (d) => join(d, '.credentials.json');
+    const file = (d: string) => join(d, '.credentials.json');
     return {
         host, box, bridge: new Bridge(host, box),
-        put: (d, text) => writeFileSync(file(d), text),
+        put: (d: string, text: string) => writeFileSync(file(d), text),
         both: () => [host, box].map((d) => (existsSync(file(d)) ? readFileSync(file(d), 'utf8') : null)),
         file,
     };
@@ -230,7 +235,7 @@ function sides() {
 
 test('the login: which side counts', () => {
     const gone = '{"mcpOAuth":{}}';
-    const cases = [
+    const cases: [what: string, first: number | null | undefined, host: string, box: string, want: string][] = [
         // [what both have first, then the host, then the sandbox, what both end with]
         ['the host renewed', 1, login(2), login(1), login(2)],
         ['the sandbox renewed', 1, login(1), login(2), login(2)],
@@ -285,7 +290,7 @@ test('the login: half written files and links are left alone, and a removed file
 
 test("the login's locks: taken on the other side, and no other name is touched", () => {
     const s = sides();
-    const names = (d) => readdirSync(d).sort();
+    const names = (d: string) => readdirSync(d).sort();
     for (const n of ['.oauth_refresh.lock', 'hooks.lock', 'hooks']) mkdirSync(join(s.box, n));
     mkdirSync(join(s.host, 'mcp-refresh-ab12.lock'));
     s.bridge.sync();
@@ -300,11 +305,11 @@ test("the login's locks: taken on the other side, and no other name is touched",
 });
 
 const LOCKS = ['.oauth_refresh.lock', 'mcp-refresh-ab12.lock'];
-const ageOf = (path) => (Date.now() - statSync(path).mtimeMs) / 1000;
-const setAge = (path, age) => utimesSync(path, Date.now() / 1000 - age, Date.now() / 1000 - age);
+const ageOf = (path: string) => (Date.now() - statSync(path).mtimeMs) / 1000;
+const setAge = (path: string, age: number) => utimesSync(path, Date.now() / 1000 - age, Date.now() / 1000 - age);
 
 test("the login's locks: ours is as old as the other's, and an old or a planted one is not passed on", () => {
-    for (const [from, to] of [['host', 'box'], ['box', 'host']]) {
+    for (const [from, to] of [['host', 'box'], ['box', 'host']] as const) {
         const s = sides();
         const [theirs, ours] = [from, to].map((d) => join(s[d], LOCKS[0]));
         mkdirSync(theirs);
@@ -407,7 +412,7 @@ both('whatever an agent left as the login, the next sandbox starts with that of 
     const show = 'cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json"; mkdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR.lock" && rmdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR.lock" && echo " locks"';
     await run(command, f, ':');
     const top = join(f.home, '.cache/agent-sandbox/claude-login');
-    const box = join(top, readdirSync(top).find((n) => !n.endsWith('.lock')), 'login');
+    const box = join(top, readdirSync(top).find((n) => !n.endsWith('.lock'))!, 'login');
     const file = join(box, '.credentials.json');
     const plant = {
         'a directory': () => write(join(file, 'x')),
@@ -439,7 +444,7 @@ both('Claude can work on a skill of ~/.claude that is in git', async (command) =
     write(join(f.state, 'settings.json'), 'old');
     spawnSync('git', ['init', '-q', f.state]);
     const hook = write(join(f.state, '.git/hooks/post-commit'), 'old');
-    // What Kronik gives for that: see the test of it in sandbox.test.js.
+    // What Kronik gives for that: see the test of it in sandbox.test.ts.
     const env = { RW_DIRS: join(f.state, '.git'), SANDBOX_PINNED: [dirname(skill), f.state, join(f.state, '.git')].join('\n') };
     const probe = [`echo new > ${skill}; git -C ${f.state} add skills && echo added`, attack(hook, join(f.state, 'settings.json'))].join('\n');
     const r = await run(command, f, probe, { cwd: dirname(skill), env });
@@ -450,7 +455,7 @@ both('Claude can work on a skill of ~/.claude that is in git', async (command) =
 });
 
 test("the login's locks: a dead process's gives way to one that is held on the other side", () => {
-    for (const [from, to] of [['host', 'box'], ['box', 'host']]) {
+    for (const [from, to] of [['host', 'box'], ['box', 'host']] as const) {
         const s = sides();
         const [held, dead] = [from, to].map((d) => join(s[d], LOCKS[0]));
         for (const d of [held, dead]) mkdirSync(d);

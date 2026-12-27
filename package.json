@@ -9,6 +9,7 @@
   "files": [
     "bin",
     "dist",
+    "!dist/**/*.d.ts",
     "skills",
     "agent-hooks",
     "sandbox",
@@ -18,7 +19,7 @@
     "node": ">=22.15"
   },
   "scripts": {
-    "test": "npm run build && node --test && bash test/agent-sandbox-test.sh",
+    "test": "npm run build && tsc -p test && node --experimental-strip-types --test && bash test/agent-sandbox-test.sh",
     "build": "rm -rf dist.new && tsc --outDir dist.new && rm -rf dist && mv dist.new dist",
     "prepare": "npm run build"
   },

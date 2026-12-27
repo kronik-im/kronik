@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -14,8 +14,8 @@ const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
 const ROOM = 'test@conference.example.org';
 // Those of Kronik's names that are given out first.
 const NAMES = ['bender', 'gizmo', 'einstein'];
-const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const write = (file, value) => {
+const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+const write = (file: string, value: unknown) => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(value));
 };
@@ -79,11 +79,11 @@ console.log(JSON.stringify({ result: r }));
 `;
 
 /** A home whose workspace has an account for each of `agents`: its agent's state in Herdr, or null for a free account. */
-function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
+function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (string | null)[]; entry?: object; me?: { jid?: string; [key: string]: unknown } } = {}) {
     const home = mkdtempSync(join(root, 'home-'));
     const bin = join(home, 'bin');
     mkdirSync(bin);
-    const script = (name, body) => {
+    const script = (name: string, body: string) => {
         writeFileSync(join(bin, name), body);
         chmodSync(join(bin, name), 0o755);
     };
@@ -94,15 +94,15 @@ function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
     script('herdr', HERDR);
     for (const tool of ['secret-tool', 'security']) script(tool, `#!/bin/sh\n[ -e "${home}/keys/$5" ] && echo hunter2\n`);
     script('launched', '#!/bin/sh\n');
-    const account = (name) => join(home, '.config/converse/accounts', `${name}.json`);
+    const account = (name: string) => join(home, '.config/converse/accounts', `${name}.json`);
     write(account('me'), { jid: 'me@example.org', mode: 'as_user', websocket_url: 'wss://example.org/ws', ...me });
     write(join(home, 'server/me@example.org'), '');
     write(join(home, 'server', me.jid ?? 'me@example.org'), '');
     write(join(home, 'fail.json'), {});
     writeFileSync(join(home, 'calls'), '');
     write(join(home, '.config/kronik/config.json'), { workspaces: { Test: { room: ROOM, launcher: join(bin, 'launched'), ...entry } } });
-    const world = { workspaces: [{ workspace_id: 'w1', label: 'Test' }], tabs: [], panes: [], busy: [] };
-    const addPane = (n, agent) => {
+    const world = { workspaces: [{ workspace_id: 'w1', label: 'Test' }], tabs: [] as object[], panes: [] as object[], busy: [] };
+    const addPane = (n: number, agent: string | null) => {
         world.tabs.push({ tab_id: `w1:t${n}`, workspace_id: 'w1', label: 'x' });
         world.panes.push({ pane_id: `w1:p${n}`, tab_id: `w1:t${n}`, workspace_id: 'w1', agent });
     };
@@ -124,14 +124,14 @@ function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
         PATH: `${bin}:/usr/bin:/bin`, HOME: home, HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1',
         KRONIK_STATE_DIR: join(home, 'state'), KRONIK_RUNTIME_DIR: join(home, 'run'), KRONIK_SANDBOX_SCRIPT: join(bin, 'launched'),
     };
-    const spawned = (cmd, args, opts) =>
-        new Promise((resolve) => {
+    const spawned = (cmd: string, args: string[], opts: SpawnOptionsWithoutStdio) =>
+        new Promise<{ stdout: string; stderr: string; status: number | null }>((resolve) => {
             const child = spawn(cmd, args, opts);
             const r = { stdout: '', stderr: '' };
-            for (const s of ['stdout', 'stderr']) child[s].on('data', (d) => (r[s] += d));
+            for (const s of ['stdout', 'stderr'] as const) child[s].on('data', (d) => (r[s] += d));
             child.on('close', (status) => resolve({ ...r, status }));
         });
-    const run = (args, more = {}) => spawned(process.execPath, [kronik, ...args], { cwd: home, env: { ...env, ...more } });
+    const run = (args: string[], more = {}) => spawned(process.execPath, [kronik, ...args], { cwd: home, env: { ...env, ...more } });
     return {
         home, account, run,
         /** `kronik sandbox claude` in pane 8 or 9, with the account its agent got. */
@@ -140,24 +140,24 @@ function newHome({ agents = ['claude'], entry = {}, me = {} } = {}) {
             const record = join(home, `state/agents/${encodeURIComponent(`w1:p${n}`)}.json`);
             return { ...r, account: existsSync(record) ? read(record).account : null };
         },
-        handoff: (...args) => run(['handoff', '--no-worktree', '--note', 'go', ...args], { HERDR_PANE_ID: 'w1:p1' }),
+        handoff: (...args: string[]) => run(['handoff', '--no-worktree', '--note', 'go', ...args], { HERDR_PANE_ID: 'w1:p1' }),
         /** A module's code, run with new-accounts.js as `m`. Prints what it returns. */
-        script: async (code) => {
-            const url = (f) => JSON.stringify(new URL(`../dist/${f}.js`, import.meta.url));
+        script: async (code: string) => {
+            const url = (f: string) => JSON.stringify(new URL(`../dist/${f}.js`, import.meta.url));
             const js = `import * as m from ${url('new-accounts')}; import { NoAccountError } from ${url('accounts')}; import { loadConfig } from ${url('config')}; import { listAccounts } from ${url('converse')};
                 console.log(JSON.stringify(await (async () => { ${code} })() ?? null));`;
             const r = await spawned(process.execPath, ['--input-type=module', '-e', js], { cwd: home, env });
             assert.equal(r.status, 0, r.stderr);
             return JSON.parse(r.stdout);
         },
-        fail: (what) => write(join(home, 'fail.json'), what),
+        fail: (what: unknown) => write(join(home, 'fail.json'), what),
         calls: () => readFileSync(join(home, 'calls'), 'utf8').split('\n').filter((l) => l && l !== 'accounts --json'),
-        has: (dir, name) => existsSync(join(home, dir, name)),
+        has: (dir: string, name: string) => existsSync(join(home, dir, name)),
         accounts: () => readdirSync(join(home, '.config/converse/accounts')).filter((f) => f !== 'me.json'),
         unfinished: () => (existsSync(join(home, 'state/unfinished')) ? readdirSync(join(home, 'state/unfinished')) : []),
     };
 }
-const finished = (h, n) => {
+const finished = (h: ReturnType<typeof newHome>, n: number) => {
     const jid = `${NAMES[n - 1]}@example.org`;
     for (const [dir, name] of [['server', jid], ['keys', jid], ['members', jid], ['approved', `${jid} me@example.org`]]) assert.ok(h.has(dir, name), `${dir}/${name}`);
     assert.deepEqual(h.unfinished(), []);
@@ -217,7 +217,7 @@ test('at max_agents the refusal names the setting', async () => {
 
 test('after a failure at any step, also just after it was done, no agent gets the account and the next try finishes it', async () => {
     const steps = ['invites create', 'accounts register', 'rooms config set', 'contacts add', 'daemon start --json --account gizmo'];
-    const failsAt = async (step) => {
+    const failsAt = async (step: string) => {
         const registering = /^(invites|accounts)/.test(step);
         // Before the step takes effect, and after.
         for (const code of [1, -1]) {
@@ -320,7 +320,7 @@ test('nothing in a sandbox makes an account, and an old converse is named', asyn
 
 test('kronik setup goes on past an account that is stuck, and stops at a failure of the server', async () => {
     const h = newHome({ agents: ['claude', null, null] });
-    const mark = (n) => write(join(h.home, `state/unfinished/${NAMES[n - 1]}.json`), { at: n });
+    const mark = (n: number) => write(join(h.home, `state/unfinished/${NAMES[n - 1]}.json`), { at: n });
     mark(2);
     mark(3);
     const finish = () => h.script("return m.finishAccounts(['gizmo', 'einstein'], { owner: 'me', inviter: 'me' });");
@@ -397,7 +397,7 @@ test("a dry run doesn't promise an account to an agent that has only a socket", 
 });
 
 test('what is wrong with one account alone has the next try make another; a failure of the server does not', async () => {
-    const tryIt = async (fail, name) => {
+    const tryIt = async (fail: object, name: string) => {
         const h = newHome();
         h.fail(fail);
         // Its clock runs fast, not to wait for the login.
@@ -451,7 +451,7 @@ test('a reserved name is tried again once its invite has expired', async () => {
 
 test('at max_agents the stuck accounts take turns, and an unreadable mark stops nothing', async () => {
     const h = newHome({ agents: ['claude', null, null], entry: { max_agents: 3 } });
-    const mark = (n) => join(h.home, `state/unfinished/${NAMES[n - 1]}.json`);
+    const mark = (n: number) => join(h.home, `state/unfinished/${NAMES[n - 1]}.json`);
     write(mark(2), { at: 1, stuck: true });
     write(mark(3), { at: 2, stuck: true });
     rmSync(join(h.home, 'keys/gizmo@example.org'));
@@ -470,7 +470,7 @@ test("accounts from before they had the agents' names are used, and count toward
     assert.equal((await h.sandbox(8)).account, 'test-tab-1');
     const config = join(h.home, 'world.json');
     const world = read(config);
-    world.panes.find((p) => p.pane_id === 'w1:p8').agent = 'claude';
+    world.panes.find((p: { pane_id: string }) => p.pane_id === 'w1:p8').agent = 'claude';
     write(config, world);
     const r = await h.sandbox(9);
     assert.equal(r.account, 'bender', r.stderr);

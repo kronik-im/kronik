@@ -43,7 +43,7 @@ test('a copy that is not what Claude writes does no harm', () => {
     for (const copy of [null, [], 'x', { projects: [] }, { projects: { '/p': null } }, JSON.parse('{"__proto__":{"x":1},"projects":{"__proto__":{"y":1}}}')]) {
         const out = refresh({ mcpServers: { a: {} } }, copy);
         assert.deepEqual(out.mcpServers, { a: {} });
-        assert.equal({}.x, undefined);
-        assert.equal({}.y, undefined);
+        assert.ok(!('x' in {}));
+        assert.ok(!('y' in {}));
     }
 });

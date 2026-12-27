@@ -11,10 +11,10 @@ after(() => rmSync(stateDir, { recursive: true, force: true }));
 const { resolveWorkspace, workspaceConfig, notSetUp, sandboxSettings, checkWorkspaces, sharedDirName, KRONIK_BIN } = await import('../dist/config.js');
 
 const config = { workspaces: { 'Kronik test': { room: 'k@c.org' }, Webshop: {} } };
-const ws = (workspace_id, label) => ({ workspace_id, label });
-const live = (...ids) => new Set(ids);
+const ws = (workspace_id: string, label: string) => ({ workspace_id, label });
+const live = (...ids: string[]) => new Set(ids);
 const pinDir = join(stateDir, 'workspaces');
-const pin = (id, key) => {
+const pin = (id: string, key: string | null) => {
     mkdirSync(pinDir, { recursive: true });
     writeFileSync(join(pinDir, `${id}.json`), JSON.stringify(key));
 };
@@ -74,7 +74,7 @@ test('workspaceConfig keeps one pin file per workspace, and the entry key gives 
     rmSync(pinDir, { recursive: true, force: true });
     pin('wA', 'Webshop');
     const herdrList = [ws('wJ', 'Kronik test'), ws('wA', 'Webshop')];
-    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList }).room, 'k@c.org');
+    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList })?.room, 'k@c.org');
     assert.equal(JSON.parse(readFileSync(join(pinDir, 'wJ.json'), 'utf8')), 'Kronik test');
     const after = workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik'), ws('wA', 'Webshop')] });
     assert.deepEqual(after, { label: 'Kronik test', room: 'k@c.org', launcher: null });
@@ -95,7 +95,7 @@ test('notSetUp says when another workspace holds the entry', () => {
 test('a pin file holding junk is ignored', () => {
     rmSync(pinDir, { recursive: true, force: true });
     pin('wJ', null);
-    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: [ws('wJ', 'Kronik test')] }).label, 'Kronik test');
+    assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: [ws('wJ', 'Kronik test')] })?.label, 'Kronik test');
 });
 
 test('a state dir that cannot be written still resolves, unsaved', () => {
@@ -103,7 +103,7 @@ test('a state dir that cannot be written still resolves, unsaved', () => {
     mkdirSync(pinDir);
     chmodSync(pinDir, 0o500);
     try {
-        assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: [ws('wJ', 'Kronik test')] }).label, 'Kronik test');
+        assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: [ws('wJ', 'Kronik test')] })?.label, 'Kronik test');
         assert.deepEqual(readdirSync(pinDir), []);
     } finally {
         chmodSync(pinDir, 0o700);
@@ -117,32 +117,32 @@ test("a workspace's launcher is its own command, else Kronik's sandbox when it h
     };
     const list = [ws('w1', 'Own'), ws('w2', 'Boxed'), ws('w3', 'Off')];
     rmSync(pinDir, { recursive: true, force: true });
-    assert.match(workspaceConfig(cfg, list[0], { live: list }).launcher[0], /\/bin\/l\.sh$/);
-    assert.deepEqual(workspaceConfig(cfg, list[1], { live: list }).launcher, [KRONIK_BIN, 'sandbox']);
-    assert.equal(workspaceConfig(cfg, list[2], { live: list }).launcher, null);
-    assert.equal(workspaceConfig({ workspaces: { Boxed: {} } }, list[1], { live: list }).launcher, null);
+    assert.match(workspaceConfig(cfg, list[0], { live: list })!.launcher![0], /\/bin\/l\.sh$/);
+    assert.deepEqual(workspaceConfig(cfg, list[1], { live: list })?.launcher, [KRONIK_BIN, 'sandbox']);
+    assert.equal(workspaceConfig(cfg, list[2], { live: list })?.launcher, null);
+    assert.equal(workspaceConfig({ workspaces: { Boxed: {} } }, list[1], { live: list })?.launcher, null);
     assert.equal(sandboxSettings(cfg, 'Off'), null);
-    assert.deepEqual(sandboxSettings(cfg, 'Boxed').allow, []);
+    assert.deepEqual(sandboxSettings(cfg, 'Boxed')?.allow, []);
 });
 
 test('a malformed sandbox block leaves every workspace working, and only kronik sandbox says so', () => {
     const cfg = { sandbox: { rw_dir: ['~/x'] }, workspaces: { Boxed: {} } };
     const list = [ws('w2', 'Boxed')];
     rmSync(pinDir, { recursive: true, force: true });
-    assert.deepEqual(workspaceConfig(cfg, list[0], { live: list }).launcher, [KRONIK_BIN, 'sandbox']);
+    assert.deepEqual(workspaceConfig(cfg, list[0], { live: list })?.launcher, [KRONIK_BIN, 'sandbox']);
     assert.throws(() => sandboxSettings(cfg, 'Boxed'), /doesn't take/);
 });
 
 test('shared memory is opt-in and a workspace can override the top-level setting', () => {
     const cfg = { sandbox: { shared_memory: true }, workspaces: { Inherited: {}, Off: { sandbox: { shared_memory: false } } } };
-    assert.equal(sandboxSettings(cfg, 'Inherited').shared_memory, true);
-    assert.equal(sandboxSettings(cfg, 'Off').shared_memory, false);
-    assert.equal(sandboxSettings({ workspaces: { Default: { sandbox: {} } } }, 'Default').shared_memory, false);
+    assert.equal(sandboxSettings(cfg, 'Inherited')?.shared_memory, true);
+    assert.equal(sandboxSettings(cfg, 'Off')?.shared_memory, false);
+    assert.equal(sandboxSettings({ workspaces: { Default: { sandbox: {} } } }, 'Default')?.shared_memory, false);
     assert.throws(() => sandboxSettings({ sandbox: { shared_memory: 'true' }, workspaces: {} }, 'Default'), /shared_memory.*must be a boolean/);
 });
 
 test('two workspaces with one room, or labels that differ only in case, are refused', () => {
-    const check = (workspaces) => () => checkWorkspaces({ workspaces });
+    const check = (workspaces: Record<string, object>) => () => checkWorkspaces({ workspaces });
     assert.throws(check({ A: { room: 'r@c.org' }, B: { room: ' R@c.org' } }), /"A" and "B" both have the room r@c\.org/);
     assert.throws(check({ Web: {}, web: {} }), /"Web" and "web" .*differ only in case/);
     check({ A: { room: 'r@c.org' }, B: { room: 's@c.org' }, C: {}, D: {} })();

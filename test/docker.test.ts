@@ -2,15 +2,16 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, request } from 'node:http';
+import { createServer, request, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { serveDocker } from '../dist/docker/proxy.js';
-import { BUILDER, ENDPOINTS, OWNER, createPolicy, outermost } from '../dist/docker/policy.js';
-import { containerOf, containersOf, execOf, imageOf, networkOf, pathStatOf, volumeOf } from '../dist/docker/daemon.js';
+import { BUILDER, ENDPOINTS, OWNER, createPolicy, outermost, type Policy } from '../dist/docker/policy.js';
+import { containerOf, containersOf, execOf, imageOf, networkOf, pathStatOf, volumeOf, type Ask, type DaemonAnswer } from '../dist/docker/daemon.js';
+import type { Refusal } from '../dist/docker/refusal.js';
 import { idAt, makeDirsIn } from '../dist/paths.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
@@ -21,10 +22,29 @@ writeFileSync(join(work, 'conf/a.yml'), 'a');
 symlinkSync(join(root, 'secret'), join(work, 'out'));
 symlinkSync('conf', join(work, 'in'));
 
+/** What the daemon says of a container, as far as the tests go by it. */
+interface Said {
+    Id?: string;
+    Name?: string;
+    State?: object;
+    Config?: object;
+    HostConfig?: Record<string, any>;
+    Mounts?: object[];
+    NetworkSettings?: object;
+    Labels?: object;
+}
+/** A request that reached the daemon. */
+interface Seen {
+    method?: string;
+    url: string;
+    path: string;
+    body: any;
+    headers: IncomingHttpHeaders;
+}
 const ID = { mine: 'a'.repeat(64), theirs: 'b'.repeat(64), other: 'c'.repeat(64), net: 'd'.repeat(64), theirNet: 'e'.repeat(64) };
-const byRef = (all) => (ref) => all.find((o) => o.Id === ref || o.Name === ref || o.Id.startsWith(ref));
-const annotated = (account) => ({ HostConfig: { Annotations: account ? { [OWNER]: account } : null } });
-const mine = { Id: ID.mine, Name: 'mine', HostConfig: { ...annotated('test-gizmo').HostConfig, CapDrop: ['CAP_MKNOD'] } };
+const byRef = (all: Said[]) => (ref: string) => all.find((o) => o.Id === ref || o.Name === ref || o.Id?.startsWith(ref));
+const annotated = (account: string | null) => ({ HostConfig: { Annotations: account ? { [OWNER]: account } : null } });
+const mine: Said & { HostConfig: object } = { Id: ID.mine, Name: 'mine', HostConfig: { ...annotated('test-gizmo').HostConfig, CapDrop: ['CAP_MKNOD'] } };
 const containers = byRef([
     mine,
     // Run by the user, from an image an agent put the label in.
@@ -33,28 +53,29 @@ const containers = byRef([
 ]);
 const networks = byRef([{ Id: ID.net, Name: 'net', Labels: { [OWNER]: 'test-gizmo' } }, { Id: ID.theirNet, Name: 'their_net', Labels: {} }]);
 const ANONYMOUS = 'f'.repeat(64);
-const images = { 'reg.io/a/mine:1': { Config: { Labels: { [BUILDER]: 'test-gizmo' } } }, 'postgres:17': { Config: {}, RepoDigests: ['postgres@sha256:1'] }, 'local/only:latest': { Config: {}, RepoDigests: [] }, 'localhost:5000/x:1': { Config: {}, RepoDigests: ['localhost:5000/x@sha256:1'] } };
+const images: Record<string, object> = { 'reg.io/a/mine:1': { Config: { Labels: { [BUILDER]: 'test-gizmo' } } }, 'postgres:17': { Config: {}, RepoDigests: ['postgres@sha256:1'] }, 'local/only:latest': { Config: {}, RepoDigests: [] }, 'localhost:5000/x:1': { Config: {}, RepoDigests: ['localhost:5000/x@sha256:1'] } };
 const execs = { ['1'.repeat(64)]: ID.mine, ['2'.repeat(64)]: ID.theirs };
 
-const seen = [];
-let gate = null; // While set, the daemon's answers wait for it.
-let open;
-let listed = []; // What the daemon lists as containers with the agent's label.
+const seen: Seen[] = [];
+let gate: Promise<void> | null = null; // While set, the daemon's answers wait for it.
+let open = () => {};
+let listed: object[] | null = []; // What the daemon lists as containers with the agent's label.
 const volumes = new Map();
 const upstream = join(root, 'daemon.sock');
 const daemon = createServer({ maxHeaderSize: 1024 * 1024 }, async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const text = Buffer.concat(chunks).toString();
-    if (gate) { seen.push({ path: req.url.replace(/^\/v1\.\d+/, '') }); await gate; seen.pop(); }
-    const [path] = req.url.replace(/^\/v1\.\d+/, '').split('?');
+    const { url = '' } = req;
+    if (gate) { seen.push({ path: url.replace(/^\/v1\.\d+/, '') } as Seen); await gate; seen.pop(); }
+    const [path] = url.replace(/^\/v1\.\d+/, '').split('?');
     const body = req.headers['content-type'] === 'application/json' && text ? JSON.parse(text) : text;
-    seen.push({ method: req.method, url: req.url, path, body, headers: req.headers });
-    const say = (status, value, headers = {}) => {
+    seen.push({ method: req.method, url, path, body, headers: req.headers });
+    const say = (status: number, value: unknown, headers = {}) => {
         res.writeHead(status, { 'content-type': 'application/json', ...headers });
         res.end(JSON.stringify(value));
     };
-    const found = (o) => (o ? say(200, o) : say(404, { message: 'no such object' }));
+    const found = (o: unknown) => (o ? say(200, o) : say(404, { message: 'no such object' }));
     let m;
     if (path === '/_ping') return say(200, 'OK', { 'api-version': '1.99', 'builder-version': '2' });
     if (path === '/version') return say(200, { ApiVersion: '1.99', Components: [{ Details: { ApiVersion: '1.99' } }] });
@@ -75,12 +96,12 @@ const daemon = createServer({ maxHeaderSize: 1024 * 1024 }, async (req, res) => 
     }
     return say(200, { Id: 'new' });
 });
-const streams = [];
+const streams: string[] = [];
 let openStreams = 0;
-daemon.on('upgrade', (req, socket) => {
+daemon.on('upgrade', ({ url = '' }, socket) => {
     // It isn't running: no stream.
-    if (req.url.includes('stream=0')) return socket.end('HTTP/1.1 409 Conflict\r\nContent-Length: 11\r\n\r\n{"message"}');
-    streams.push(req.url);
+    if (url.includes('stream=0')) return socket.end('HTTP/1.1 409 Conflict\r\nContent-Length: 11\r\n\r\n{"message"}');
+    streams.push(url);
     openStreams++;
     socket.on('close', () => openStreams--);
     socket.on('error', () => {});
@@ -91,15 +112,16 @@ daemon.on('upgrade', (req, socket) => {
     return socket.on('end', () => socket.end(`got ${got.slice(-5)}`));
 });
 volumes.set('their_data', { Name: 'their_data', Driver: 'local', Labels: null, Options: null });
-await new Promise((r) => daemon.listen(upstream, r));
+await new Promise<void>((r) => daemon.listen(upstream, r));
 const path = join(root, 'run/docker.sock');
-const refusals = [];
+const refusals: string[] = [];
 const server = await serveDocker({ path, upstream, account: 'test-gizmo', roots: [{ path: work, id: idAt(work) }], log: (l) => refusals.push(l) });
 after(() => [server, daemon].forEach((s) => (s.closeAllConnections(), s.close())));
 
+type Asked = [method: string, url: string, body?: unknown, headers?: OutgoingHttpHeaders];
 /** Ask the proxy: { status, body, headers, sent }, `sent` being what reached the daemon for it. */
-const ask = (method, url, body, headers = {}) =>
-    new Promise((resolve, reject) => {
+const ask = (...[method, url, body, headers = {}]: Asked) =>
+    new Promise<{ status: number; body: any; headers: IncomingHttpHeaders; sent: Seen; all: Seen[] }>((resolve, reject) => {
         seen.length = 0;
         const text = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
         const req = request({ socketPath: path, agent: false, method, path: url.startsWith('!') ? url.slice(1) : `/v1.50${url}`, headers: { ...(text && { 'content-type': 'application/json' }), ...headers } }, async (res) => {
@@ -111,12 +133,12 @@ const ask = (method, url, body, headers = {}) =>
             } catch {
                 // Text.
             }
-            resolve({ status: res.statusCode, body: parsed, headers: res.headers, sent: seen.at(-1), all: [...seen] });
+            resolve({ status: res.statusCode!, body: parsed, headers: res.headers, sent: seen.at(-1)!, all: [...seen] });
         });
         req.on('error', reject);
         req.end(text);
     });
-const refused = async (why, ...args) => {
+const refused = async (why: RegExp, ...args: Asked) => {
     const r = await ask(...args);
     assert.ok([400, 403].includes(r.status), `${args[1]} ${JSON.stringify(args[2])} gave ${r.status}`);
     assert.match(r.body.message, why);
@@ -124,8 +146,8 @@ const refused = async (why, ...args) => {
     for (const s of r.all) assert.ok(s.method === 'GET', `${s.method} ${s.url} was passed on`);
     return r;
 };
-const create = (HostConfig, more = {}) => ['POST', '/containers/create', { Image: 'alpine', HostConfig, ...more }];
-const created = async (...args) => {
+const create = (HostConfig: object, more = {}): Asked => ['POST', '/containers/create', { Image: 'alpine', HostConfig, ...more }];
+const created = async (...args: Parameters<typeof create>) => {
     const r = await ask(...create(...args));
     assert.equal(r.status, 200, r.body.message);
     return r.sent.body;
@@ -218,8 +240,8 @@ test("fields in another case, or there twice, don't get past the check", async (
 });
 
 test('a bind becomes a subpath of a read-only volume of the directory it is in', async () => {
-    const bind = (Source, ReadOnly = true) => ({ Type: 'bind', Source, Target: '/m', ReadOnly });
-    const mounted = async (host) => (await created(host)).HostConfig.Mounts[0];
+    const bind = (Source: string, ReadOnly = true) => ({ Type: 'bind', Source, Target: '/m', ReadOnly });
+    const mounted = async (host: object) => (await created(host)).HostConfig.Mounts[0];
     const mount = await mounted({ Binds: [`${work}/conf/a.yml:/m:ro`] });
     assert.match(mount.Source, /^kronik-bind-/);
     assert.deepEqual(mount, { Type: 'volume', Source: mount.Source, Target: '/m', ReadOnly: true, VolumeOptions: { NoCopy: true, Subpath: 'conf/a.yml' } });
@@ -281,8 +303,8 @@ test('a bind becomes a subpath of a read-only volume of the directory it is in',
 });
 
 test('links are followed only as long as they stay inside', async () => {
-    const at = async (name) => ask(...create({ Binds: [`${join(work, name)}:/m:ro`] }));
-    const link = (target, name) => symlinkSync(target, join(work, name));
+    const at = async (name: string) => ask(...create({ Binds: [`${join(work, name)}:/m:ro`] }));
+    const link = (target: string, name: string) => symlinkSync(target, join(work, name));
     link(join(work, 'conf'), 'absolute');
     link('absolute/../in/a.yml', 'chain');
     link('loop', 'loop');
@@ -298,21 +320,33 @@ test('links are followed only as long as they stay inside', async () => {
     }
 });
 
+interface Mount {
+    Type?: string;
+    Source: string;
+    Target: string;
+    ReadOnly?: boolean;
+    VolumeOptions?: { Subpath?: string };
+}
+interface WriterSpec {
+    roots: { path: string; writable?: boolean; base?: string }[];
+    readOnly?: string[];
+    guards?: string[];
+}
 /** A policy of its own, on directories made for the test: `bind()` gives a container's mounts, `start()` checks one with them. */
-function writer(name, dirs, spec) {
+function writer(name: string, dirs: string[], spec: WriterSpec) {
     const top = join(root, name);
     for (const d of dirs) mkdirSync(join(top, d), { recursive: true });
-    const at = (p) => (p ? join(top, p) : top);
+    const at = (p: string) => (p ? join(top, p) : top);
     const made = new Map();
-    let mounts = [];
-    const asked = []; // Of the daemon, but for lookups.
-    const container = {}; // What else it says of the container.
-    const inside = {}; // Its links, and what isn't there, by path.
-    const image = {};
-    const ask = async (method, path, body) => {
+    let mounts: Mount[] = [];
+    const asked: string[] = []; // Of the daemon, but for lookups.
+    const container: Said & { on?: ((act: string) => unknown) | null } = {}; // What else it says of the container.
+    const inside: Record<string, string | null> = {}; // Its links, and what isn't there, by path.
+    const image: { Volumes?: object } = {};
+    const ask = async (method: string, path: string, body?: any): Promise<Partial<DaemonAnswer>> => {
         if (path.includes('/images/')) return { status: 200, body: { Config: image } };
         if (method === 'HEAD') {
-            const at = new URLSearchParams(path.split('?')[1]).get('path');
+            const at = new URLSearchParams(path.split('?')[1]).get('path')!;
             if (inside[at] === null) return { status: 404, headers: {} };
             return { status: 200, headers: { 'x-docker-container-path-stat': Buffer.from(JSON.stringify({ name: at, mode: inside[at] ? 2 ** 27 + 0o777 : 2 ** 31 + 0o755, linkTarget: inside[at] ?? '' })).toString('base64') } };
         }
@@ -330,33 +364,33 @@ function writer(name, dirs, spec) {
         if (volume) return made.has(volume[1]) ? { status: 200, body: made.get(volume[1]) } : { status: 404 };
         return { status: 200, body: { Id: ID.mine, State: container.State, Config: container.Config, HostConfig: { CapDrop: ['CAP_MKNOD'], ...annotated('me').HostConfig, Mounts: mounts, ...container.HostConfig }, Mounts: mounts.map((m) => ({ Name: m.Source, Destination: m.Target })) } };
     };
-    const policyFor = ({ roots, readOnly = [], guards = [] }) =>
+    const policyFor = ({ roots, readOnly = [], guards = [] }: WriterSpec) =>
         createPolicy({
             account: 'me',
             roots: roots.map(({ path, base, ...r }) => ({ ...r, path: at(path), id: idAt(at(path)), ...(base !== undefined && { base: { path: at(base), id: idAt(at(base)) } }) })),
             readOnly: readOnly.map(at),
             guards: guards.map(at),
-            ask,
+            ask: ask as Ask,
         });
     let check = policyFor(spec);
-    const post = (path, body = {}) => check('POST', `/v1.50/containers/${path}`, async () => body);
-    const host = async (HostConfig) => (await post('create', { Image: 'x', HostConfig })).body.HostConfig;
+    const post = (path: string, body = {}) => check('POST', `/v1.50/containers/${path}`, async () => body);
+    const host = async (HostConfig: object) => ((await post('create', { Image: 'x', HostConfig })).body as { HostConfig: any }).HostConfig;
     return {
         at,
         asked,
         container,
         image,
         inside,
-        check: (...args) => check(...args),
+        check: (...args: Parameters<Policy>) => check(...args),
         host,
-        post: (...args) => post(...args),
-        bind: async (...binds) => (await host({ Binds: binds.map((b) => at(b)) })).Mounts,
+        post: (...args: Parameters<typeof post>) => post(...args),
+        bind: async (...binds: string[]): Promise<Mount[]> => (await host({ Binds: binds.map((b) => at(b)) })).Mounts,
         // As [target, path on the host, whether it is read-only].
-        seen: (list) => list.map((m) => [m.Target, relative(top, join(made.get(m.Source).Options.device, m.VolumeOptions.Subpath ?? '')), m.ReadOnly]),
-        start: (list, how = 'mine/start') => ((mounts = list), post(how)),
-        copyInto: (list) => ((mounts = list), check('PUT', '/v1.50/containers/mine/archive?path=/', async () => ({}))),
-        reset: (other) => (check = policyFor(other)),
-        volume: (m) => made.get(m.Source).Options,
+        seen: (list: Mount[]) => list.map((m) => [m.Target, relative(top, join(made.get(m.Source).Options.device, m.VolumeOptions?.Subpath ?? '')), m.ReadOnly]),
+        start: (list: Mount[], how = 'mine/start') => ((mounts = list), post(how)),
+        copyInto: (list: Mount[]) => ((mounts = list), check('PUT', '/v1.50/containers/mine/archive?path=/', async () => ({}))),
+        reset: (other: WriterSpec) => (check = policyFor(other)),
+        volume: (m: Mount) => made.get(m.Source).Options,
     };
 }
 
@@ -382,7 +416,7 @@ test("git's hooks stay read-only in a writable bind, and nothing around them can
     const guards = ['w/repo/.git/hooks', 'w/repo/trees/a/.git'];
     const w = writer('git', ['w/repo/.git/hooks', 'w/repo/.git/refs', 'w/repo/trees/a/src'], { roots: [{ path: 'w', writable: true }], guards });
     writeFileSync(w.at('w/repo/trees/a/.git'), 'gitdir: x');
-    const sorted = async (...b) => w.seen(await w.bind(...b)).sort();
+    const sorted = async (...b: string[]) => w.seen(await w.bind(...b)).sort();
     assert.deepEqual(await sorted('w:/m/'), [
         ['/m', 'w', false],
         ['/m/repo', 'w/repo', false],
@@ -405,13 +439,13 @@ test("git's hooks stay read-only in a writable bind, and nothing around them can
         ['/m/trees/.git', 'w/repo/trees/a/.git', true],
     ]);
     // So does an anonymous volume, which keeps a container from the repo's own.
-    const body = async (...paths) => (await w.post('create', { Image: 'x', HostConfig: { Binds: [`${w.at('w/repo')}:/m`] }, Volumes: Object.fromEntries(paths.map((p) => [p, {}])) })).body.HostConfig.Mounts;
+    const body = async (...paths: string[]) => ((await w.post('create', { Image: 'x', HostConfig: { Binds: [`${w.at('w/repo')}:/m`] }, Volumes: Object.fromEntries(paths.map((p) => [p, {}])) })).body as { HostConfig: { Mounts: Mount[] } }).HostConfig.Mounts;
     assert.deepEqual(w.seen(await body('/m/.git/')).map(([t]) => t).sort(), ['/m', '/m/trees', '/m/trees/a', '/m/trees/a/.git']);
     assert.equal((await body('/m', '/elsewhere')).length, 6);
     // And so do a volume of the image's, a tmpfs, and what comes from another container.
     const masked = ['/m', '/m/trees', '/m/trees/a', '/m/trees/a/.git'];
     const Binds = [`${w.at('w/repo')}:/m`];
-    const targets = async (more) => w.seen((await w.host({ Binds, ...more })).Mounts).map(([t]) => t).sort();
+    const targets = async (more: object) => w.seen((await w.host({ Binds, ...more })).Mounts).map(([t]) => t).sort();
     assert.deepEqual(await targets({ Tmpfs: { '/m/.git/': '' } }), masked);
     for (const t of ['/m', '/m/', '/x/../m']) await assert.rejects(targets({ Tmpfs: { [t]: '' } }), /both a tmpfs and another mount/);
     await w.start([{ Source: 'data', Target: '/m/.git' }]);
@@ -445,7 +479,7 @@ test('a worktree is bound from the checkout around it, where another agent can m
     const roots = [{ path: 'repo/trees/a', base: 'repo', writable: true }];
     const w = writer('base', ['repo/trees/a/src', 'repo/lib'], { roots });
     const [m] = await w.bind('repo/trees/a/src:/m');
-    assert.deepEqual([w.volume(m).device, m.VolumeOptions.Subpath], [w.at('repo'), 'trees/a/src']);
+    assert.deepEqual([w.volume(m).device, m.VolumeOptions?.Subpath], [w.at('repo'), 'trees/a/src']);
     await w.start([m]);
     await assert.rejects(w.bind('repo/lib:/m'), /isn't in one of/);
     w.reset({ roots, readOnly: ['repo/lib'] });
@@ -455,10 +489,10 @@ test('a worktree is bound from the checkout around it, where another agent can m
 test('a container starts only when nothing is mounted through a link of its own', async () => {
     const w = writer('through', ['w/repo/.git/hooks', 'w/repo/src'], { roots: [{ path: 'w', writable: true }], guards: ['w/repo/.git/hooks'] });
     const mounts = await w.bind('w/repo:/srv/app');
-    assert.equal((await w.start(mounts)).answer.status, 204);
+    assert.equal((await w.start(mounts)).answer?.status, 204);
     // Nor when it is another mount that goes through one, which could cover the first.
     const both = [...mounts, { Type: 'volume', Source: 'data', Target: '/a/b/c' }];
-    for (const [list, link] of [[mounts, '/srv'], [mounts, '/srv/app'], [mounts, '/srv/app/.git'], [both, '/a/b'], [mounts, '/dev/shm']]) {
+    for (const [list, link] of [[mounts, '/srv'], [mounts, '/srv/app'], [mounts, '/srv/app/.git'], [both, '/a/b'], [mounts, '/dev/shm']] as [Mount[], string][]) {
         w.inside[link] = '/elsewhere';
         w.asked.length = 0;
         await assert.rejects(w.start(list), /is a link in this container/, link);
@@ -481,7 +515,7 @@ test('a container starts only when nothing is mounted through a link of its own'
 test('a container with a writable bind near a git repo starts only through Kronik, and is checked while stopped', async () => {
     const w = writer('held', ['w/repo/.git/hooks', 'w/repo/src', 'plain'], { roots: [{ path: 'w', writable: true }, { path: 'plain', writable: true }], guards: ['w/repo/.git/hooks'] });
     const RestartPolicy = { Name: 'unless-stopped' };
-    const { answer } = await w.post('create', { HostConfig: { Binds: [`${w.at('w/repo/src')}:/m`], RestartPolicy } });
+    const { answer } = (await w.post('create', { HostConfig: { Binds: [`${w.at('w/repo/src')}:/m`], RestartPolicy } })) as { answer: { status: number; body: any } };
     assert.deepEqual([answer.status, answer.body.given.HostConfig.RestartPolicy, answer.body.Warnings.length], [201, { Name: 'no' }, 1]);
     assert.match(answer.body.Warnings[0], /"unless-stopped" is left out/);
     assert.deepEqual((await w.host({ Binds: [`${w.at('plain')}:/m`], RestartPolicy })).RestartPolicy, RestartPolicy);
@@ -497,7 +531,7 @@ test('a container with a writable bind near a git repo starts only through Kroni
     w.container.HostConfig = {};
     // Swapped while it stops.
     w.asked.length = 0;
-    w.container.on = (act) => {
+    w.container.on = (act: string) => {
         if (act !== 'stop') return;
         renameSync(w.at('w/repo/src'), w.at('w/src'));
         symlinkSync(w.at('w/repo/.git/hooks'), w.at('w/repo/src'));
@@ -511,7 +545,7 @@ test('a container with a writable bind near a git repo starts only through Kroni
     w.asked.length = 0;
     w.container.on = () => new Promise((r) => setTimeout(() => r((w.container.State = { Running: true })), 20));
     const two = await Promise.all([w.start(src), w.start(src)]);
-    assert.deepEqual([two.map((r) => r.answer.status), w.asked], [[204, 304], ['start']]);
+    assert.deepEqual([two.map((r) => r.answer?.status), w.asked], [[204, 304], ['start']]);
 });
 
 test('a container is used only while the agent may have what it binds', async () => {
@@ -532,7 +566,7 @@ test('a container is used only while the agent may have what it binds', async ()
 
 test('where to mount something is an absolute path, however it is spelled', async () => {
     const w = writer('target', ['w'], { roots: [{ path: 'w', writable: true }] });
-    const mount = async (Target, Type = 'volume') => (await w.host({ Mounts: [{ Type, Target }] })).Mounts[0].Target;
+    const mount = async (Target: unknown, Type = 'volume') => (await w.host({ Mounts: [{ Type, Target }] })).Mounts[0].Target;
     for (const type of ['volume', 'tmpfs']) {
         assert.equal(await mount('/a/../b/', type), '/b');
         for (const bad of [undefined, '', 'x', 5]) await assert.rejects(mount(bad, type), /must be/);
@@ -571,9 +605,9 @@ test('a missing source is made where Docker would and the agent can, as the user
     writeFileSync(w.at('w/file'), '');
     assert.deepEqual(w.seen(await w.bind('w/a/b:/m')), [['/m', 'w/a/b', false]]);
     assert.ok(statSync(w.at('w/a/b')).isDirectory());
-    assert.equal(statSync(w.at('w/a/b')).uid, process.getuid());
+    assert.equal(statSync(w.at('w/a/b')).uid, process.getuid?.());
     await w.bind('w/c:/m:ro', 'w/c:/n');
-    const mount = (CreateMountpoint) => w.host({ Mounts: [{ Type: 'bind', Source: w.at('w/d'), Target: '/m', BindOptions: { CreateMountpoint } }] });
+    const mount = (CreateMountpoint: boolean) => w.host({ Mounts: [{ Type: 'bind', Source: w.at('w/d'), Target: '/m', BindOptions: { CreateMountpoint } }] });
     // As with compose's create_host_path: false.
     await assert.rejects(mount(false), /doesn't exist/);
     assert.ok(!existsSync(w.at('w/d')));
@@ -596,7 +630,7 @@ test('a missing source is made where Docker would and the agent can, as the user
 test('a bind that has another filesystem inside is refused', async () => {
     const other = await serveDocker({ path: join(root, 'run3/docker.sock'), upstream, account: 'test-gizmo', roots: [{ path: '/dev', id: idAt('/dev') }] });
     const body = JSON.stringify({ HostConfig: { Binds: ['/dev:/m:ro'] } });
-    const text = await new Promise((resolve) => request({ socketPath: join(root, 'run3/docker.sock'), agent: false, method: 'POST', path: '/v1.50/containers/create' }, async (res) => resolve(Buffer.concat(await res.toArray()).toString())).end(body));
+    const text = await new Promise<string>((resolve) => request({ socketPath: join(root, 'run3/docker.sock'), agent: false, method: 'POST', path: '/v1.50/containers/create' }, async (res) => resolve(Buffer.concat(await res.toArray()).toString())).end(body));
     other.close();
     assert.match(text, /another filesystem is mounted at \/dev\//);
 });
@@ -620,7 +654,7 @@ test('a container that replaces another can keep its anonymous volumes', async (
 });
 
 test("a container can't come to join a network of the user's by its name", async () => {
-    for (const [networks, NetworkMode, why] of [[{ their_net: {} }, 'default', /their_net isn't yours/], [{}, 'their_net', /their_net isn't yours/]]) {
+    for (const [networks, NetworkMode, why] of [[{ their_net: {} }, 'default', /their_net isn't yours/], [{}, 'their_net', /their_net isn't yours/]] as [object, string, RegExp][]) {
         Object.assign(mine, { NetworkSettings: { Networks: networks }, HostConfig: { ...mine.HostConfig, NetworkMode } });
         for (const how of ['start', 'restart']) await refused(why, 'POST', `/containers/mine/${how}`);
     }
@@ -630,7 +664,7 @@ test("a container can't come to join a network of the user's by its name", async
     delete mine.HostConfig.NetworkMode;
     // Nor by a restart of the daemon's own, once the name is free.
     const byName = { HostConfig: { NetworkMode: 'net' } };
-    for (const [c, restart] of [[{ State: 'exited', NetworkSettings: { Networks: { net: {} } } }], [{ State: 'running', ...byName }], [{ State: 'restarting', ...byName }], [{ State: 'exited', ...byName }, 'always'], [{ State: 'exited', ...byName }, 'on-failure'], [{ State: 'running', HostConfig: { NetworkMode: ID.net } }]]) {
+    for (const [c, restart] of [[{ State: 'exited', NetworkSettings: { Networks: { net: {} } } }], [{ State: 'running', ...byName }], [{ State: 'restarting', ...byName }], [{ State: 'exited', ...byName }, 'always'], [{ State: 'exited', ...byName }, 'on-failure'], [{ State: 'running', HostConfig: { NetworkMode: ID.net } }]] as [object, string?][]) {
         listed = [{ Id: ID.mine, Names: ['/mine'], ...c }];
         mine.HostConfig.RestartPolicy = { Name: restart ?? '' };
         const r = await ask('DELETE', '/networks/net');
@@ -654,7 +688,7 @@ test("a container can't come to join a network of the user's by its name", async
 
 test("a pull doesn't replace an image the agent didn't build", async () => {
     images['image:2'] = { Config: { Labels: { [BUILDER]: 'test-gizmo' } } };
-    const pull = (image, tag) => ['POST', `/images/create?${new URLSearchParams({ fromImage: image, ...(tag && { tag }) })}`];
+    const pull = (image: string, tag?: string): Asked => ['POST', `/images/create?${new URLSearchParams({ fromImage: image, ...(tag && { tag }) })}`];
     for (const p of [pull('image', '2'), pull('postgres@sha256:12'), pull('new', 'latest'), pull('localhost:5000/new', '1'), pull('a', 'sha256:12')]) assert.equal((await ask(...p)).status, 200, p[1]);
     // Also one with a digest, which some daemons give local builds.
     for (const p of [pull('postgres', '17'), pull('postgres:17'), pull('local/only', 'latest')]) await refused(/didn't build/, ...p);
@@ -669,7 +703,7 @@ test("inspecting an image by name goes on past containers", async () => {
 });
 
 test("every endpoint for an object refuses one that isn't the agent's", async () => {
-    const theirs = { container: 'theirs', network: 'their_net', volume: 'their_data', exec: '2'.repeat(64), image: 'postgres:17' };
+    const theirs: Record<string, string> = { container: 'theirs', network: 'their_net', volume: 'their_data', exec: '2'.repeat(64), image: 'postgres:17' };
     const own = { container: 'mine', network: 'net', volume: 'own_data', exec: '1'.repeat(64), image: 'reg.io/a/mine:1' };
     volumes.set('own_data', { Name: 'own_data', Driver: 'local', Labels: { [OWNER]: 'test-gizmo' } });
     let n = 0;
@@ -677,7 +711,7 @@ test("every endpoint for an object refuses one that isn't the agent's", async ()
         const [, method, path, kind] = /^(\w+) (.*\{(\w+)\}.*)$/.exec(key) ?? [];
         if (!kind || kind === 'any') continue;
         n++;
-        const url = (names) => path.replace(/\{\w+\}/, names[kind]);
+        const url = (names: Record<string, string>) => path.replace(/\{\w+\}/, names[kind]);
         const bad = await ask(method, url(theirs));
         assert.equal(bad.status, 403, key);
         assert.ok(bad.all.every((s) => s.method === 'GET' && (s.path.endsWith('/json') || s.path.endsWith(`/${theirs[kind]}`))), key);
@@ -689,7 +723,7 @@ test("every endpoint for an object refuses one that isn't the agent's", async ()
 
 test("a name in a body can't lead a lookup elsewhere", async () => {
     for (const ref of ['../info', 'mine/json?x=', 'a b', '-x', '%6dine']) {
-        const bodies = [create({ PidMode: `container:${ref}` }), create({ VolumesFrom: [ref] }), create({ NetworkMode: ref }), create({ Mounts: [{ Type: 'volume', Source: ref, Target: '/d' }] }), ['POST', '/volumes/create', { Name: ref }], ['POST', '/networks/net/connect', { Container: ref }], ['POST', '/networks/net/disconnect', { Container: ref }]];
+        const bodies: Asked[] = [create({ PidMode: `container:${ref}` }), create({ VolumesFrom: [ref] }), create({ NetworkMode: ref }), create({ Mounts: [{ Type: 'volume', Source: ref, Target: '/d' }] }), ['POST', '/volumes/create', { Name: ref }], ['POST', '/networks/net/connect', { Container: ref }], ['POST', '/networks/net/disconnect', { Container: ref }]];
         for (const b of bodies) {
             const { all } = await refused(/isn't the name of|can't name/, ...b);
             assert.ok(all.every((s) => s.path === '/networks/net'), JSON.stringify(b));
@@ -707,10 +741,10 @@ test("what the daemon says is refused when it isn't what the rules go by", async
         [/the container\.Config\.Volumes isn't an object/, { Config: { Volumes: ['/v'] } }],
         [/the container\.HostConfig\.CapDrop isn't a list/, { HostConfig: { CapDrop: 'MKNOD' } }],
         [/the container\.HostConfig\.Mounts\[0\]\.ReadOnly isn't true or false/, { HostConfig: { Mounts: [{ ...mounts[0], ReadOnly: 'true' }] } }],
-    ];
+    ] as const;
     for (const [message, answer] of cases) {
         Object.assign(w.container, { State: undefined, Config: undefined, HostConfig: undefined }, answer);
-        await assert.rejects(w.start(mounts), (e) => e.status === 502 && message.test(e.message), String(message));
+        await assert.rejects(w.start(mounts), (e: Refusal) => e.status === 502 && message.test(e.message), String(message));
     }
     // What Go leaves out, or gives null for, is empty.
     Object.assign(w.container, { State: undefined, Config: { Volumes: null }, HostConfig: { Tmpfs: null, RestartPolicy: null } }, good);
@@ -725,7 +759,7 @@ test("what the daemon says is refused when it isn't what the rules go by", async
 
 test("each of the daemon's objects is checked where the rules go by it", () => {
     const id = 'a';
-    const cases = [
+    const cases: [(body: unknown) => unknown, unknown, unknown[]][] = [
         [containerOf, { Id: id }, [{}, { Id: 1 }, { Id: id, HostConfig: { Annotations: 'x' } }, { Id: id, Mounts: [{ Name: 1 }] }]],
         [networkOf, { Id: id, Name: 'n' }, [{ Name: 'n' }, { Id: id }, { Id: id, Name: 'n', Labels: ['x'] }]],
         [volumeOf, { Name: 'v' }, [{}, { Name: 'v', Labels: 'x' }, { Name: 'v', Options: ['x'] }, { Name: 'v', Driver: 1 }]],
@@ -737,16 +771,16 @@ test("each of the daemon's objects is checked where the rules go by it", () => {
         check(good);
         for (const body of [...bad, 'x']) assert.throws(() => check(body), { status: 502 }, `${check.name} ${JSON.stringify(body)}`);
     }
-    const stat = (value) => pathStatOf({ 'x-docker-container-path-stat': Buffer.from(JSON.stringify(value)).toString('base64') });
-    assert.deepEqual([stat({ mode: 0o755 }), stat({ mode: 2 ** 27 }), stat({ mode: 0, linkTarget: '/x' })].map((s) => s.isLink), [false, true, true]);
+    const stat = (value: unknown) => pathStatOf({ 'x-docker-container-path-stat': Buffer.from(JSON.stringify(value)).toString('base64') });
+    assert.deepEqual([stat({ mode: 0o755 }), stat({ mode: 2 ** 27 }), stat({ mode: 0, linkTarget: '/x' })].map((s) => s?.isLink), [false, true, true]);
     for (const none of [stat({}), stat({ mode: '1' }), stat(null), pathStatOf({})]) assert.equal(none, null);
 });
 
 test('the smaller rules', async () => {
     const label = { [OWNER]: 'x' };
-    const net = (more) => ['POST', '/networks/create', { Name: 'n', ...more }];
-    const vol = (VolumeOptions) => create({ Mounts: [{ Type: 'volume', Source: 'new', Target: '/d', VolumeOptions }] });
-    const cases = [
+    const net = (more: object): Asked => ['POST', '/networks/create', { Name: 'n', ...more }];
+    const vol = (VolumeOptions: object) => create({ Mounts: [{ Type: 'volume', Source: 'new', Target: '/d', VolumeOptions }] });
+    const cases: [RegExp, Asked][] = [
         [/Kronik's to set/, create({}, { Labels: { 'IM.Kronik.agent': 'x' } })],
         [/Kronik's to set/, net({ Labels: label })],
         [/Kronik's to set/, ['POST', '/volumes/create', { Name: 'n', Labels: label }]],
@@ -774,9 +808,9 @@ test('the smaller rules', async () => {
 });
 
 test('long build arguments pass, and what is too long is refused with a status', async () => {
-    const args = (n) => `/build?buildargs=${encodeURIComponent(JSON.stringify({ A: 'x'.repeat(n) }))}`;
+    const args = (n: number) => `/build?buildargs=${encodeURIComponent(JSON.stringify({ A: 'x'.repeat(n) }))}`;
     assert.equal((await ask('GET', `/containers/json?filters=${encodeURIComponent(JSON.stringify({ name: ['x'.repeat(100_000)] }))}`)).status, 200);
-    const status = (n) => new Promise((resolve, reject) => request({ socketPath: path, agent: false, method: 'POST', path: `/v1.50${args(n)}` }, (res) => resolve(res.resume().statusCode)).on('error', reject).end());
+    const status = (n: number) => new Promise((resolve, reject) => request({ socketPath: path, agent: false, method: 'POST', path: `/v1.50${args(n)}` }, (res) => resolve(res.resume().statusCode)).on('error', reject).end());
     assert.equal(await status(1_200_000), 431);
     assert.ok(refusals.some((l) => l.includes(' 431 ') || l.startsWith('431 ')));
 });
@@ -805,7 +839,7 @@ test("a client that has gone gets nothing passed on", async () => {
 test('what a command wrote arrives though it left its input unread', async () => {
     // Processes of their own: in one, neither end runs while the other writes.
     const dir = mkdtempSync(join(root, 'early-'));
-    const node = (code, ...args) => spawn(process.execPath, ['--input-type=module', '-e', code, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const node = (code: string, ...args: string[]) => spawn(process.execPath, ['--input-type=module', '-e', code, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
     const early = node(`
         import { createServer } from 'node:http';
         const server = createServer((req, res) => res.end(JSON.stringify({ Id: 'a', HostConfig: { Annotations: { '${OWNER}': 'x' } } })));
@@ -840,7 +874,7 @@ test('directories inside others are bound from the outer one', () => {
 
 test("a volume must be the agent's own, or new", async () => {
     const { HostConfig } = await created({ Binds: ['data:/d', '/anonymous'] });
-    assert.deepEqual(HostConfig.Mounts.map((m) => [m.Type, m.Source, m.ReadOnly]), [['volume', 'data', false], ['volume', undefined, false]]);
+    assert.deepEqual(HostConfig.Mounts.map((m: Mount) => [m.Type, m.Source, m.ReadOnly]), [['volume', 'data', false], ['volume', undefined, false]]);
     assert.equal(volumes.get('data').Labels[OWNER], 'test-gizmo');
     await refused(/their_data isn't yours/, ...create({ Binds: ['their_data:/d:ro'] }));
     await refused(/their_data isn't yours/, ...create({ Mounts: [{ Type: 'volume', Source: 'their_data', Target: '/d' }] }));
@@ -883,7 +917,7 @@ test('a network is a plain bridge', async () => {
 test("containers are used by id, and only the agent's own", async () => {
     const uses = [['GET', 'json'], ['GET', 'logs?stdout=1'], ['GET', 'archive?path=/'], ['PUT', 'archive?path=/'], ['POST', 'stop'], ['POST', 'kill'], ['POST', 'rename?name=x'], ['POST', 'update'], ['POST', 'exec'], ['DELETE', '']];
     for (const [method, what] of uses) {
-        const url = (name) => `/containers/${name}${what && `/${what}`}`;
+        const url = (name: string) => `/containers/${name}${what && `/${what}`}`;
         const r = await ask(method, url('mine'));
         assert.equal(r.status, 200, `${method} ${what}: ${r.body.message}`);
         assert.ok(r.sent.path.startsWith(`/containers/${ID.mine}`), r.sent.path);
@@ -899,7 +933,7 @@ test("containers are used by id, and only the agent's own", async () => {
 test("lists and events are filtered to the agent's own", async () => {
     const mine = `${OWNER}=test-gizmo`;
     for (const p of ['/containers/json', '/networks', '/volumes', '/events']) {
-        const filters = async (given) => JSON.parse(new URLSearchParams((await ask('GET', `${p}?${new URLSearchParams(given)}`)).sent.url.split('?')[1]).get('filters'));
+        const filters = async (given: Record<string, string>) => JSON.parse(new URLSearchParams((await ask('GET', `${p}?${new URLSearchParams(given)}`)).sent.url.split('?')[1]).get('filters')!);
         assert.deepEqual(await filters({}), { label: [mine] });
         assert.deepEqual(await filters({ filters: '{"label":["a=b"],"name":{"x":true}}' }), { label: ['a=b', mine], name: ['x'] });
         await refused(/filters/, 'GET', `${p}?filters=x`);
@@ -907,27 +941,27 @@ test("lists and events are filtered to the agent's own", async () => {
 });
 
 test("a build is a classic one, from a context, and leaves the user's images alone", async () => {
-    const build = (q) => ['POST', `/build?${q}`, 'tar', { 'content-type': 'application/x-www-form-urlencoded' }];
+    const build = (q: string): Asked => ['POST', `/build?${q}`, 'tar', { 'content-type': 'application/x-www-form-urlencoded' }];
     const r = await ask(...build('t=reg.io/a/mine:1&t=new&networkmode=default&securityopt=null&labels=%7B%22a%22%3A%22b%22%7D'));
     assert.equal(r.status, 200, r.body.message);
     const q = new URLSearchParams(r.sent.url.split('?')[1]);
-    assert.deepEqual([q.getAll('t'), JSON.parse(q.get('labels'))], [['reg.io/a/mine:1', 'new'], { a: 'b', [BUILDER]: 'test-gizmo' }]);
+    assert.deepEqual([q.getAll('t'), JSON.parse(q.get('labels')!)], [['reg.io/a/mine:1', 'new'], { a: 'b', [BUILDER]: 'test-gizmo' }]);
     assert.equal(q.get('forcerm'), '1');
     assert.deepEqual([r.sent.body, r.sent.headers['content-type']], ['tar', 'application/x-tar']);
-    for (const [q, why] of [['version=2', /DOCKER_BUILDKIT=0/], ['remote=https://x/', /remote/], ['pull=1', /pull/], ['networkmode=host', /host's network/], ['networkmode=their_net', /isn't yours/], ['securityopt=%5B%22a%22%5D', /securityopt/], ['cgroupparent=x', /cgroupparent/], ['outputs=x', /outputs/], ['t=postgres:17', /didn't build/], ['t=../info', /can't name/], [`labels=%7B%22${BUILDER}%22%3A%22x%22%7D`, /Kronik's/]]) await refused(why, ...build(q));
+    for (const [q, why] of [['version=2', /DOCKER_BUILDKIT=0/], ['remote=https://x/', /remote/], ['pull=1', /pull/], ['networkmode=host', /host's network/], ['networkmode=their_net', /isn't yours/], ['securityopt=%5B%22a%22%5D', /securityopt/], ['cgroupparent=x', /cgroupparent/], ['outputs=x', /outputs/], ['t=postgres:17', /didn't build/], ['t=../info', /can't name/], [`labels=%7B%22${BUILDER}%22%3A%22x%22%7D`, /Kronik's/]] as [string, RegExp][]) await refused(why, ...build(q));
     assert.equal((await ask('DELETE', '/images/reg.io/a/mine:1')).sent.path, '/images/reg.io/a/mine:1');
     assert.equal(new URLSearchParams((await ask(...build('networkmode=net'))).sent.url.split('?')[1]).get('networkmode'), ID.net);
     await refused(/isn't yours/, 'DELETE', '/images/postgres:17');
 });
 
 test('a followed log arrives as it is written', async () => {
-    const chunks = [];
+    const chunks: string[] = [];
     await new Promise((resolve) => request({ socketPath: path, path: '/v1.50/containers/mine/logs?follow=1&stdout=1' }, (res) => res.on('data', (d) => chunks.push(String(d))).on('end', resolve)).end());
     assert.deepEqual(chunks, ['first', 'second']);
 });
 
 /** An upgrade request, sent in pieces, and all that comes back. */
-const upgrade = async (url, body, ...rest) => {
+const upgrade = async (url: string, body: string, ...rest: string[]) => {
     const socket = connect({ path, allowHalfOpen: true });
     let got = '';
     socket.on('data', (d) => (got += d));
@@ -951,7 +985,7 @@ test('attach and exec become a stream both ways, once checked', async () => {
     assert.ok((await upgrade('/containers/mine/attach?stream=1&stdin=1', '', 'input')).endsWith('got input'));
     assert.match(await upgrade('/containers/mine/attach?stream=0', ''), /^HTTP\/1\.1 409 Conflict[^]*\{"message"\}$/);
     const before = streams.length;
-    for (const [url, body, why] of [['/containers/theirs/attach?stream=1', '', /isn't yours/], [`/exec/${'2'.repeat(64)}/start`, '{}', /isn't yours/], [start, '{"Privileged":true}', /Privileged/], ['/session', '', /BUILDKIT/], ['/grpc', '', /BUILDKIT/], ['/containers/mine/stop', '', /can't become a stream/]]) {
+    for (const [url, body, why] of [['/containers/theirs/attach?stream=1', '', /isn't yours/], [`/exec/${'2'.repeat(64)}/start`, '{}', /isn't yours/], [start, '{"Privileged":true}', /Privileged/], ['/session', '', /BUILDKIT/], ['/grpc', '', /BUILDKIT/], ['/containers/mine/stop', '', /can't become a stream/]] as [string, string, RegExp][]) {
         const r = await upgrade(url, body);
         assert.match(r, /^HTTP\/1\.1 40[03]/);
         assert.match(r, why);
@@ -967,5 +1001,5 @@ test('refusals are logged, and a daemon that is gone is said to be', async () =>
     assert.equal(status, 502);
     // A name from a body can't make a line of its own.
     await refused(/isn't/, ...create({ PidMode: 'container:a\n200 GET \u001b[2J' }));
-    assert.doesNotMatch(refusals.at(-1), /[\n\u001b]/);
+    assert.doesNotMatch(refusals.at(-1)!, /[\n\u001b]/);
 });

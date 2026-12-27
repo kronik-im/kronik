@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, statSync, symlinkSync, lstatSync, existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { connect, createServer } from 'node:net';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cliSkill } from '../dist/converse.js';
@@ -14,7 +14,7 @@ const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
 const bin = join(root, 'bin');
 mkdirSync(bin);
 
-const script = (path, body) => {
+const script = (path: string, body: string) => {
     writeFileSync(path, body);
     chmodSync(path, 0o755);
 };
@@ -88,7 +88,7 @@ script(
     `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`,
 );
 // A config dir of its own, so no test changes another's.
-const newConfig = (cfg) => {
+const newConfig = (cfg: unknown) => {
     const dir = mkdtempSync(join(root, 'config-'));
     writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg));
     return dir;
@@ -112,14 +112,14 @@ const baseEnv = {
     KRONIK_STATE_DIR: state,
     KRONIK_RUNTIME_DIR: join(root, 'run'),
 };
-const run = (args, env = {}, cwd = undefined) => {
+const run = (args: string[], env: NodeJS.ProcessEnv = {}, cwd?: string) => {
     const r = spawnSync(process.execPath, [kronik, 'sandbox', ...args], { encoding: 'utf8', cwd, env: { ...baseEnv, ...env } });
     const got = r.status === 0 ? JSON.parse(readFileSync(record, 'utf8')) : null;
     return { ...r, got };
 };
 
 test("an agent can read the log of a teammate, not that of the user's own account", () => {
-    const account = (name, cfg) => {
+    const account = (name: string, cfg: object) => {
         const file = join(root, `${name}.json`);
         writeFileSync(file, JSON.stringify(cfg));
         return JSON.stringify({ name, config: file, jid: `${name}@example.org` });
@@ -246,7 +246,7 @@ test('nor when bwrap finds another directory there than the checks did', (t) => 
     const repo = join(home, 'mount race', 'app');
     const other = join(home, 'mount-private');
     const tree = join(home, 'mount race', 'tree');
-    const git = (...args) => {
+    const git = (...args: string[]) => {
         const r = spawnSync('git', ['-C', repo, '-c', 'user.name=x', '-c', 'user.email=x@example.org', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
         assert.equal(r.status, 0, r.stderr);
     };
@@ -268,7 +268,7 @@ test('nor when bwrap finds another directory there than the checks did', (t) => 
             `process.exit(require('child_process').spawnSync(${JSON.stringify(real)}, a, { stdio: 'inherit' }).status ?? 1);\n`,
     );
     for (const backend of ['srt', 'bwrap']) {
-        const start = (dir, from = '') => {
+        const start = (dir: string, from = '') => {
             writeFileSync(fromFile, from);
             return spawnSync(process.execPath, [kronik, 'sandbox', 'claude'], {
                 encoding: 'utf8',
@@ -356,7 +356,7 @@ test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
     });
     assert.equal(r.status, 0, r.stderr);
     const out = readFileSync(args, 'utf8').split('\n');
-    const has = (...seq) => out.some((_, i) => seq.every((x, k) => out[i + k] === x));
+    const has = (...seq: string[]) => out.some((_, i) => seq.every((x, k) => out[i + k] === x));
     assert.ok(has('--ro-bind', restricted, restricted), 'the restricted socket dir is not mounted read-only');
     assert.ok(has('--ro-bind', shared, shared), 'the shared dir is not mounted read-only');
     assert.ok(has('--bind', join(shared, 'gizmo'), join(shared, 'gizmo')), "the agent's part of the shared dir is not writable");
@@ -412,7 +412,7 @@ command -v converse
 });
 
 test('the backend is the block\'s, the workspace\'s before the top one\'s, and the caller\'s before both', () => {
-    const backend = (cfg, env = {}) => {
+    const backend = (cfg: object, env = {}) => {
         // Through a stand-in Node and script, which show what would be started.
         const r = spawnSync(process.execPath, ['--input-type=module', '-e', `
             import { sandboxCommand } from ${JSON.stringify(new URL('../dist/sandbox.js', import.meta.url).href)};
@@ -438,7 +438,7 @@ test('outside a Kronik workspace it says why and exits non-zero', () => {
     const cases = [
         [{ HERDR_PANE_ID: 'w2:p1' }, /isn't set up for workspace "Other"/],
         [{ HERDR_ENV: '' }, /not in a Herdr pane/],
-    ];
+    ] as const;
     for (const [env, why] of cases) {
         const { status, stderr } = run(['claude'], env);
         assert.equal(status, 1, stderr);
@@ -455,7 +455,7 @@ test('outside a Kronik workspace it says why and exits non-zero', () => {
 const projects = join(home, 'projects');
 const repo = join(projects, 'app');
 const worktree = join(repo, '.claude/worktrees/tab-2');
-const gitDir = (dir) => {
+const gitDir = (dir: string) => {
     for (const d of ['objects', 'refs']) mkdirSync(join(dir, d), { recursive: true });
     writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/master\n');
 };
@@ -490,7 +490,7 @@ test("the workspace's sandbox block sets up its agents, with the top block's add
 test('shared memory follows the repository across worktrees and harnesses', () => {
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { shared_memory: true } } } });
     const env = { KRONIK_CONFIG_DIR: cfg };
-    const launch = (args, dir, extra = {}) => {
+    const launch = (args: string[], dir: string, extra = {}) => {
         const { status, stderr, got } = run(args, { ...env, ...extra }, dir);
         assert.equal(status, 0, stderr);
         return got;
@@ -561,7 +561,7 @@ test('shared memory separates projects under a home repo and uses a submodule ch
     const b = join(dotHome, 'proj-b');
     mkdirSync(a);
     mkdirSync(b);
-    const memory = (dir) => {
+    const memory = (dir: string) => {
         const { status, stderr, got } = run(['codex'], { HOME: dotHome, KRONIK_CONFIG_DIR: cfg }, dir);
         assert.equal(status, 0, stderr);
         return got.env.KRONIK_SHARED_MEMORY;
@@ -606,7 +606,7 @@ cat "$KRONIK_SHARED_MEMORY/MEMORY.md"
 echo codex >> "$KRONIK_SHARED_MEMORY/MEMORY.md"
 printf '%s\n' "$KRONIK_SHARED_MEMORY"
 `);
-    const launch = (backend, harness, dir) => spawnSync(process.execPath, [kronik, 'sandbox', harness, dir], {
+    const launch = (backend: string, harness: string, dir: string) => spawnSync(process.execPath, [kronik, 'sandbox', harness, dir], {
         encoding: 'utf8',
         env: {
             PATH: `${apps}:${bin}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: xdgState,
@@ -697,7 +697,7 @@ test("~/.claude in git isn't asked for read-only, which Claude couldn't start wi
     mkdirSync(skill, { recursive: true });
     spawnSync('git', ['init', '-q', join(own, '.claude')]);
     const env = { KRONIK_CONFIG_DIR: cfg, HOME: own, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' };
-    const ro = (harness) => {
+    const ro = (harness: string) => {
         const r = run([harness], env, skill);
         assert.equal(r.status, 0, r.stderr);
         assert.ok(r.got.env.RW_DIRS.split(' ').includes(join(own, '.claude/.git')), r.got.env.RW_DIRS);
@@ -707,7 +707,7 @@ test("~/.claude in git isn't asked for read-only, which Claude couldn't start wi
 });
 
 test("npm's global dir is the workspace's, unless the user names one", () => {
-    const dir = (env = {}, cwd = undefined) => run(['claude'], env, cwd).got.env.NPM_GLOBAL_DIR;
+    const dir = (env = {}, cwd?: string) => run(['claude'], env, cwd).got.env.NPM_GLOBAL_DIR;
     const own = join(home, '.cache/agent-sandbox/npm/test');
     assert.equal(dir(), own);
     assert.equal(dir({}, worktree), own, 'a worktree has another one');
@@ -729,7 +729,7 @@ test('kronik setup lists the dirs that skill links lead to, not where an agent c
     for (const d of ['.claude/skills', '.agents/skills/shared', 'src/skills/a', 'src/skills/b', '.ssh/keys', 'lone']) mkdirSync(join(own, d), { recursive: true });
     for (const d of ['.agents/skills/shared', 'src/skills/a', 'src/skills/b', 'lone']) writeFileSync(join(own, d, 'SKILL.md'), '');
     for (const d of ['.agents/skills/shared', 'src/skills/a', 'src/skills/b', '.ssh/keys', 'lone']) {
-        symlinkSync(join(own, d), join(own, '.claude/skills', d.split('/').pop()));
+        symlinkSync(join(own, d), join(own, '.claude/skills', d.split('/').pop()!));
     }
     const config = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { allow: ['ssh'] } } } });
     const setup = () =>
@@ -776,7 +776,7 @@ test('commands that run on Node get wrappers with the Node running Kronik, not t
     assert.ok(got.env.RO_BINDS.split(':').includes(dir));
     // The skill that setup links is in a mounted dir, so it needs no skill_dirs.
     process.env.KRONIK_CONVERSE_BIN = join(prefix, 'bin/converse');
-    const skill = cliSkill().dir;
+    const skill = cliSkill()?.dir;
     delete process.env.KRONIK_CONVERSE_BIN;
     assert.equal(skill, join(realpathSync(pkgDir), 'skill'));
     assert.ok(under(skill, got.env.RO_BINDS.split(':')));
@@ -830,7 +830,7 @@ test('the rest of the checkout around a subdirectory is read-only, unless the us
     gitDir(join(outside, '.git'));
     const sub = join(outside, 'packages/web');
     mkdirSync(sub, { recursive: true });
-    const ro = (env, cwd) => run(['claude'], { KRONIK_CONFIG_DIR: cfg, ...env }, cwd).got.env.RO_BINDS.split(':');
+    const ro = (env: NodeJS.ProcessEnv, cwd: string) => run(['claude'], { KRONIK_CONFIG_DIR: cfg, ...env }, cwd).got.env.RO_BINDS.split(':');
     assert.ok(ro({}, sub).includes(outside));
     assert.ok(!ro({}, outside).includes(outside), 'the workspace itself is asked for read-only');
     assert.ok(!ro({ RW_DIRS: join(root, 'outside') }, sub).includes(outside), "the user's writable dir is made read-only");
@@ -841,7 +841,7 @@ test('the rest of the checkout around a subdirectory is read-only, unless the us
 
 test("an agent can't pass a directory off as its repo's git dir", () => {
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: {} } } });
-    const rw = (cwd) => run(['claude'], { KRONIK_CONFIG_DIR: cfg }, cwd).got.env.RW_DIRS;
+    const rw = (cwd: string) => run(['claude'], { KRONIK_CONFIG_DIR: cfg }, cwd).got.env.RW_DIRS;
     // A .git that is a symlink, above the workspace.
     const keys = join(root, 'keys');
     gitDir(keys);
@@ -943,7 +943,7 @@ test('a malformed sandbox block says what is wrong', () => {
         [{ sandbox: { rw_dir: [] } }, /"sandbox" at the top of the config has "rw_dir", which it doesn't take/],
         [{ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { allow: ['herdr'] } } } }, /"sandbox.allow" of workspace "Test" has herdr; it takes gui, ssh, ssh_dir, docker/],
         [{ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { rw_dirs: '~/x' } } } }, /"sandbox.rw_dirs" of workspace "Test" must be a list of strings/],
-    ];
+    ] as const;
     for (const [cfg, why] of cases) {
         const { status, stderr } = run(['claude'], { KRONIK_CONFIG_DIR: newConfig({ workspaces: { Test: { room: 'test@muc.example.org' } }, ...cfg }) });
         assert.equal(status, 1);
@@ -953,7 +953,7 @@ test('a malformed sandbox block says what is wrong', () => {
 
 test('kronik setup gives the workspace a sandbox block, and says when a launcher goes first', () => {
     const config = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '~/bin/old.sh' } }, max_tabs: 4 });
-    const setup = (args, env = {}) =>
+    const setup = (args: string[], env = {}) =>
         spawnSync(process.execPath, [kronik, 'setup', ...args], {
             encoding: 'utf8',
             env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: join(root, 'state'), HERDR_BIN_PATH: join(bin, 'herdr'), ...env },
@@ -1002,19 +1002,19 @@ test('what agent-sandbox.sh mounts read-only from the home directory is so for D
 
 test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs, and not the daemon's", async () => {
     const daemon = join(root, 'daemon.sock');
-    const volumes = []; // What it was asked to make, before it hung up.
+    const volumes: any[] = []; // What it was asked to make, before it hung up.
     const server = createServer((c) => c.on('error', () => {}).on('data', (d) => {
         const [, json] = String(d).split('\r\n\r\n');
         if (String(d).startsWith('POST') && String(d).includes('/volumes/create')) volumes.push(JSON.parse(json));
         if (String(d).includes('/images/')) return c.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
         return c.destroy();
     }));
-    await new Promise((r) => server.listen(daemon, r));
+    await new Promise<void>((r) => server.listen(daemon, r));
     server.unref(); // A failure mustn't keep the run waiting.
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { allow: ['docker'], rw_dirs: [join(root, 'aws')] } } } });
     // This process has to serve the socket's daemon meanwhile, so no spawnSync.
-    const start = (env, body, cwd = worktree) =>
-        new Promise((resolve) => {
+    const start = (env: NodeJS.ProcessEnv, body: string, cwd = worktree) =>
+        new Promise<{ code: number | null; out: string }>((resolve) => {
             const agent = join(root, 'docker-agent.sh');
             script(agent, `#!/bin/sh\n${body}\n`);
             const child = spawn(process.execPath, [kronik, 'sandbox', 'claude'], { cwd, env: { ...baseEnv, KRONIK_CONFIG_DIR: cfg, DOCKER_SOCK: daemon, KRONIK_SANDBOX_SCRIPT: agent, ...env } });
@@ -1037,8 +1037,8 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     // Writable where the agent can write: the daemon, which hangs up, is asked only for what is allowed.
     const kept = join(root, 'aws-kept');
     mkdirSync(join(kept, 'program'), { recursive: true });
-    const write = (dir) => `curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"Image":"x","HostConfig":{"Binds":["${dir}:/x"]}}'; echo`;
-    const answers = async (env, ...dirs) => (await start(env, dirs.map(write).join('\n'))).out.split('\n').filter((l) => l.startsWith('{"message"')).map((l) => /can't be reached|read-only for this agent|isn't in one of/.exec(l)?.[0] ?? l);
+    const write = (dir: string) => `curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"Image":"x","HostConfig":{"Binds":["${dir}:/x"]}}'; echo`;
+    const answers = async (env: NodeJS.ProcessEnv, ...dirs: string[]) => (await start(env, dirs.map(write).join('\n'))).out.split('\n').filter((l) => l.startsWith('{"message"')).map((l) => /can't be reached|read-only for this agent|isn't in one of/.exec(l)?.[0] ?? l);
     const [yes, no] = ["can't be reached", 'read-only for this agent'];
     assert.deepEqual(await answers({}, worktree, join(worktree, 'made/here'), join(repo, '.git'), join(root, 'aws'), projects, repo, join(repo, '.git/hooks'), join(worktree, '.git'), '/etc'), [yes, yes, yes, yes, no, no, no, no, "isn't in one of"]);
     assert.ok(statSync(join(worktree, 'made/here')).isDirectory());
@@ -1049,7 +1049,7 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     const home = mkdtempSync(join(root, 'docker-home-'));
     for (const d of ['.claude/hooks', '.claude/projects', '.local/bin', '.local/share/x']) mkdirSync(join(home, d), { recursive: true });
     const fresh = { HOME: home, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' };
-    const claude = (name) => join(home, '.claude', name);
+    const claude = (name: string) => join(home, '.claude', name);
     assert.deepEqual(await answers({ ...fresh, RW_DIRS: `${claude('hooks')} ${claude('projects')}` }, claude('hooks'), claude('projects')), [no, yes]);
     // What only the bwrap backend mounts on top.
     const local = { ...fresh, RW_DIRS: join(home, '.local') };
@@ -1058,7 +1058,7 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     const other = join(root, 'other-repo');
     mkdirSync(join(other, 'data'), { recursive: true });
     spawnSync('git', ['init', '-q', other]);
-    const devices = async (env, dir) => {
+    const devices = async (env: NodeJS.ProcessEnv, dir: string) => {
         volumes.length = 0;
         await start(env, write(dir));
         return volumes.map((v) => v.DriverOpts.device);
@@ -1068,7 +1068,7 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     // It ends with the agent.
     const gone = async () => {
         for (let i = 0; i < 60; i++) {
-            if (await new Promise((r) => connect(socket).on('connect', function () { this.destroy(); r(false); }).on('error', () => r(true)))) return true;
+            if (await new Promise((r) => connect(socket).on('connect', function (this: Socket) { this.destroy(); r(false); }).on('error', () => r(true)))) return true;
             await new Promise((r) => setTimeout(r, 100));
         }
         return false;
@@ -1080,7 +1080,7 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     const skill = join(own, '.claude/skills/mine');
     mkdirSync(skill, { recursive: true });
     spawnSync('git', ['init', '-q', join(own, '.claude')]);
-    const bind = (dir) => `curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"HostConfig":{"Binds":["${dir}:/x:ro"]}}'; echo`;
+    const bind = (dir: string) => `curl -s --unix-socket ${socket} -X POST http://d/v1.50/containers/create -d '{"HostConfig":{"Binds":["${dir}:/x:ro"]}}'; echo`;
     const inSkill = await start({ HOME: own, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' }, [join(own, '.claude'), join(own, '.claude/skills'), skill].map(bind).join('\n'), skill);
     const refused = inSkill.out.split('\n').filter((l) => l.startsWith('{"message"')).map((l) => l.includes("isn't in one of this agent's directories"));
     assert.deepEqual(refused, [true, true, false], inSkill.out);
