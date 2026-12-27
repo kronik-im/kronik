@@ -436,9 +436,9 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     // A real handoff: the socket is on the agent's command line, not in the
     // new tab's environment, where the host shell would have it too.
     herdr['pane list'].panes[0].cwd = repo;
-    herdr['tab create'] = { tab: { tab_id: 'w1:t2', label: 'gizmo: PR 2' }, root_pane: { pane_id: 'w1:p2' } };
+    herdr['tab create'] = { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: 'gizmo: PR 2' }, root_pane: { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1' } };
     herdr['pane run'] = {};
-    herdr['pane get'] = { pane: { pane_id: 'w1:p2', agent: 'claude' } };
+    herdr['pane get'] = { pane: { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1', agent: 'claude' } };
     herdr['pane process-info'] = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 1 }, { pid: 2 }] } };
     const calls = join(root, 'herdr-calls');
     writeFileSync(
@@ -525,7 +525,7 @@ test('an agent has started once Herdr sees it, not while its launcher is still b
                 `if (info) fs.appendFileSync(${JSON.stringify(polls)}, 'x');\n` +
                 `const done = fs.readFileSync(${JSON.stringify(polls)}, 'utf8').length > 2;\n` +
                 `const idle = done && '${end}' === 'idle', agent = '${end}' === 'other' ? 'codex' : done && '${end}' === 'agent' ? 'claude' : null;\n` +
-                `console.log(JSON.stringify({ result: info ? { process_info: { shell_pid: 1, foreground_processes: [{ pid: idle ? 1 : 2 }] } } : { pane: { agent } } }));\n`,
+                `console.log(JSON.stringify({ result: info ? { process_info: { shell_pid: 1, foreground_processes: [{ pid: idle ? 1 : 2 }] } } : { pane: { pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1', agent } } }));\n`,
         );
         chmodSync(bin, 0o755);
     };

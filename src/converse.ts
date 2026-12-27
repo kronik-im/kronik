@@ -8,34 +8,82 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isAgentName } from './naming.js';
 import { codeDir } from './paths.js';
-import { onPath, run, runAsync, jsonLines } from './exec.js';
+import { CommandError, onPath, run, runAsync, jsonLines, type RunOptions } from './exec.js';
+import { codeOf, fields, isObject, isStrings, listOf, messageOf, type Fields, type JsonObject } from './json.js';
+
+/** A configured account: its name and config file. */
+export type Account = Fields<'name' | 'config', 'jid'>;
+
+/** What Kronik goes by of an account's config. */
+export interface AccountConfig {
+    name: string;
+    jid: string | null;
+    owner: string | null;
+    /** The room of its workspace. */
+    room: string | null;
+    /** Told by the agent's environment, since it can't read the config: the rest is then missing. */
+    fromEnv?: true;
+    mode?: string | null;
+    nick?: string | null;
+    restrictedDir?: string | null;
+}
+
+export type Occupant = Fields<'nick', 'jid' | 'affiliation' | 'role' | 'presence' | 'status'>;
+
+/** What converse did to a room: `kept` are the JIDs that kept the affiliation they had. */
+export interface RoomResult {
+    created: boolean;
+    affiliations: Affiliation[];
+    changes: { name: string; from?: unknown; to?: unknown }[];
+    kept: Affiliation[];
+}
+type Affiliation = Fields<'jid' | 'affiliation'>;
+
+/** What Kronik uses of converse's client module. */
+interface ClientModule {
+    connect(options: { access: 'full' | 'restricted'; env: NodeJS.ProcessEnv }): Promise<{
+        socket_path: unknown;
+        hello: { access?: unknown };
+        request(method: string, params: JsonObject): Promise<unknown>;
+        close(): void;
+    }>;
+    loadConfig(env: NodeJS.ProcessEnv): { sockets?: unknown; paths: { restricted_socket: string } };
+}
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';
 
 // With an account, the agent's own CONVERSE_ACCOUNT and CONVERSE_SOCKET (from a
 // sandbox) must not steer the CLI to another one. With none (null), the
 // command acts for the agent whose environment this is.
-function envFor(account) {
+function envFor(account: string | null): NodeJS.ProcessEnv {
     if (!account) return process.env;
     const e = { ...process.env };
     delete e.CONVERSE_ACCOUNT;
     delete e.CONVERSE_SOCKET;
     return e;
 }
-const call = (account, ...args) =>
+const call = (account: string | null, ...args: string[]) =>
     run(bin(), account ? [...args, '--account', account] : args, { env: envFor(account) });
 
-const callAsync = (account, args, opts) => runAsync(bin(), [...args, '--account', account], { env: envFor(account), ...opts });
+const callAsync = (account: string, args: string[], opts?: RunOptions) => runAsync(bin(), [...args, '--account', account], { env: envFor(account), ...opts });
 
-/** The configured accounts: [{ name, config, jid }]. */
-export const listAccounts = () => jsonLines(run(bin(), ['accounts', '--json'], { env: envFor('-') }));
+/** The JSON object a command printed. */
+function objectIn(out: string, what: string): JsonObject {
+    const x: unknown = JSON.parse(out);
+    if (!isObject(x)) throw new Error(`${what} is not an object`);
+    return x;
+}
+
+/** The configured accounts. */
+export const listAccounts = (): Account[] =>
+    jsonLines(run(bin(), ['accounts', '--json'], { env: envFor('-') })).map((a) => fields(a, "converse's account", ['name', 'config'], ['jid']));
 
 // An agent given only its daemon's socket (CONVERSE_SOCKET) may have no
 // account configs it can read, missing or unreadable. For its own account
 // (CONVERSE_ACCOUNT) the room and owner then come from the variables Kronik
 // starts each agent with.
 const socketOnly = () => Boolean(process.env.CONVERSE_SOCKET);
-const ownAccountFromEnv = (account) =>
+const ownAccountFromEnv = (account: string): AccountConfig | null =>
     socketOnly() && process.env.CONVERSE_ACCOUNT === account
         ? {
               name: account,
@@ -50,11 +98,11 @@ const ownAccountFromEnv = (account) =>
 // A file read that failed has the code; a converse that ran and failed has an
 // exit status and says why. A converse that couldn't be started has neither.
 const DENIED = ['EACCES', 'EPERM'];
-const hidden = (e) =>
-    DENIED.includes(e.code) || (e.status !== undefined && DENIED.some((c) => e.message.includes(`${c}:`)));
+const hidden = (e: unknown) =>
+    DENIED.includes(codeOf(e) ?? '') || (e instanceof CommandError && DENIED.some((c) => e.message.includes(`${c}:`)));
 
 /** {@link listAccounts}, or none when an agent with only its socket can't read them. */
-export function visibleAccounts() {
+export function visibleAccounts(): Account[] {
     try {
         return listAccounts();
     } catch (e) {
@@ -64,13 +112,13 @@ export function visibleAccounts() {
 }
 
 /** An account's config file: its nick, owner, the send policy's rooms, the restricted socket's dir if it names one. */
-export function accountConfig(account, accounts = visibleAccounts()) {
+export function accountConfig(account: string, accounts: readonly Account[] = visibleAccounts()): AccountConfig | null {
     const a = accounts.find((x) => x.name === account);
     // Configs that can be read and lack the account mean it's gone.
     if (!a) return accounts.length ? null : ownAccountFromEnv(account);
-    let cfg;
+    let cfg: JsonObject;
     try {
-        cfg = JSON.parse(readFileSync(a.config, 'utf8'));
+        cfg = objectIn(readFileSync(a.config, 'utf8'), `the converse config of ${account}`);
     } catch (e) {
         const own = hidden(e) && ownAccountFromEnv(account);
         if (own) return own;
@@ -79,17 +127,20 @@ export function accountConfig(account, accounts = visibleAccounts()) {
         if (e instanceof SyntaxError) throw new Error(`the converse config of ${account} is not valid JSON`);
         throw e;
     }
+    const text = (x: unknown) => (typeof x === 'string' ? x : null);
+    const rooms = isObject(cfg.policy) ? (cfg.policy.rooms ?? []) : [];
+    if (!isStrings(rooms)) throw new Error(`"policy.rooms" in the converse config of ${account} is not a list of strings`);
     // As converse does: the user's own account goes by its JID's name in rooms.
-    const fallback = cfg.mode === 'as_user' && typeof cfg.jid === 'string' ? cfg.jid.trim().toLowerCase().split('@')[0] : null;
+    const fallback = cfg.mode === 'as_user' && typeof cfg.jid === 'string' ? (cfg.jid.trim().toLowerCase().split('@')[0] ?? null) : null;
     return {
         name: a.name,
-        jid: a.jid,
-        mode: cfg.mode ?? null,
-        nick: (typeof cfg.nick === 'string' ? cfg.nick.trim() : null) || fallback,
-        owner: cfg.owner ?? null,
+        jid: a.jid ?? null,
+        mode: text(cfg.mode),
+        nick: text(cfg.nick)?.trim() || fallback,
+        owner: text(cfg.owner),
         // Not a pattern, such as the one that lets it into breakout rooms.
-        room: cfg.policy?.rooms?.find((r) => !r.includes('*')) ?? null,
-        restrictedDir: cfg.restricted_dir ?? null,
+        room: rooms.find((r) => !r.includes('*')) ?? null,
+        restrictedDir: text(cfg.restricted_dir),
     };
 }
 
@@ -100,8 +151,8 @@ export function accountConfig(account, accounts = visibleAccounts()) {
  * or null, none of its agents'. An account belongs to the workspace whose room
  * is the first in its send policy. The user's own is told by its mode.
  */
-export function accountRole(ws, name, accounts) {
-    let cfg;
+export function accountRole(ws: { room: string | null }, name: string, accounts: readonly Account[]): 'agent' | 'unset' | 'unreadable' | null {
+    let cfg: AccountConfig | null;
     try {
         cfg = accountConfig(name, accounts);
     } catch {
@@ -112,68 +163,87 @@ export function accountRole(ws, name, accounts) {
 }
 
 /** The names of a workspace's agent accounts among `accounts`, in the order they are given out. */
-export const agentAccounts = (ws, accounts) => accounts.map((a) => a.name).filter((name) => accountRole(ws, name, accounts) === 'agent').sort();
+export const agentAccounts = (ws: { room: string | null }, accounts: readonly Account[]): string[] =>
+    accounts.map((a) => a.name).filter((name) => accountRole(ws, name, accounts) === 'agent').sort();
 
-export const send = (account, to, text) => call(account, 'send', to, text);
+export const send = (account: string | null, to: string, text: string) => call(account, 'send', to, text);
 
 // Without text the daemon keeps the status message it has; '' clears it.
-export const setPresence = (account, show, text) =>
+export const setPresence = (account: string | null, show: string, text?: string) =>
     call(account, 'presence', 'set', show, ...(text === undefined ? [] : [text]));
 
-export const stopDaemon = (account) => call(account, 'daemon', 'stop');
-export const startDaemon = (account) => call(account, 'daemon', 'start');
+export const stopDaemon = (account: string) => call(account, 'daemon', 'stop');
+export const startDaemon = (account: string) => call(account, 'daemon', 'start');
 
 /** When each running daemon started, in ms, by its account's name. */
-export const runningDaemons = () =>
-    new Map(jsonLines(run(bin(), ['daemon', 'status', '--all', '--json'], { env: envFor('-') })).map((d) => [d.account, Date.parse(d.started)]));
+export const runningDaemons = (): Map<string, number> =>
+    new Map(
+        jsonLines(run(bin(), ['daemon', 'status', '--all', '--json'], { env: envFor('-') }))
+            .map((d) => fields(d, "converse's daemon", ['account', 'started']))
+            .map((d) => [d.account, Date.parse(d.started)]),
+    );
 
 /** An account's daemon runs, but can't log in. */
 export class LoginError extends Error {}
 
 /** Start an account's daemon if need be, and wait until it has logged in. */
-export async function connected(account, { wait = 20_000, every = 500 } = {}) {
+export async function connected(account: string, { wait = 20_000, every = 500 } = {}): Promise<void> {
     for (const end = Date.now() + wait; ; await new Promise((r) => setTimeout(r, every))) {
-        const s = JSON.parse(await callAsync(account, ['daemon', 'start', '--json']));
+        const s = objectIn(await callAsync(account, ['daemon', 'start', '--json']), "converse's daemon status");
         if (s.connected && s.authenticated !== false) return;
         if (Date.now() >= end) throw new LoginError(`the converse account "${account}" can't log in; see: converse daemon status --account ${account}`);
     }
 }
 
-export const stop = (account) => callAsync(account, ['daemon', 'stop']);
+export const stop = (account: string) => callAsync(account, ['daemon', 'stop']);
 
 /** The config file of an account. */
-export function configOf(account) {
+export function configOf(account: string): string {
     const a = listAccounts().find((x) => x.name === account);
     if (!a) throw new Error(`there is no converse account "${account}"`);
     return a.config;
 }
 
 /** Why the server refused, as converse names it with --json ("conflict"), or null. */
-export function conditionOf(e) {
+export function conditionOf(e: unknown): string | null {
+    if (!(e instanceof CommandError) || !e.stdout) return null;
     try {
-        return JSON.parse(e.stdout).error.condition ?? null;
+        const { error } = objectIn(e.stdout, "converse's answer");
+        return isObject(error) && typeof error.condition === 'string' ? error.condition : null;
     } catch {
-        return null;
+        return null; // Not JSON.
     }
 }
 
 /** An invite, as its token, to register the account `username` on the server of `account`, which must let it. */
-export const createInvite = async (account, username) =>
-    JSON.parse(await callAsync(account, ['invites', 'create', username, '--json'])).token;
+export const createInvite = async (account: string, username: string): Promise<string> =>
+    fields(JSON.parse(await callAsync(account, ['invites', 'create', username, '--json'])), "converse's invite", ['token']).token;
 
 /** Register a configured account. Its password is made up, and kept in the keyring, unless it has one. */
-export const registerAccount = (account, token) => callAsync(account, ['accounts', 'register', '--token', token, '--json'], { timeout: 60_000 });
+export const registerAccount = (account: string, token: string) => callAsync(account, ['accounts', 'register', '--token', token, '--json'], { timeout: 60_000 });
+
+function roomResult(out: string): RoomResult {
+    const r = objectIn(out, "converse's answer about the room");
+    const affiliations = (key: string) =>
+        listOf(r[key] ?? [], `"${key}" of the room`).map((a) => fields(a, `an entry of "${key}" of the room`, ['jid', 'affiliation']));
+    return {
+        created: r.created === true,
+        affiliations: affiliations('affiliations'),
+        changes: listOf(r.changes ?? [], '"changes" of the room').map((c) => fields(c, 'a change of the room', ['name'])),
+        kept: affiliations('kept'),
+    };
+}
 
 /** Make a JID a member of a room the account owns, and change nothing else there. False when it is banned. */
-export async function addMember(account, room, jid) {
+export async function addMember(account: string, room: string, jid: string): Promise<boolean> {
     const input = JSON.stringify({ affiliations: { member: [jid] } });
-    const { kept = [] } = JSON.parse(await callAsync(account, ['rooms', 'config', 'set', room, '--file', '-', '--json'], { input }));
+    const { kept } = roomResult(await callAsync(account, ['rooms', 'config', 'set', room, '--file', '-', '--json'], { input }));
     return !kept.some((k) => k.affiliation === 'outcast');
 }
 
 /** converse's own client module, next to the command at `cli`. */
-const clientPath = (cli) => createRequire(realpathSync(cli)).resolve('@converse/daemon/client');
-const clientModule = (cli) => import(pathToFileURL(clientPath(cli)).href);
+const clientPath = (cli: string) => createRequire(realpathSync(cli)).resolve('@converse/daemon/client');
+const clientModule = (cli: string): Promise<ClientModule> => import(pathToFileURL(clientPath(cli)).href);
 const cliPath = () => onPath(bin(), process.env.PATH) ?? bin();
 
 /**
@@ -181,12 +251,13 @@ const cliPath = () => onPath(bin(), process.env.PATH) ?? bin();
  * when it isn't in converse's own package (a wrapper script, say), or that
  * has none. Null without a converse command.
  */
-export function cliSkill() {
+export function cliSkill(): { cli: string; dir: string | null } | null {
     const cli = cliPath();
     if (!isAbsolute(cli) || !existsSync(cli)) return null;
     try {
-        const dir = codeDir(dirname(realpathSync(cli)), (d) => existsSync(join(d, 'package.json')));
-        const { name } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+        const dir = codeDir(dirname(realpathSync(cli)), (d: string) => existsSync(join(d, 'package.json')));
+        if (!dir) return { cli, dir: null };
+        const { name } = objectIn(readFileSync(join(dir, 'package.json'), 'utf8'), 'its package.json');
         const skill = join(dir, 'skill');
         if (name === '@converse/cli' && existsSync(join(skill, 'SKILL.md'))) return { cli, dir: realpathSync(skill) };
     } catch {
@@ -196,7 +267,7 @@ export function cliSkill() {
 }
 
 /** Throw when {@link approveContact} would find no client module, as beside a wrapper script or a version manager's shim. */
-export function checkClient() {
+export function checkClient(): void {
     try {
         clientPath(cliPath());
     } catch {
@@ -209,11 +280,11 @@ export function checkClient() {
  * before it comes. The command would connect with the restricted access an
  * agent has, which may not do this.
  */
-export async function approveContact(account, jid, { timeout = 30_000 } = {}) {
+export async function approveContact(account: string, jid: string, { timeout = 30_000 } = {}): Promise<void> {
     const { connect } = await clientModule(cliPath());
     const client = await connect({ access: 'full', env: { ...envFor(account), CONVERSE_ACCOUNT: account } });
-    let timer;
-    const late = new Promise((_, reject) => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`no answer in ${timeout / 1000}s`)), timeout);
     });
     try {
@@ -225,13 +296,13 @@ export async function approveContact(account, jid, { timeout = 30_000 } = {}) {
 }
 
 /** Start the daemon as needed and verify its restricted endpoint with the installed Converse client. */
-export async function restrictedEndpoint(account, cli) {
+export async function restrictedEndpoint(account: string, cli: string): Promise<{ socket: string; local: boolean }> {
     const env = { ...envFor(account), CONVERSE_ACCOUNT: account };
     const { connect, loadConfig } = await clientModule(cli);
     const config = loadConfig(env);
     // Leave time for the bundled launcher to start the harness before handoff's deadline.
-    let timer;
-    const timeout = new Promise((_, reject) => {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('timed out waiting for the restricted Converse connection')), 25_000);
     });
     const endpoint = async () => {
@@ -260,23 +331,28 @@ export const converseBin = bin;
  * Map of nick to { jid, affiliation, role, presence, status }. Rejects while
  * the daemon isn't in the room (exit 3), and may take long to while it logs in.
  */
-export async function occupants(account, room) {
+export async function occupants(account: string, room: string): Promise<Map<string, Occupant>> {
     const args = ['rooms', 'occupants', room, '--json', '--account', account];
     const list = jsonLines(await runAsync(bin(), args, { env: envFor(account) }));
-    return new Map(list.map((o) => [o.nick, o]));
+    return new Map(
+        list.map((x) => {
+            const o: Occupant = fields(x, "converse's occupant", ['nick'], ['jid', 'affiliation', 'role', 'presence', 'status']);
+            return [o.nick, o];
+        }),
+    );
 }
 
 /** The ids of the account's own messages in a conversation's recent history. */
-export function ownMessageIds(account, conversation) {
+export function ownMessageIds(account: string, conversation: string): Set<string> {
     const msgs = jsonLines(call(account, 'read', conversation, '--json'));
-    return new Set(msgs.filter((m) => m.direction === 'outgoing').map((m) => m.id));
+    return new Set(msgs.flatMap((m) => (isObject(m) && m.direction === 'outgoing' && typeof m.id === 'string' ? [m.id] : [])));
 }
 
 /**
  * Start `converse watch --inbox --json` for an account. Returns the child;
  * its stdout carries one {"type": "message", "message": {...}} per line.
  */
-export const watch = (account) =>
+export const watch = (account: string) =>
     spawn(bin(), ['watch', '--inbox', '--json', '--full', '--account', account], {
         env: envFor(account),
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -292,8 +368,8 @@ const BREAKOUT_SETTINGS = ['membersonly=true', 'whois=anyone', 'persistentroom=t
  * it: { created: false }. Creating a room takes full access, so this works
  * only outside a sandbox.
  */
-export const createRoom = (account, room, { nick, members = [] }) =>
-    JSON.parse(
+export const createRoom = (account: string, room: string, { nick, members = [] }: { nick: string; members?: string[] }): RoomResult =>
+    roomResult(
         call(
             account,
             'rooms', 'create', room, '--nick', nick,
@@ -307,29 +383,29 @@ export const createRoom = (account, room, { nick, members = [] }) =>
  * Create a workspace room as its spec in the converse config dir says. One
  * that exists already is left as it is: { created: false }. Takes full access.
  */
-export const createRoomFromSpec = (account, room) => JSON.parse(call(account, 'rooms', 'create', room, '--json'));
+export const createRoomFromSpec = (account: string, room: string): RoomResult => roomResult(call(account, 'rooms', 'create', room, '--json'));
 
-/** Bring a room the account owns in line with its spec. Returns what that changed: { changes, affiliations, kept }. */
-export const applyRoomSpec = (account, room) => JSON.parse(call(account, 'rooms', 'config', 'set', room, '--json'));
+/** Bring a room the account owns in line with its spec. Returns what that changed. */
+export const applyRoomSpec = (account: string, room: string): RoomResult => roomResult(call(account, 'rooms', 'config', 'set', room, '--json'));
 
 /**
  * Join a room. The account's daemon may have been started by this very call,
  * and refuses until it has connected, so keep trying for `wait` ms.
  */
-export async function joinRoom(account, room, nick, { wait = 20_000, every = 500 } = {}) {
+export async function joinRoom(account: string, room: string, nick: string, { wait = 20_000, every = 500 } = {}): Promise<string> {
     for (const end = Date.now() + wait; ; await new Promise((r) => setTimeout(r, every))) {
         try {
             return call(account, 'rooms', 'join', room, '--nick', nick);
         } catch (e) {
-            if (!/isn't connected to the server/.test(e.message) || Date.now() >= end) throw e;
+            if (!/isn't connected to the server/.test(messageOf(e)) || Date.now() >= end) throw e;
         }
     }
 }
 
 /** Invite a JID to a room the account is in (XEP-0249), so their client offers to join it. */
-export const inviteToRoom = (account, room, jid, reason) =>
+export const inviteToRoom = (account: string, room: string, jid: string, reason?: string) =>
     call(account, 'rooms', 'invite', room, jid, ...(reason ? ['--reason', reason] : []));
 
-export const leaveRoom = (account, room) => call(account, 'rooms', 'leave', room);
+export const leaveRoom = (account: string, room: string) => call(account, 'rooms', 'leave', room);
 
-export const destroyRoom = (account, room, reason) => call(account, 'rooms', 'destroy', room, '--reason', reason);
+export const destroyRoom = (account: string, room: string, reason: string) => call(account, 'rooms', 'destroy', room, '--reason', reason);

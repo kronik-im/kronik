@@ -44,8 +44,8 @@ function setup(tab, { herdr = '', env = {}, claude } = {}) {
         `echo "$1 $2 $3" >> "${home}/calls"
         ${herdr}
         case "$1 $2" in
-        "workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
-        "tab create") echo '{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}}';;
+        "workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1","label":"Shop"}]}}';;
+        "tab create") echo '{"result":{"tab":{"tab_id":"w1:t9","workspace_id":"w1","label":"Kronik"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}';;
         "pane run") env PATH="${there}" /bin/sh -c "$4" >/dev/null 2>&1 & ;;
         esac`,
     );
@@ -170,8 +170,8 @@ function silentHerdr(more = '') {
         `echo "$1 $2 $3" >> "${calls}"
         ${more}
         case "$1 $2" in
-        "workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
-        "tab create") echo '{"result":{"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}}';;
+        "workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1","label":"Shop"}]}}';;
+        "tab create") echo '{"result":{"tab":{"tab_id":"w1:t9","workspace_id":"w1","label":"Kronik"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1"}}}';;
         esac`,
     );
     const env = { ...process.env, HERDR_BIN_PATH: join(dir, 'herdr'), TMPDIR: dir };

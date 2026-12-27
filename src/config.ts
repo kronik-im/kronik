@@ -46,11 +46,42 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
+import { codeOf, isObject, isStringMap, isStrings, messageOf, type JsonObject } from './json.js';
 
-const xdg = (name, fallback) => process.env[name] || join(homedir(), fallback);
+/**
+ * The config. What an entry or a sandbox block holds is checked where it is
+ * used, so that a mistake in one doesn't stop Kronik in every workspace.
+ */
+export interface Config {
+    workspaces: JsonObject;
+    names?: unknown;
+    sandbox?: unknown;
+}
 
-export const configDir = () => process.env.KRONIK_CONFIG_DIR || join(xdg('XDG_CONFIG_HOME', '.config'), 'kronik');
-export const stateDir = () => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STATE_HOME', '.local/state'), 'kronik');
+/** A configured workspace. */
+export interface ConfiguredWorkspace {
+    label: string;
+    room: string | null;
+}
+
+/** What Kronik goes by in a workspace. */
+export interface WorkspaceSettings extends ConfiguredWorkspace {
+    /**
+     * The command its handed off agents start under, as argv. Reading it throws
+     * when the config's is malformed: taking that for none would start them
+     * without a sandbox.
+     */
+    readonly launcher: string[] | null;
+}
+
+/** A Herdr workspace, as far as its config entry depends on it. */
+type HerdrWorkspace = Pick<herdr.Workspace, 'workspace_id' | 'label'>;
+type Live = readonly Pick<herdr.Workspace, 'workspace_id'>[];
+
+const xdg = (name: string, fallback: string) => process.env[name] || join(homedir(), fallback);
+
+export const configDir = (): string => process.env.KRONIK_CONFIG_DIR || join(xdg('XDG_CONFIG_HOME', '.config'), 'kronik');
+export const stateDir = (): string => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STATE_HOME', '.local/state'), 'kronik');
 
 /**
  * Where the relay's sockets go, one directory per agent account:
@@ -60,28 +91,50 @@ export const stateDir = () => process.env.KRONIK_STATE_DIR || join(xdg('XDG_STAT
  * XDG_STATE_HOME, so on such a system the relay and every agent launcher
  * must agree on those. KRONIK_RUNTIME_DIR overrides it, for tests.
  */
-export function runtimeDir() {
+export function runtimeDir(): string {
     if (process.env.KRONIK_RUNTIME_DIR) return process.env.KRONIK_RUNTIME_DIR;
-    const run = `/run/user/${process.getuid()}`;
+    const run = `/run/user/${process.getuid!()}`;
     return existsSync(run) ? join(run, 'kronik') : join(stateDir(), 'run');
 }
 
 /** The relay's socket for an agent account, which a launcher reaches by mounting its directory. */
-export const socketPath = (account) => join(runtimeDir(), account, 'sock');
+export const socketPath = (account: string): string => join(runtimeDir(), account, 'sock');
 
-export const configFile = () => join(configDir(), 'config.json');
+export const configFile = (): string => join(configDir(), 'config.json');
 
 /** A path from the config, with a leading ~ for the home directory. */
-export const expandHome = (path) => path.replace(/^~(?=\/)/, homedir());
+export const expandHome = (path: string): string => path.replace(/^~(?=\/)/, homedir());
 
-export function loadConfig() {
-    let raw = {};
+/** A config file's object, and the workspaces in it, as they are there. Throws when either isn't an object. */
+function readRaw(file: string): { raw: JsonObject; workspaces: JsonObject } {
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!isObject(raw)) throw new Error('it is not an object');
+    const workspaces = raw.workspaces ?? {};
+    if (!isObject(workspaces)) throw new Error('"workspaces" must be an object');
+    return { raw, workspaces };
+}
+
+/** A workspace's entry. One that isn't an object has no settings. */
+const entryOf = (workspaces: JsonObject, key: string): JsonObject => {
+    const entry = workspaces[key];
+    return isObject(entry) ? entry : {};
+};
+
+/** As {@link entryOf}, to write back with changes, which would lose one that isn't an object. */
+function entryToChange(workspaces: JsonObject, key: string): JsonObject {
+    if (!isObject(workspaces[key] ?? {})) throw new Error(`the workspace "${key}" in ${configFile()} must be an object, such as { "room": "agents@conference.example.org" }; fix it there first`);
+    return entryOf(workspaces, key);
+}
+
+export function loadConfig(): Config {
+    let raw: JsonObject = {};
+    let workspaces: JsonObject = {};
     try {
-        raw = JSON.parse(readFileSync(configFile(), 'utf8'));
+        ({ raw, workspaces } = readRaw(configFile()));
     } catch (e) {
-        if (e.code !== 'ENOENT') throw new Error(`can't read ${configFile()}: ${e.message}`);
+        if (codeOf(e) !== 'ENOENT') throw new Error(`can't read ${configFile()}: ${messageOf(e)}`);
     }
-    const config = { workspaces: raw.workspaces ?? {}, names: raw.names ?? null, sandbox: raw.sandbox ?? null };
+    const config = { workspaces, names: raw.names ?? null, sandbox: raw.sandbox ?? null };
     checkWorkspaces(config);
     return config;
 }
@@ -90,7 +143,7 @@ export function loadConfig() {
  * Throw when two workspaces have one room, which says whose an account is, or
  * labels that differ only in case, and so the same shared directories.
  */
-export function checkWorkspaces(config) {
+export function checkWorkspaces(config: Config): void {
     const all = workspacesOf(config);
     for (const [i, a] of all.entries()) {
         for (const b of all.slice(i + 1)) {
@@ -104,51 +157,72 @@ export function checkWorkspaces(config) {
 // `kronik sandbox` never passes that on: see grantDocker() in sandbox.js.
 export const SANDBOX_ALLOW = { gui: 'ALLOW_GUI', ssh: 'ALLOW_SSH', ssh_dir: 'ALLOW_SSH_DIR', docker: 'ALLOW_DOCKER' };
 // What enforces the sandbox: Anthropic's Sandbox Runtime, or agent-sandbox.sh.
-export const SANDBOX_BACKENDS = ['srt', 'bwrap'];
+export const SANDBOX_BACKENDS = ['srt', 'bwrap'] as const;
+export type SandboxAllow = keyof typeof SANDBOX_ALLOW;
+export type SandboxBackend = (typeof SANDBOX_BACKENDS)[number];
 const SANDBOX_KEYS = ['backend', 'allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'shared_memory', 'env'];
 
-function checkSandbox(where, sb) {
+/** A sandbox block as it is in the config. */
+interface SandboxBlock {
+    backend?: SandboxBackend;
+    allow?: SandboxAllow[];
+    project_root?: string;
+    ref_dirs?: string[];
+    rw_dirs?: string[];
+    skill_dirs?: string[];
+    shared_memory?: boolean;
+    env?: Record<string, string>;
+}
+
+/** A workspace's sandbox settings, with the top block's in them. */
+export interface SandboxSettings extends Required<Omit<SandboxBlock, 'project_root'>> {
+    project_root: string | null;
+}
+
+const isAllow = (x: string): x is SandboxAllow => Object.hasOwn(SANDBOX_ALLOW, x);
+const isBackend = (x: unknown): x is SandboxBackend => SANDBOX_BACKENDS.some((b) => b === x);
+
+function checkSandbox(where: string, sb: unknown): SandboxBlock {
     if (sb === undefined || sb === null) return {};
-    if (typeof sb !== 'object' || Array.isArray(sb)) throw new Error(`"sandbox" ${where} must be an object`);
+    if (!isObject(sb)) throw new Error(`"sandbox" ${where} must be an object`);
     const unknown = Object.keys(sb).filter((k) => !SANDBOX_KEYS.includes(k));
     if (unknown.length) throw new Error(`"sandbox" ${where} has ${unknown.map((k) => `"${k}"`).join(', ')}, which it doesn't take (${SANDBOX_KEYS.join(', ')})`);
-    for (const k of ['allow', 'ref_dirs', 'rw_dirs', 'skill_dirs']) {
-        if (sb[k] !== undefined && !(Array.isArray(sb[k]) && sb[k].every((x) => typeof x === 'string'))) {
-            throw new Error(`"sandbox.${k}" ${where} must be a list of strings`);
-        }
-    }
-    const bad = (sb.allow ?? []).filter((a) => !Object.hasOwn(SANDBOX_ALLOW, a));
+    const strings = (k: 'allow' | 'ref_dirs' | 'rw_dirs' | 'skill_dirs') => {
+        const list = sb[k];
+        if (list !== undefined && !isStrings(list)) throw new Error(`"sandbox.${k}" ${where} must be a list of strings`);
+        return list;
+    };
+    const [allow, ref_dirs, rw_dirs, skill_dirs] = [strings('allow'), strings('ref_dirs'), strings('rw_dirs'), strings('skill_dirs')];
+    const { backend, project_root, shared_memory, env } = sb;
+    const bad = (allow ?? []).filter((a) => !isAllow(a));
     if (bad.length) throw new Error(`"sandbox.allow" ${where} has ${bad.join(', ')}; it takes ${Object.keys(SANDBOX_ALLOW).join(', ')}`);
-    if (sb.backend !== undefined && !SANDBOX_BACKENDS.includes(sb.backend)) throw new Error(`"sandbox.backend" ${where} must be ${SANDBOX_BACKENDS.join(' or ')}`);
-    if (sb.project_root !== undefined && typeof sb.project_root !== 'string') throw new Error(`"sandbox.project_root" ${where} must be a string`);
-    if (sb.shared_memory !== undefined && typeof sb.shared_memory !== 'boolean') throw new Error(`"sandbox.shared_memory" ${where} must be a boolean`);
-    if (sb.env !== undefined && (typeof sb.env !== 'object' || Array.isArray(sb.env) || !Object.values(sb.env).every((v) => typeof v === 'string'))) {
-        throw new Error(`"sandbox.env" ${where} must map names to strings`);
-    }
-    return sb;
+    if (backend !== undefined && !isBackend(backend)) throw new Error(`"sandbox.backend" ${where} must be ${SANDBOX_BACKENDS.join(' or ')}`);
+    if (project_root !== undefined && typeof project_root !== 'string') throw new Error(`"sandbox.project_root" ${where} must be a string`);
+    if (shared_memory !== undefined && typeof shared_memory !== 'boolean') throw new Error(`"sandbox.shared_memory" ${where} must be a boolean`);
+    if (env !== undefined && !isStringMap(env)) throw new Error(`"sandbox.env" ${where} must map names to strings`);
+    return { backend, allow: allow?.filter(isAllow), project_root, ref_dirs, rw_dirs, skill_dirs, shared_memory, env };
 }
 
 /**
  * The sandbox settings of a config entry, the top block's with the entry's
- * added, paths expanded: { backend, allow, project_root, ref_dirs, rw_dirs,
- * skill_dirs, shared_memory, env }, or null when the workspace has none or turns it off. Throws on a
- * malformed block.
+ * added, paths expanded, or null when the workspace has none or turns it off.
+ * Throws on a malformed block.
  */
-export function sandboxSettings(config, key) {
-    const own = config.workspaces[key]?.sandbox;
+export function sandboxSettings(config: Config, key: string): SandboxSettings | null {
+    const own = entryOf(config.workspaces, key).sandbox;
     if (own === false) return null;
     if (!config.sandbox && own === undefined) return null;
     const top = checkSandbox('at the top of the config', config.sandbox);
     const mine = checkSandbox(`of workspace "${key}"`, own);
-    const both = (k) => [...(top[k] ?? []), ...(mine[k] ?? [])];
+    const both = (k: 'ref_dirs' | 'rw_dirs' | 'skill_dirs') => [...(top[k] ?? []), ...(mine[k] ?? [])].map(expandHome);
     const root = mine.project_root ?? top.project_root;
     return {
         backend: mine.backend ?? top.backend ?? SANDBOX_BACKENDS[0],
-        allow: [...new Set(both('allow'))],
+        allow: [...new Set([...(top.allow ?? []), ...(mine.allow ?? [])])],
         project_root: root ? expandHome(root) : null,
-        ref_dirs: both('ref_dirs').map(expandHome),
-        rw_dirs: both('rw_dirs').map(expandHome),
-        skill_dirs: both('skill_dirs').map(expandHome),
+        ref_dirs: both('ref_dirs'),
+        rw_dirs: both('rw_dirs'),
+        skill_dirs: both('skill_dirs'),
         shared_memory: mine.shared_memory ?? top.shared_memory ?? false,
         env: { ...top.env, ...mine.env },
     };
@@ -158,39 +232,38 @@ export function sandboxSettings(config, key) {
 export const KRONIK_BIN = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
 /** List a workspace in the config, which may not exist yet. */
-export function addWorkspace(key, entry) {
+export function addWorkspace(key: string, entry: JsonObject): void {
     const link = configFile();
     const file = existsSync(link) ? realpathSync(link) : link;
-    const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    const { raw, workspaces } = existsSync(file) ? readRaw(file) : { raw: {}, workspaces: {} };
     mkdirSync(join(file, '..'), { recursive: true });
-    writeJson(file, { ...raw, workspaces: { ...raw.workspaces, [key]: entry } });
+    writeJson(file, { ...raw, workspaces: { ...workspaces, [key]: entry } });
 }
 
 /** The room of a config entry, or null when it names none. */
-const roomOf = (entry) => (typeof entry?.room === 'string' && entry.room.trim().toLowerCase()) || null;
+const roomOf = (entry: JsonObject) => (typeof entry.room === 'string' && entry.room.trim().toLowerCase()) || null;
 
-/** The configured workspaces: [{ label, room }]. */
-export const workspacesOf = (config) => Object.entries(config.workspaces).map(([label, entry]) => ({ label, room: roomOf(entry) }));
+export const workspacesOf = (config: Config): ConfiguredWorkspace[] =>
+    Object.keys(config.workspaces).map((label) => ({ label, room: roomOf(entryOf(config.workspaces, label)) }));
 
 /** Why a workspace without a room has no agents, for an error message. */
-export const noRoom = (label) => `"${label}" has no "room" in ${configFile()}; add the one its agents are in, such as "room": "agents@conference.example.org"`;
+export const noRoom = (label: string): string => `"${label}" has no "room" in ${configFile()}; add the one its agents are in, such as "room": "agents@conference.example.org"`;
 
 /**
  * The name of the directories that a workspace's agents share, and no other
  * workspace's may: a label with characters that a path can't take gets a hash.
  */
-export function sharedDirName(label) {
+export function sharedDirName(label: string): string {
     const lower = label.toLowerCase();
     const safe = lower.replace(/[^a-z0-9._-]+/g, '-').replace(/^\.+/, '');
     return safe && safe === lower ? safe : `${safe || 'workspace'}-${createHash('sha256').update(lower).digest('hex').slice(0, 8)}`;
 }
 
 /** Add settings to the config entry `key`, which must exist. */
-export function addToWorkspace(key, settings) {
+export function addToWorkspace(key: string, settings: JsonObject): void {
     const file = realpathSync(configFile());
-    const raw = JSON.parse(readFileSync(file, 'utf8'));
-    raw.workspaces[key] = { ...raw.workspaces[key], ...settings };
-    writeJson(file, raw);
+    const { raw, workspaces } = readRaw(file);
+    writeJson(file, { ...raw, workspaces: { ...workspaces, [key]: { ...entryToChange(workspaces, key), ...settings } } });
 }
 
 /**
@@ -200,26 +273,26 @@ export function addToWorkspace(key, settings) {
  * skillDirs, launcher }: whether it is off like that, whether the block was
  * added, the skill dirs that were, and the entry's own launcher, which goes first.
  */
-export function addWorkspaceSandbox(key, skillDirs = []) {
+export function addWorkspaceSandbox(key: string, skillDirs: string[] = []): { off: boolean; added: boolean; skillDirs: string[]; launcher: unknown } {
     // A linked config.json (a dotfiles repo's, say) is written where it is.
     const file = realpathSync(configFile());
-    const raw = JSON.parse(readFileSync(file, 'utf8'));
-    const entries = raw.workspaces ?? {};
-    if (!Object.hasOwn(entries, key)) throw new Error(`there is no workspace "${key}" in ${file}; add it there first`);
-    const entry = entries[key] ?? {};
+    const { raw, workspaces } = readRaw(file);
+    if (!Object.hasOwn(workspaces, key)) throw new Error(`there is no workspace "${key}" in ${file}; add it there first`);
+    const entry = entryToChange(workspaces, key);
     const launcher = entry.launcher ?? null;
     if (entry.sandbox === false) return { off: true, added: false, skillDirs: [], launcher };
     const added = entry.sandbox === undefined;
-    const block = added ? {} : checkSandbox(`of workspace "${key}"`, entry.sandbox);
-    if (block.skill_dirs || raw.sandbox?.skill_dirs) skillDirs = [];
+    const block: SandboxBlock = added ? {} : checkSandbox(`of workspace "${key}"`, entry.sandbox);
+    if (block.skill_dirs || (isObject(raw.sandbox) && raw.sandbox.skill_dirs)) skillDirs = [];
     if (!added && !skillDirs.length) return { off: false, added, skillDirs, launcher };
-    entries[key] = { ...entry, sandbox: { ...block, ...(skillDirs.length && { skill_dirs: skillDirs }) } };
-    writeJson(file, raw);
+    // The block as the user wrote it, in their order.
+    const sandbox = { ...(isObject(entry.sandbox) ? entry.sandbox : {}), ...(skillDirs.length ? { skill_dirs: skillDirs } : {}) };
+    writeJson(file, { ...raw, workspaces: { ...workspaces, [key]: { ...entry, sandbox } } });
     return { off: false, added, skillDirs, launcher };
 }
 
 /** Write a JSON config file whole, keeping its mode. Only the user can read a new one. */
-export function writeJson(file, value) {
+export function writeJson(file: string, value: unknown): void {
     const tmp = `${file}.${process.pid}.tmp`;
     const mode = (statSync(file, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
     writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode });
@@ -235,17 +308,18 @@ export function writeJson(file, value) {
  * the workspace an entry is pinned to exists, no other one may take that entry
  * by label: two workspaces on one entry would share its XMPP accounts.
  *
- * @param {{ workspaces: object }} config
- * @param {{ workspace_id: string, label: string } | null} workspace
- * @param {Record<string, string>} pins
- * @param {Set<string> | null} live The ids of the workspaces Herdr has now, or
- *   null when that isn't known. When known, pins to other ids are dropped, so
- *   that an id Herdr hands out again doesn't inherit a closed workspace's entry.
- * @returns {{ key: string | null, pins: Record<string, string>, heldBy?: string }}
- *   `heldBy` is the id of the workspace holding the entry this one's label names.
+ * `live` is the ids of the workspaces Herdr has now, or null when that isn't
+ * known. When known, pins to other ids are dropped, so that an id Herdr hands
+ * out again doesn't inherit a closed workspace's entry. The `heldBy` returned
+ * is the id of the workspace holding the entry this one's label names.
  */
-export function resolveWorkspace(config, workspace, pins, live) {
-    const has = (key) => typeof key === 'string' && Object.hasOwn(config.workspaces, key);
+export function resolveWorkspace(
+    config: Config,
+    workspace: HerdrWorkspace | null,
+    pins: Record<string, string>,
+    live: ReadonlySet<string> | null,
+): { key: string | null; pins: Record<string, string>; heldBy?: string } {
+    const has = (key: string) => typeof key === 'string' && Object.hasOwn(config.workspaces, key);
     const kept = Object.fromEntries(Object.entries(pins).filter(([k, v]) => has(v) && (!live || live.has(k))));
     if (!workspace) return { key: null, pins: kept };
     const { workspace_id: id, label } = workspace;
@@ -263,21 +337,28 @@ export function resolveWorkspace(config, workspace, pins, live) {
  * nor the accounts it gives. `live` is Herdr's list of workspaces, fetched
  * when not given.
  */
-export function workspaceConfig(config, workspace, { live } = {}) {
+export function workspaceConfig(config: Config, workspace: HerdrWorkspace | null, { live }: { live?: Live } = {}): WorkspaceSettings | null {
     const { key } = pinWorkspace(config, workspace, live);
     if (key === null) return null;
-    const ws = config.workspaces[key] ?? {};
+    const ws = entryOf(config.workspaces, key);
     // The command each handed off agent starts under, as argv: the user's
     // own launcher, else Kronik's sandbox when the workspace has one. The
     // block is checked only by `kronik sandbox`, so a mistake in it doesn't
     // stop Kronik in every workspace.
     const sandbox = ws.sandbox !== false && (ws.sandbox !== undefined || Boolean(config.sandbox));
-    const launcher = ws.launcher ? [expandHome(ws.launcher)] : sandbox ? [KRONIK_BIN, 'sandbox'] : null;
-    return { label: key, room: roomOf(ws), launcher };
+    return {
+        label: key,
+        room: roomOf(ws),
+        get launcher() {
+            const own = ws.launcher || null;
+            if (own !== null && typeof own !== 'string') throw new Error(`"launcher" of workspace "${key}" in ${configFile()} must be a string`);
+            return own ? [expandHome(own)] : sandbox ? [KRONIK_BIN, 'sandbox'] : null;
+        },
+    };
 }
 
 /** Why Kronik doesn't apply in a workspace, for an error message. */
-export function notSetUp(config, workspace, { live } = {}) {
+export function notSetUp(config: Config, workspace: HerdrWorkspace | null, { live }: { live?: Live } = {}): string {
     const label = workspace?.label ?? '(none)';
     const { heldBy } = pinWorkspace(config, workspace, live);
     if (heldBy) return `Kronik's entry "${label}" belongs to another Herdr workspace (${heldBy}), so it isn't set up for this one`;
@@ -289,11 +370,11 @@ export function notSetUp(config, workspace, { live } = {}) {
 // hooks and commands write at once, but each only for the workspaces it sees.
 const PIN_DIR = 'workspaces';
 
-function readPins() {
-    return Object.fromEntries(readRecords(PIN_DIR).filter(([, key]) => typeof key === 'string'));
+function readPins(): Record<string, string> {
+    return Object.fromEntries(readRecords(PIN_DIR).filter((r): r is [string, string] => typeof r[1] === 'string'));
 }
 
-function pinWorkspace(config, workspace, live) {
+function pinWorkspace(config: Config, workspace: HerdrWorkspace | null, live?: Live) {
     const pins = readPins();
     const result = resolveWorkspace(config, workspace, pins, liveIds(live));
     try {
@@ -305,7 +386,7 @@ function pinWorkspace(config, workspace, live) {
     return result;
 }
 
-function liveIds(live) {
+function liveIds(live?: Live): Set<string> | null {
     try {
         return new Set((live ?? herdr.listWorkspaces()).map((w) => w.workspace_id));
     } catch {
@@ -313,7 +394,11 @@ function liveIds(live) {
     }
 }
 
-export function readState(name, fallback) {
+/**
+ * What a state file holds, or `fallback`. The type is the caller's word for
+ * it: Kronik wrote the file, though perhaps an earlier version of it.
+ */
+export function readState<T>(name: string, fallback: T): T {
     try {
         return JSON.parse(readFileSync(join(stateDir(), name), 'utf8')) ?? fallback;
     } catch {
@@ -322,7 +407,7 @@ export function readState(name, fallback) {
 }
 
 /** Write a state file whole, so a reader never sees half of it. */
-export function writeState(name, value, { mode } = {}) {
+export function writeState(name: string, value: unknown, { mode }: { mode?: number } = {}): void {
     const path = join(stateDir(), name);
     mkdirSync(join(path, '..'), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
@@ -336,11 +421,11 @@ export function writeState(name, value, { mode } = {}) {
 // would undo that write with its own.
 
 /** The state file of the record `key` in `dir`, for readState and writeState. */
-export const recordFile = (dir, key) => join(dir, `${encodeURIComponent(key)}.json`);
+export const recordFile = (dir: string, key: string): string => join(dir, `${encodeURIComponent(key)}.json`);
 
-/** Every record in `dir`: [[key, value]]. */
-export function readRecords(dir) {
-    let names = [];
+/** Every record in `dir`, by its key. As for {@link readState}, its type is the caller's word. */
+export function readRecords<T = unknown>(dir: string): [key: string, value: T | null][] {
+    let names: string[] = [];
     try {
         names = readdirSync(join(stateDir(), dir));
     } catch {
@@ -349,17 +434,17 @@ export function readRecords(dir) {
     // Not writeState's temp files, which are about to be renamed.
     return names
         .filter((n) => n.endsWith('.json'))
-        .map((n) => [decodeURIComponent(n.slice(0, -'.json'.length)), readState(join(dir, n), null)]);
+        .map((n) => [decodeURIComponent(n.slice(0, -'.json'.length)), readState<T | null>(join(dir, n), null)]);
 }
 
-export const removeRecord = (dir, key) => rmSync(join(stateDir(), recordFile(dir, key)), { force: true });
+export const removeRecord = (dir: string, key: string): void => rmSync(join(stateDir(), recordFile(dir, key)), { force: true });
 
 /**
  * Remove a record as it was read, unless another process has replaced it
  * since. Whether it's gone.
  */
-export function removeRecordIfSame(dir, key, value) {
-    if (!isDeepStrictEqual(readState(recordFile(dir, key), null), value)) return false;
+export function removeRecordIfSame(dir: string, key: string, value: unknown): boolean {
+    if (!isDeepStrictEqual(readState<unknown>(recordFile(dir, key), null), value)) return false;
     removeRecord(dir, key);
     return true;
 }
