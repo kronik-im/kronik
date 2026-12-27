@@ -11,8 +11,6 @@
         "lib": ["es2023", "es2024.object"],
         "module": "nodenext",
         "types": ["node"],
-        // Files still in JavaScript are compiled, but not checked.
-        "allowJs": true,
         "strict": true,
         // For the type check of the tests, which import from dist/.
         "declaration": true,
