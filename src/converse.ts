@@ -12,7 +12,7 @@ import { CommandError, onPath, run, runAsync, jsonLines, type RunOptions } from 
 import { codeOf, fields, isObject, isStrings, listOf, messageOf, type Fields, type JsonObject } from './json.js';
 
 /** A configured account: its name and config file. */
-export type Account = Fields<'name' | 'config', 'jid'>;
+export type Account = Fields<'name' | 'config', 'jid'> & { default?: unknown };
 
 /** What Kronik goes by of an account's config. */
 export interface AccountConfig {
@@ -29,6 +29,9 @@ export interface AccountConfig {
 }
 
 export type Occupant = Fields<'nick', 'jid' | 'affiliation' | 'role' | 'presence' | 'status'>;
+
+/** A message, as `converse watch --json` gives it. `conversation` is the room's JID, or the other's in a direct one. */
+export type Message = Fields<'id', 'conversation' | 'direction' | 'from' | 'nick' | 'body' | 'time' | 'reply_to'> & { retracted?: unknown };
 
 /** What converse did to a room: `kept` are the JIDs that kept the affiliation they had. */
 export interface RoomResult {

@@ -7,7 +7,10 @@
 //   dnd     working
 //   away    waiting on the user
 
-const BY_AGENT_STATUS = {
+/** What presence shows, in XMPP's own words. */
+export type Show = 'chat' | 'online' | 'dnd' | 'away';
+
+const BY_AGENT_STATUS: Record<string, Show> = {
     working: 'dnd',
     blocked: 'away',
     idle: 'online',
@@ -19,13 +22,13 @@ const BY_AGENT_STATUS = {
  * (unknown, or idle while the agent is still fresh: idle is what a fresh
  * session sits at, and it should keep showing chat until it starts work).
  */
-export function showFor(agentStatus, current) {
-    const show = BY_AGENT_STATUS[agentStatus] ?? null;
+export function showFor(agentStatus: string | null | undefined, current?: string | null): Show | null {
+    const show = BY_AGENT_STATUS[agentStatus ?? ''] ?? null;
     if (show === 'online' && current === 'chat') return null;
     return show;
 }
 
 /** A status post that means the agent waits for the user. */
-export function isWaitingOnUser(text) {
+export function isWaitingOnUser(text: string | null | undefined): boolean {
     return /^Waiting on user\b/i.test(text ?? '');
 }

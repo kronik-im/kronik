@@ -8,6 +8,8 @@
 // file per account, held/<account>.json, for a relay that restarts.
 
 import { readState, writeState, recordFile } from './config.js';
+import type { Message, Occupant } from './converse.js';
+import { messageOf } from './json.js';
 
 const OCCUPANTS_TTL_MS = 60_000;
 const RETRY_MS = 5_000;
@@ -15,38 +17,56 @@ const RETRY_MS = 5_000;
 // least ten minutes.
 const MAX_TRIES = 120;
 
-const roomOf = (msg) => (msg.conversation ?? '').toLowerCase();
-const nickOf = (msg) => msg.nick ?? (msg.from ?? '').split('/').slice(1).join('/');
+const roomOf = (msg: Message) => (msg.conversation ?? '').toLowerCase();
+const nickOf = (msg: Message) => msg.nick ?? (msg.from ?? '').split('/').slice(1).join('/');
 
-/**
- * lookup(account, room)          resolves to the room's occupants, a Map by nick;
- *                                rejects while the daemon isn't in the room
- * judge(account, msg, occupants) relays the message, or not; if it throws, the
- *                                message is held and judged again later
- * drop(account, msg)             the message was given up on
- * active(account)                whether the account still has an agent
- */
-export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_MS, maxTries = MAX_TRIES }) {
-    const held = new Map(); // account -> [{ msg, seq, tries }], oldest first
-    const lists = new Map(); // "account room" -> { at, seq, map }
-    const running = new Set(); // keys being settled
-    const timers = new Map(); // key -> the timer of its next try, while one is due
+export type Occupants = ReadonlyMap<string, Occupant>;
+
+interface HoldOptions {
+    /** The room's occupants, by nick. Rejects while the daemon isn't in the room. */
+    lookup: (account: string, room: string) => Promise<Occupants>;
+    /** Relays the message, or not. If it throws, the message is held and judged again later. */
+    judge: (account: string, msg: Message, occupants: Occupants) => void;
+    /** The message was given up on. */
+    drop: (account: string, msg: Message) => void;
+    /** Whether the account still has an agent. */
+    active: (account: string) => boolean;
+    log: (text: string) => void;
+    retryMs?: number;
+    maxTries?: number;
+}
+
+interface Item {
+    msg: Message;
+    seq: number;
+    tries: number;
+}
+
+export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_MS, maxTries = MAX_TRIES }: HoldOptions) {
+    const held = new Map<string, Item[]>(); // by account, oldest first
+    const lists = new Map<string, { at: number; seq: number; map: Occupants }>(); // by "account room"
+    const running = new Set<string>(); // keys being settled
+    const timers = new Map<string, NodeJS.Timeout>(); // key -> the timer of its next try, while one is due
     // Orders the messages' arrivals and the lookups, which may share a millisecond.
     let seq = 0;
 
-    const file = (account) => recordFile('held', account);
-    const itemsOf = (account) => {
-        if (!held.has(account)) held.set(account, readState(file(account), []).map((msg) => ({ msg, seq: ++seq, tries: 0 })));
-        return held.get(account);
+    const file = (account: string) => recordFile('held', account);
+    const itemsOf = (account: string): Item[] => {
+        let items = held.get(account);
+        if (!items) {
+            items = readState<Message[]>(file(account), []).map((msg) => ({ msg, seq: ++seq, tries: 0 }));
+            held.set(account, items);
+        }
+        return items;
     };
-    const save = (account, items) => {
+    const save = (account: string, items: Item[]) => {
         held.set(account, items);
         writeState(file(account), items.map((i) => i.msg));
     };
-    const remove = (account, item) => save(account, itemsOf(account).filter((i) => i !== item));
-    const inRoom = (account, room) => itemsOf(account).filter((i) => roomOf(i.msg) === room);
+    const remove = (account: string, item: Item) => save(account, itemsOf(account).filter((i) => i !== item));
+    const inRoom = (account: string, room: string) => itemsOf(account).filter((i) => roomOf(i.msg) === room);
 
-    async function settle(account, room) {
+    async function settle(account: string, room: string): Promise<void> {
         const key = `${account} ${room}`;
         if (running.has(key)) return;
         running.add(key);
@@ -58,7 +78,7 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
                 const known = list && Date.now() - list.at <= OCCUPANTS_TTL_MS && list.map.has(nickOf(item.msg));
                 // A list from after the message came has the last word: a
                 // sender who isn't on it has left.
-                if (!known && !(list?.seq > item.seq)) {
+                if (!list || (!known && list.seq <= item.seq)) {
                     const asked = { at: Date.now(), seq: ++seq };
                     const map = await lookup(account, room);
                     // We'd be on it ourselves.
@@ -71,13 +91,13 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
             }
         } catch (e) {
             lists.delete(key);
-            retry(account, room, key, e.message);
+            retry(account, room, key, messageOf(e));
         } finally {
             running.delete(key);
         }
     }
 
-    function retry(account, room, key, why) {
+    function retry(account: string, room: string, key: string, why: string): void {
         const items = inRoom(account, room);
         if (items.some((i) => i.tries === 0)) log(`${account}: holding ${items.length} from ${room}: ${why}`);
         for (const item of items) {
@@ -97,19 +117,19 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
 
     // A room whose next try is due already waits for that, so that a burst of
     // messages asks once, and doesn't use up the tries of those before it.
-    const start = (account, room) => (timers.has(`${account} ${room}`) ? undefined : settle(account, room));
+    const start = (account: string, room: string) => (timers.has(`${account} ${room}`) ? undefined : settle(account, room));
 
     return {
         /** Judge a room message as soon as its room's occupants are known, after those before it. */
-        add(account, msg) {
+        add(account: string, msg: Message) {
             save(account, [...itemsOf(account), { msg, seq: ++seq, tries: 0 }]);
             return start(account, roomOf(msg));
         },
-        has: (account, id) => itemsOf(account).some((i) => i.msg.id === id),
+        has: (account: string, id: string) => itemsOf(account).some((i) => i.msg.id === id),
         /** Go on with what an account has held, such as from before the relay restarted. */
-        resume: (account) => Promise.all([...new Set(itemsOf(account).map((i) => roomOf(i.msg)))].map((room) => start(account, room))),
+        resume: (account: string) => Promise.all([...new Set(itemsOf(account).map((i) => roomOf(i.msg)))].map((room) => start(account, room))),
         /** The account's daemon went away: what it said of its rooms no longer holds. */
-        forget(account) {
+        forget(account: string) {
             for (const key of lists.keys()) if (key.startsWith(`${account} `)) lists.delete(key);
         },
     };

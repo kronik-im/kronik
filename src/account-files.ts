@@ -5,8 +5,35 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { configFile, workspacesOf, writeJson } from './config.js';
-import { agentAccounts } from './converse.js';
+import { configFile, workspacesOf, writeJson, type Config } from './config.js';
+import { agentAccounts, type Account } from './converse.js';
+import { codeOf, isObject, isStrings, messageOf, type JsonObject } from './json.js';
+
+/** An account's config, as far as Kronik goes by it: see {@link accountShape}. */
+export interface AccountFile extends JsonObject {
+    jid?: string;
+    owner?: string;
+    websocket_url?: string;
+    mode?: string;
+    nick?: string;
+    policy?: JsonObject & { rooms?: string[] };
+    rooms?: JsonObject;
+}
+
+/** A room's spec: see {@link specShape}. */
+export interface SpecFile extends JsonObject {
+    settings?: JsonObject;
+    affiliations?: Record<string, unknown[]>;
+}
+
+/** What an agent account's config is to have. What is undefined isn't asked for. */
+export interface WantedAccount {
+    jid?: string;
+    owner?: string;
+    websocket_url?: string;
+    nick?: string;
+    room: string;
+}
 
 /** The command was given something it can't use. */
 export class SetupUsageError extends Error {
@@ -24,15 +51,14 @@ const ROOM_SETTINGS = {
     passwordprotectedroom: false,
 };
 
-export const norm = (jid) => String(jid).trim().toLowerCase();
-const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-export const domainOf = (jid) => jid.slice(jid.lastIndexOf('@') + 1);
+export const norm = (jid: unknown): string => String(jid).trim().toLowerCase();
+export const domainOf = (jid: string): string => jid.slice(jid.lastIndexOf('@') + 1);
 
 /** The pattern that lets agents into the breakout rooms of a workspace room (see breakout.js). */
-const breakoutPattern = (room) => room.replace('@', '-*@');
+const breakoutPattern = (room: string) => room.replace('@', '-*@');
 
 /** Whether an entry of policy.rooms, a room or a pattern, lets in all that `wanted` does. */
-function covers(entry, wanted) {
+function covers(entry: string, wanted: string): boolean {
     const star = entry.indexOf('*@');
     if (star < 0) return entry === wanted;
     return domainOf(entry) === domainOf(wanted) && wanted.split('@')[0].replace(/\*$/, '').startsWith(entry.slice(0, star));
@@ -40,26 +66,27 @@ function covers(entry, wanted) {
 
 /**
  * An agent account's config with what it lacks added. Pure: returns
- * { config, added, conflicts }, the last two as lists of text. `want` is
- * { jid, owner, websocket_url, nick, room }. The config may hold a password,
- * so only the values of the settings checked here are ever quoted.
+ * { config, added, conflicts }, the last two as lists of text. The config may
+ * hold a password, so only the values of the settings checked here are ever
+ * quoted.
  */
-export function completeAccount(raw, want) {
+export function completeAccount(raw: AccountFile, want: WantedAccount): { config: AccountFile; added: string[]; conflicts: string[] } {
     const config = structuredClone(raw);
-    const added = [];
-    const conflicts = [];
-    const need = (key, value) => {
+    const added: string[] = [];
+    const conflicts: string[] = [];
+    const need = (key: 'jid' | 'owner' | 'websocket_url' | 'mode' | 'nick', value: string | undefined) => {
         if (value === undefined) return;
-        if (config[key] === undefined || (key === 'nick' && !config.nick.trim())) {
+        const has = config[key];
+        if (has === undefined || (key === 'nick' && !has.trim())) {
             config[key] = value;
             added.push(key);
         } else if (key === 'nick') {
             // The one planned is another only if this one won't do.
-            if (config.nick.trim() !== value) {
-                conflicts.push(`"nick" is ${JSON.stringify(config.nick)}, which is taken or isn't 3 to 8 letters, a to z; change it there to one that's free, such as ${JSON.stringify(value)}`);
+            if (has.trim() !== value) {
+                conflicts.push(`"nick" is ${JSON.stringify(has)}, which is taken or isn't 3 to 8 letters, a to z; change it there to one that's free, such as ${JSON.stringify(value)}`);
             }
-        } else if (norm(config[key]) !== norm(value)) {
-            conflicts.push(`"${key}" is ${JSON.stringify(config[key])}, not ${JSON.stringify(value)}`);
+        } else if (norm(has) !== norm(value)) {
+            conflicts.push(`"${key}" is ${JSON.stringify(has)}, not ${JSON.stringify(value)}`);
         }
     };
     need('jid', want.jid);
@@ -81,7 +108,7 @@ export function completeAccount(raw, want) {
     for (const [entry, there] of [
         [want.room, listed.some((r) => norm(r) === want.room)],
         [breakoutPattern(want.room), listed.some((r) => covers(norm(r), breakoutPattern(want.room)))],
-    ]) {
+    ] as const) {
         if (there) continue;
         listed.push(entry);
         added.push(`${entry} in policy.rooms`);
@@ -97,13 +124,13 @@ export function completeAccount(raw, want) {
     return { config, added, conflicts };
 }
 
-const settingText = (value) => (value === '1' ? 'true' : value === '0' ? 'false' : String(value));
+const settingText = (value: unknown) => (value === '1' ? 'true' : value === '0' ? 'false' : String(value));
 
 /** The same for a room's spec, with the JIDs that are to be its members. */
-export function completeSpec(raw, members) {
+export function completeSpec(raw: SpecFile, members: readonly string[]): { spec: SpecFile; added: string[]; conflicts: string[] } {
     const spec = structuredClone(raw);
-    const added = [];
-    const conflicts = [];
+    const added: string[] = [];
+    const conflicts: string[] = [];
     spec.settings ??= {};
     for (const [name, value] of Object.entries(ROOM_SETTINGS)) {
         if (spec.settings[name] === undefined) {
@@ -113,54 +140,54 @@ export function completeSpec(raw, members) {
             conflicts.push(`"${name}" is ${JSON.stringify(spec.settings[name])}, not ${JSON.stringify(value)}`);
         }
     }
-    spec.affiliations ??= {};
-    const has = (list, jid) => (spec.affiliations[list] ?? []).some((j) => norm(j) === jid);
+    const affiliations = (spec.affiliations ??= {});
+    const has = (list: string, jid: string) => (affiliations[list] ?? []).some((j) => norm(j) === jid);
     for (const jid of members) {
         if (has('outcast', jid)) conflicts.push(`${jid} is banned`);
         else if (!['owner', 'admin', 'member'].some((list) => has(list, jid))) {
-            (spec.affiliations.member ??= []).push(jid);
+            (affiliations.member ??= []).push(jid);
             added.push(jid);
         }
     }
     return { spec, added, conflicts };
 }
 
-/** A JSON file's object, or null when there is no file. `check` returns what is wrong with its shape, if anything. */
-export function readObject(file, check) {
-    let raw;
+/** A JSON file's object, or null when there is no file. `check` gives it back with its type, or says what is wrong with its shape. */
+export function readObject<T extends JsonObject>(file: string, check: (raw: JsonObject) => T | string): T | null {
+    let raw: unknown;
     try {
         raw = JSON.parse(readFileSync(file, 'utf8'));
     } catch (e) {
-        if (e.code === 'ENOENT') return null;
+        if (codeOf(e) === 'ENOENT') return null;
         // The parser's message quotes the file, which may hold a password.
-        throw new Error(e instanceof SyntaxError ? `${file} is not valid JSON; fix it first` : e.message);
+        throw new Error(e instanceof SyntaxError ? `${file} is not valid JSON; fix it first` : messageOf(e));
     }
-    const wrong = isObject(raw) ? check(raw) : 'it must hold an object';
-    if (wrong) throw new Error(`${file} can't be used: ${wrong}`);
-    return raw;
+    const checked = isObject(raw) ? check(raw) : 'it must hold an object';
+    if (typeof checked === 'string') throw new Error(`${file} can't be used: ${checked}`);
+    return checked;
 }
 
-export const accountShape = (raw) => {
+export const accountShape = (raw: JsonObject): AccountFile | string => {
     for (const key of ['jid', 'owner', 'websocket_url', 'mode', 'nick']) {
         if (raw[key] !== undefined && typeof raw[key] !== 'string') return `"${key}" must be a string`;
     }
     if (raw.jid !== undefined && !BARE_JID.test(norm(raw.jid))) return '"jid" must be a JID such as name@example.org';
     for (const key of ['policy', 'rooms']) if (raw[key] !== undefined && !isObject(raw[key])) return `"${key}" must be an object`;
-    const rooms = raw.policy?.rooms;
-    if (rooms !== undefined && !(Array.isArray(rooms) && rooms.every((r) => typeof r === 'string'))) return '"policy.rooms" must be a list of rooms';
-    return null;
+    const rooms = isObject(raw.policy) ? raw.policy.rooms : undefined;
+    if (rooms !== undefined && !isStrings(rooms)) return '"policy.rooms" must be a list of rooms';
+    return raw as AccountFile;
 };
 
-export const specShape = (raw) => {
+export const specShape = (raw: JsonObject): SpecFile | string => {
     for (const key of ['settings', 'affiliations']) if (raw[key] !== undefined && !isObject(raw[key])) return `"${key}" must be an object`;
-    return Object.values(raw.affiliations ?? {}).every(Array.isArray) ? null : 'each of its "affiliations" must be a list of JIDs';
+    return Object.values(raw.affiliations ?? {}).every(Array.isArray) ? (raw as SpecFile) : 'each of its "affiliations" must be a list of JIDs';
 };
 
 /** The user's own account: the one named, else converse's default, else the only one that isn't an agent's. */
-export function userAccount(name, accounts, config) {
+export function userAccount(name: string | undefined, accounts: readonly Account[], config: Config): Account {
     const example = '~/.config/converse/accounts/<name>.json, with your "jid", "websocket_url" and "mode": "as_user"';
     const agents = new Set(workspacesOf(config).flatMap((ws) => agentAccounts(ws, accounts)));
-    const isAgents = (a) => agents.has(a.name);
+    const isAgents = (a: Account) => agents.has(a.name);
     if (name !== undefined) {
         const account = accounts.find((a) => a.name === name);
         if (!account) throw new Error(`there is no converse account "${name}"; set it up in ${example}`);
@@ -180,9 +207,9 @@ export function userAccount(name, accounts, config) {
  * Whether an account's password is where its daemon looks: in its config, or
  * in the keyring, whose tool's output, the password, is thrown away unread.
  */
-export function hasPassword({ password }, jid) {
+export function hasPassword({ password }: { password?: unknown }, jid: string): boolean {
     if (typeof password === 'string' && password) return true;
-    const [cmd, args] =
+    const [cmd, args]: [string, string[]] =
         process.platform === 'darwin'
             ? ['security', ['find-generic-password', '-s', 'converse', '-a', jid]]
             : ['secret-tool', ['lookup', 'service', 'converse', 'account', jid]];
@@ -190,7 +217,7 @@ export function hasPassword({ password }, jid) {
 }
 
 /** Write a JSON file that may be new, and in a new directory, which only the user can read then. */
-export function save(file, value) {
+export function save(file: string, value: unknown): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeJson(file, value);
 }
