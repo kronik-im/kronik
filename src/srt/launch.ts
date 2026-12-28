@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { NetworkConfig, SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { idAt, isDir, splitDirs } from '../paths.js';
+import { LINUX_ONLY, sandboxRuns } from '../config.js';
 import { exitOf, messageOf } from '../json.js';
 import { Policy, grantSystem, type Launch } from './policy.js';
 import { HARNESSES, findHarness, grantSkills, isHarness } from './harness.js';
@@ -257,7 +258,7 @@ function runSandboxed(command: string, env: Record<string, string>): Promise<num
 export async function launch(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number | null> {
     const { harness, workspace, args } = parseArgs(argv, process.cwd());
     if (harness === undefined || !isHarness(harness)) throw Object.assign(new Error(`unsupported agent: ${harness}\n${USAGE}`), { exit: 2 });
-    if (process.platform !== 'linux') throw new Error("Kronik's sandbox only runs on Linux so far");
+    if (!sandboxRuns()) throw new Error(LINUX_ONLY);
     const refused = ONLY_BWRAP.filter((name) => env[name] && env[name] !== '0');
     if (refused.length) throw new Error(`the srt backend doesn't support ${refused.join(', ')}. Unset ${refused.length > 1 ? 'them' : 'it'}, or set "backend": "bwrap" in the sandbox block of Kronik's config`);
     const SRT = await loadSrt(env);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { createConnection, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,11 +10,13 @@ import type { paneForAccount } from '../dist/agents.js';
 import type { HandoffOptions, Origin } from '../dist/handoff.js';
 import type { Answer } from '../dist/relay-socket.js';
 
-const root = mkdtempSync(join(tmpdir(), 'kronik-socket-'));
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-socket-')));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 process.env.KRONIK_STATE_DIR = join(root, 'state');
 process.env.KRONIK_CONFIG_DIR = join(root, 'config');
 process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
+// Never run: with it, a handoff to the sandbox gets past the check for Linux.
+process.env.KRONIK_SANDBOX_SCRIPT = '/nonexistent';
 
 const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, MAX_OPEN, LINE_TIMEOUT_MS, LINGER_MS } = await import(
     '../dist/relay-socket.js'

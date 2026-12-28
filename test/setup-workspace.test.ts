@@ -13,6 +13,8 @@ const root = mkdtempSync(join(tmpdir(), 'kronik-setup-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
 const ROOM = 'webshop@conference.example.org';
+// Setup adds a sandbox block only where the sandbox runs.
+const ADDED = process.platform === 'linux' ? { sandbox: {} } : {};
 const ME = { jid: 'me@example.org', mode: 'as_user', websocket_url: 'wss://example.org/ws' };
 // Those of Kronik's names that are given out first.
 const NAMES = ['bender', 'gizmo', 'einstein', 'marvin'];
@@ -142,7 +144,7 @@ test('one command lists the workspace, writes the accounts and creates the room'
     const r = h.setup(3);
     ok(r);
     assert.equal(r.stderr, '');
-    assert.deepEqual(read(h.config), { workspaces: { Webshop: { room: ROOM, sandbox: {} } } });
+    assert.deepEqual(read(h.config), { workspaces: { Webshop: { room: ROOM, ...ADDED } } });
     assert.deepEqual(read(h.account('bender')), {
         jid: 'bender@example.org',
         owner: 'me@example.org',
@@ -283,7 +285,7 @@ test("a broken config is named, without quoting it, since it may hold a password
 test('agents on another server; a later run finds that server itself', () => {
     const h = newHome();
     ok(h.setup(1, '--domain', 'agents.example.net', '--websocket-url', 'wss://agents.example.net/ws', '--owner', 'Boss@example.org'));
-    assert.deepEqual(read(h.config).workspaces.Webshop, { room: ROOM, sandbox: {} });
+    assert.deepEqual(read(h.config).workspaces.Webshop, { room: ROOM, ...ADDED });
     const own = read(h.account('bender'));
     assert.deepEqual([own.jid, own.websocket_url, own.owner], ['bender@agents.example.net', 'wss://agents.example.net/ws', 'boss@example.org']);
     // The user, under another JID than the room's owner, has to get in too.
@@ -543,4 +545,20 @@ test('a room that no account is in is refused for a workspace from before rooms,
     assert.equal(read(h.config).workspaces.Webshop.room, ROOM);
     // A new workspace may have a room that nobody is in.
     ok(newHome({ accounts: { me: ME, ...old } }).run(['Other', '--room', 'other@conference.example.org', '--agents', '1']));
+});
+
+test('where the sandbox does not run, setup goes on, and reports a block that asks for it as a problem', () => {
+    const onMac = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'darwin' })")}` };
+    const setup = (h: ReturnType<typeof newHome>) => h.run(['Webshop', '--room', ROOM, '--agents', '1'], onMac);
+    const plain = newHome();
+    const r = setup(plain);
+    ok(r);
+    assert.equal(r.stderr, '');
+    assert.match(r.stdout, /so the handed off agents of "Webshop" start without one/);
+    assert.deepEqual(read(plain.config), { workspaces: { Webshop: { room: ROOM } } });
+    const h = newHome({ config: { sandbox: {}, workspaces: {} } });
+    const asked = setup(h);
+    ok(asked);
+    assert.match(asked.stderr, /no agent handed off in "Webshop" will start/);
+    assert.ok(existsSync(h.room));
 });

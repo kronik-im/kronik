@@ -14,7 +14,7 @@ import { askDaemon, serveDocker } from '../dist/docker/proxy.js';
 import { daemonSocket } from '../dist/docker/start.js';
 import { gitGuards, idAt } from '../dist/paths.js';
 
-const skip = process.env.KRONIK_TEST_DOCKER !== '1' && 'set KRONIK_TEST_DOCKER=1 to use the Docker daemon';
+const skip = process.platform !== 'linux' ? 'Linux only' : process.env.KRONIK_TEST_DOCKER !== '1' && 'set KRONIK_TEST_DOCKER=1 to use the Docker daemon';
 const IMAGE = 'busybox:1.37';
 const account = `test-live-${process.pid}`;
 const top = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-live-')));

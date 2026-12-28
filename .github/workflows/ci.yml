@@ -68,3 +68,37 @@ jobs:
       - name: Sandbox script tests
         if: ${{ !cancelled() }}
         run: bash test/agent-sandbox-test.sh
+
+  # Without the sandbox, which runs only on Linux.
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One version, as macOS minutes cost more than Linux ones.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check of the tests
+        run: npx tsc -p test
+
+      - name: Node tests
+        run: >-
+          node --test
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/tests.tap"
+
+      # Those that need bubblewrap, Docker or /proc skip with the reason "Linux
+      # only". Any other skipped test fails the job.
+      - name: Only Linux-only Node tests were skipped
+        run: |
+          test -s "$RUNNER_TEMP/tests.tap"
+          if grep '# SKIP' "$RUNNER_TEMP/tests.tap" | grep -v '# SKIP Linux only$'; then exit 1; fi

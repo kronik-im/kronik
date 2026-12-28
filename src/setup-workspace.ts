@@ -11,7 +11,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, loadConfig, notSetUp, workspaceConfig, workspacesOf, type Config } from './config.js';
+import { LINUX_ONLY, OFF_EVERYWHERE, addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, loadConfig, notSetUp, workspaceConfig, workspacesOf, type Config } from './config.js';
 import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount, type AccountFile } from './account-files.js';
 import { planNames, takeName } from './names.js';
 import { paneOfAccount, unfinishedAccounts } from './accounts.js';
@@ -272,7 +272,8 @@ export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
     if (Object.keys(p.kept).length) addToWorkspace(p.key, p.kept);
     if (p.listed && p.kept.room) lines.push(`Added the room of "${p.key}" to ${configFile()}.`);
     const sandbox = setupSandbox(p.key);
-    if (sandbox.added || sandbox.skillDirs.length) lines.push(...sandboxLines(sandbox));
+    if (sandbox.unsupported?.wanted && !sandbox.launcher) problems.push(...sandboxLines(sandbox));
+    else if (sandbox.added || sandbox.skillDirs.length || (sandbox.unsupported && !p.listed)) lines.push(...sandboxLines(sandbox));
 
     // Before their configs are there for an agent to be given.
     const marked = unfinishedAccounts();
@@ -348,6 +349,11 @@ export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
 
 /** What `kronik setup` says about a sandbox block (see setupSandbox). */
 export function sandboxLines(r: SandboxSetup): string[] {
+    if (r.unsupported) {
+        if (r.launcher) return [`${LINUX_ONLY}. The handed off agents of "${r.workspace}" start with its launcher, ${r.launcher}.`];
+        if (!r.unsupported.wanted) return [`${LINUX_ONLY}, so the handed off agents of "${r.workspace}" start without one.`];
+        return [`${LINUX_ONLY}, and ${r.file} asks for it, so no agent handed off in "${r.workspace}" will start. Set "sandbox": false in its entry there to start them without one. ${OFF_EVERYWHERE}.`];
+    }
     if (r.off) return [`The sandbox of "${r.workspace}" is off, and stays off. To turn it on, remove "sandbox": false from its entry in ${r.file} and run this again.`];
     const lines = [
         r.added

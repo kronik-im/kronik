@@ -19,6 +19,8 @@ process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 const SKILLS = fileURLToPath(new URL('../skills', import.meta.url));
 const HOOKS = fileURLToPath(new URL('../agent-hooks', import.meta.url));
+// Node as on Linux, whatever this system is: elsewhere setup adds no sandbox block.
+const onLinux = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'linux' })")}` };
 const NONE = { lines: [], problems: [], ok: true };
 const yes = async () => true;
 const no = async () => false;
@@ -443,7 +445,7 @@ test('kronik setup links the skills, prints the hooks without a terminal, and li
     const setup = () =>
         spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], {
             encoding: 'utf8',
-            env: { PATH: '/usr/bin:/bin', HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') },
+            env: { PATH: '/usr/bin:/bin', HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state'), ...onLinux },
         });
     let r = setup();
     assert.equal(r.status, 0, r.stderr);
@@ -461,7 +463,7 @@ test("kronik setup lists no skill dir for converse's skill, so that the user's o
     const config = h.at('.config/kronik/config.json');
     write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
     const setup = () => {
-        const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+        const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state'), ...onLinux };
         const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
         assert.equal(r.status, 0, r.stderr);
         return JSON.parse(readFileSync(config, 'utf8')).workspaces.Webshop.sandbox;
@@ -482,7 +484,7 @@ test('after a change of Node version, setup moves the link to the converse in us
     write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
     for (const node of ['v24', 'v26']) {
         const skill = addConverse(h, { node });
-        const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+        const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state'), ...onLinux };
         const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
         assert.deepEqual([r.status, r.stderr], [0, '']);
         assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), skill);
@@ -499,7 +501,7 @@ test("a link into converse's package is listed when converse is a wrapper, since
     symlinkSync(skill, h.at('.claude/skills/converse-cli'));
     const config = h.at('.config/kronik/config.json');
     write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
-    const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+    const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state'), ...onLinux };
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readlinkSync(h.at('.claude/skills/converse-cli')), skill);
@@ -512,7 +514,7 @@ test("a skills dir that can't be read doesn't keep setup from the sandbox block"
     write(h.at('.claude/skills'), '');
     const config = h.at('.config/kronik/config.json');
     write(config, JSON.stringify({ workspaces: { Webshop: { room: 'webshop@conference.example.org' } } }));
-    const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state') };
+    const env = { PATH: `${h.at('bin')}:/usr/bin:/bin`, HOME: h.home, HERDR_BIN_PATH: '/bin/false', KRONIK_STATE_DIR: h.at('state'), ...onLinux };
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], { encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /couldn't link the converse-cli skill/);

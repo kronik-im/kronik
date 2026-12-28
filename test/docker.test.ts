@@ -1,6 +1,6 @@
 // The Docker proxy, in front of a daemon that records what reaches it.
 
-import { after, test } from 'node:test';
+import { after, test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
@@ -14,6 +14,8 @@ import { containerOf, containersOf, execOf, imageOf, networkOf, pathStatOf, volu
 import type { Refusal } from '../dist/docker/refusal.js';
 import { idAt, makeDirsIn } from '../dist/paths.js';
 
+// The proxy is part of the sandbox, and tells by /proc what a path leads to.
+const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { skip: process.platform !== 'linux' && 'Linux only' }, fn);
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
 const work = join(root, 'src/work');
 mkdirSync(join(work, 'conf'), { recursive: true });

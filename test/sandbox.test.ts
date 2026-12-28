@@ -9,7 +9,10 @@ import { cliSkill } from '../dist/converse.js';
 import { under } from '../dist/paths.js';
 import { BWRAP_READ_ONLY } from '../dist/sandbox.js';
 
-const root = mkdtempSync(join(tmpdir(), 'kronik-sandbox-'));
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-sandbox-')));
+// Node as on Linux, whatever this system is: elsewhere setup adds no sandbox block.
+const onLinux = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'linux' })")}` };
+const linuxOnly = process.platform !== 'linux' && 'Linux only';
 const kronik = new URL('../bin/kronik.js', import.meta.url).pathname;
 const bin = join(root, 'bin');
 mkdirSync(bin);
@@ -197,7 +200,7 @@ test('an agent handed off to another repo starts only where Kronik said, not thr
     assert.match(swapped.stderr, /was to start in .*start-repo, but it is in .*start-elsewhere/);
 });
 
-test('nor through a link put there while it starts', () => {
+test('nor through a link put there while it starts', { skip: linuxOnly }, () => {
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: {} } } });
     const src = join(home, 'race');
     const priv = join(home, 'race-private');
@@ -240,7 +243,7 @@ test('nor through a link put there while it starts', () => {
 
 test('nor when bwrap finds another directory there than the checks did', (t) => {
     const real = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
-    if (!real) return t.skip('bwrap is missing or may not make user namespaces');
+    if (!real) return t.skip(linuxOnly || 'bwrap is missing or may not make user namespaces');
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: {} } } });
     // A checkout and a linked worktree, with a space in the path as mountinfo escapes it.
     const repo = join(home, 'mount race', 'app');
@@ -328,7 +331,7 @@ test('a daemon that does not start leaves the agent without XMPP, and says so', 
     assert.equal(got.env.KRONIK_SOCKET, join(root, 'run', 'test-tab-2', 'sock'));
 });
 
-test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
+test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', { skip: linuxOnly }, () => {
     const fakeBwrap = join(root, 'fake-bwrap');
     const args = join(root, 'bwrap-args');
     script(fakeBwrap, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(args)}\n`);
@@ -367,7 +370,7 @@ test('the bundled agent-sandbox.sh gets the grants as bwrap mounts', () => {
 
 test("the srt backend, the default, gives a real sandbox Kronik's grants and nothing of Herdr's", (t) => {
     if (spawnSync('agent-bwrap', ['--ro-bind', '/', '/', 'true']).status !== 0 && spawnSync('bwrap', ['--unshare-user', '--ro-bind', '/', '/', 'true']).status !== 0) {
-        return t.skip('bwrap is missing or may not make user namespaces');
+        return t.skip(linuxOnly || 'bwrap is missing or may not make user namespaces');
     }
     const workspace = mkdtempSync(join(root, 'ws-'));
     const apps = mkdtempSync(join(root, 'apps-'));
@@ -420,7 +423,7 @@ test('the backend is the block\'s, the workspace\'s before the top one\'s, and t
             encoding: 'utf8',
             env: {
                 PATH: `${bin}:/usr/bin:/bin`, HOME: home, XDG_STATE_HOME: xdgState, HERDR_ENV: '1', HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_PANE_ID: 'w1:p2',
-                KRONIK_CONVERSE_BIN: join(bin, 'converse'), KRONIK_CONFIG_DIR: newConfig(cfg), KRONIK_STATE_DIR: state, KRONIK_RUNTIME_DIR: join(root, 'run'), ...env,
+                KRONIK_CONVERSE_BIN: join(bin, 'converse'), KRONIK_CONFIG_DIR: newConfig(cfg), KRONIK_STATE_DIR: state, KRONIK_RUNTIME_DIR: join(root, 'run'), ...onLinux, ...env,
             },
         });
         return r.stdout.trim();
@@ -587,7 +590,7 @@ test('shared memory separates projects under a home repo and uses a submodule ch
 
 test('both sandbox backends let Claude and Codex persist the same project memory', (t) => {
     if (spawnSync('agent-bwrap', ['--ro-bind', '/', '/', 'true']).status !== 0 && spawnSync('bwrap', ['--unshare-user', '--ro-bind', '/', '/', 'true']).status !== 0) {
-        return t.skip('bwrap is missing or may not make user namespaces');
+        return t.skip(linuxOnly || 'bwrap is missing or may not make user namespaces');
     }
     const cfg = newConfig({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { shared_memory: true } } } });
     const apps = mkdtempSync(join(root, 'memory-apps-'));
@@ -735,7 +738,7 @@ test('kronik setup lists the dirs that skill links lead to, not where an agent c
     const setup = () =>
         spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
             encoding: 'utf8',
-            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state },
+            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state, ...onLinux },
         });
     let r = setup();
     assert.equal(r.status, 0, r.stderr);
@@ -888,7 +891,7 @@ test('kronik setup lists a skills dir that is itself a link', () => {
     const config = newConfig({ workspaces: { Test: { room: 'test@muc.example.org' } } });
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
         encoding: 'utf8',
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state },
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state, ...onLinux },
     });
     assert.equal(r.status, 0, r.stderr);
     const saved = JSON.parse(readFileSync(join(config, 'config.json'), 'utf8')).workspaces.Test.sandbox;
@@ -921,7 +924,7 @@ test('kronik setup writes through a linked config.json', () => {
     symlinkSync(target, join(linked, 'config.json'));
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
         encoding: 'utf8',
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: linked, KRONIK_STATE_DIR: state },
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: linked, KRONIK_STATE_DIR: state, ...onLinux },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(lstatSync(join(linked, 'config.json')).isSymbolicLink());
@@ -956,7 +959,7 @@ test('kronik setup gives the workspace a sandbox block, and says when a launcher
     const setup = (args: string[], env = {}) =>
         spawnSync(process.execPath, [kronik, 'setup', ...args], {
             encoding: 'utf8',
-            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: join(root, 'state'), HERDR_BIN_PATH: join(bin, 'herdr'), ...env },
+            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: join(root, 'state'), HERDR_BIN_PATH: join(bin, 'herdr'), ...onLinux, ...env },
         });
     chmodSync(join(config, 'config.json'), 0o600);
 
@@ -1000,7 +1003,7 @@ test('what agent-sandbox.sh mounts read-only from the home directory is so for D
     assert.deepEqual([...new Set(mounted)].sort(), [...BWRAP_READ_ONLY].sort());
 });
 
-test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs, and not the daemon's", async () => {
+test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs, and not the daemon's", { skip: linuxOnly }, async () => {
     const daemon = join(root, 'daemon.sock');
     const volumes: any[] = []; // What it was asked to make, before it hung up.
     const server = createServer((c) => c.on('error', () => {}).on('data', (d) => {
