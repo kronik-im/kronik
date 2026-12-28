@@ -16,7 +16,7 @@ import { join, dirname, isAbsolute, normalize } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import { run } from './exec.js';
-import { KRONIK_BIN, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath, type Config, type SandboxSettings, type WorkspaceSettings } from './config.js';
+import { KRONIK_BIN, checkSandboxRuns, loadConfig, workspaceConfig, notSetUp, sandboxSettings, socketPath, type Config, type SandboxSettings, type WorkspaceSettings } from './config.js';
 import { codeOf, messageOf } from './json.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
 import { accountNamed, agentForAccount, ownPaneAgent, forgetSplit, isFreeSplit, isVacated, noteSplit, noteSplitFailed, noteStarted, panesInUse, titleOf, type Agent } from './agents.js';
@@ -537,6 +537,8 @@ async function start(opts: CheckedOptions, { config, workspace, ws, accounts, as
     const tabs = herdr.listTabs(workspace.workspace_id);
     const panes = herdr.listPanes(workspace.workspace_id);
     const bundled = usesBundledSandbox(ws);
+    // Not only in the new pane, once there is an account and a tab for it.
+    if (bundled) checkSandboxRuns(opts.harness ?? 'claude');
     // With --repo, the agent starts there instead of where the asker is.
     if (opts.repo) {
         // A launcher of the user's may not give its agents the block's rw_dirs.

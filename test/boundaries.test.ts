@@ -93,7 +93,11 @@ test('an entry that is not an object is not written over', () => {
     assert.deepEqual(loadConfig().workspaces, { Shop: 'agents@c.org', Empty: { room: 'x@c.org' } });
 });
 
-test('adding skill dirs to a sandbox block keeps the rest of it as it was', () => {
+test('adding skill dirs to a sandbox block keeps the rest of it as it was', (t) => {
+    // Elsewhere, nothing is added.
+    const { platform } = process;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    t.after(() => Object.defineProperty(process, 'platform', { value: platform }));
     const file = join(dir, 'config.json');
     const sandbox = { rw_dirs: ['~/src'], env: { A: 'b' }, backend: 'bwrap' };
     writeFileSync(file, JSON.stringify({ workspaces: { Shop: { sandbox } } }));

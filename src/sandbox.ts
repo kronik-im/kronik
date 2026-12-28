@@ -35,7 +35,7 @@ import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import type { Root } from './docker/policy.js';
 import type { ProxySpec } from './docker/proxy.js';
-import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, SANDBOX_ALLOW, SANDBOX_BACKENDS, type Config, type SandboxBackend, type SandboxSettings, type WorkspaceSettings } from './config.js';
+import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, checkSandboxRuns, SANDBOX_ALLOW, SANDBOX_BACKENDS, type Config, type SandboxBackend, type SandboxSettings, type WorkspaceSettings } from './config.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS: Record<SandboxBackend, string[]> = {
@@ -540,6 +540,7 @@ interface SandboxCommand {
  * Except `-w`: that is the worktree named after the agent, or the one named.
  */
 export async function sandboxCommand(args: string[], env = process.env): Promise<SandboxCommand> {
+    checkSandboxRuns(args[0], env);
     // Where a handoff through the relay said to start: process.cwd() has no
     // links in it, so a directory that was swapped for a link since shows here.
     const start = env.KRONIK_START_DIR;

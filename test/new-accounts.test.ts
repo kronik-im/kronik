@@ -487,3 +487,54 @@ test("a handoff passes over a pane whose account's config can't be read", async 
         assert.match(r.stdout, broken ? /pane w1:newp, as einstein/ : /pane w1:p2, as gizmo/);
     }
 });
+
+// Node as on a system where the sandbox doesn't run, whatever this one is.
+const onMac = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'darwin' })")}` };
+
+test('on macOS, kronik sandbox says that it is Linux only, and changes nothing', async () => {
+    for (const env of [{}, { SANDBOX_BACKEND: 'bwrap' }]) {
+        const h = newHome({ agents: [null] });
+        const files = () => readdirSync(h.home, { recursive: true }).sort();
+        const before = files();
+        const r = await h.sandbox(8, { ...onMac, KRONIK_SANDBOX_SCRIPT: '', ...env });
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /^kronik: Kronik's sandbox runs only on Linux so far\. Start claude without it/);
+        assert.equal(r.account, null);
+        assert.deepEqual(files(), before);
+        assert.deepEqual(h.calls(), []);
+    }
+});
+
+test('on macOS, setup adds no sandbox block, and a handoff starts the agent without the sandbox', async () => {
+    const h = newHome({ agents: ['claude', null], entry: { launcher: undefined } });
+    const config = join(h.home, '.config/kronik/config.json');
+    const before = read(config);
+    // Without a Herdr, so that it doesn't wait for a new tab.
+    const setup = () => h.run(['setup', 'Test'], { ...onMac, HERDR_BIN_PATH: '/nonexistent' });
+    const r = await setup();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /runs only on Linux so far, so the handed off agents of "Test" start without one/);
+    assert.deepEqual(read(config), before);
+    const started = await h.run(['handoff', '--no-worktree', '--note', 'go'], { ...onMac, HERDR_PANE_ID: 'w1:p1' });
+    assert.equal(started.status, 0, started.stderr);
+    const { ran } = read(join(h.home, 'world.json'));
+    assert.match(ran, /^env CONVERSE_ACCOUNT=gizmo .* claude -- /);
+    assert.doesNotMatch(ran, /kronik\.js|KRONIK_SOCKET/);
+    // A block that is there, of the user's or from a Linux system, stays, and is named as what stops handoffs.
+    write(config, { ...before, sandbox: {} });
+    assert.match((await setup()).stdout, /asks for it, so no agent handed off in "Test" will start\. Set "sandbox": false.*every machine that has this config/);
+    assert.deepEqual(read(config), { ...before, sandbox: {} });
+});
+
+test('on macOS, a handoff in a workspace with a sandbox block is refused before it makes an account or a tab', async () => {
+    const h = newHome({ entry: { launcher: undefined, sandbox: {} } });
+    const world = readFileSync(join(h.home, 'world.json'), 'utf8');
+    for (const more of [[], ['--dry-run']]) {
+        const r = await h.run(['handoff', '--no-worktree', '--note', 'go', ...more], { ...onMac, HERDR_PANE_ID: 'w1:p1', KRONIK_SANDBOX_SCRIPT: '' });
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /runs only on Linux so far.*set "sandbox": false.*every machine that has this config/);
+    }
+    assert.equal(h.accounts().length, 1);
+    assert.deepEqual(h.calls(), []);
+    assert.equal(readFileSync(join(h.home, 'world.json'), 'utf8'), world);
+});

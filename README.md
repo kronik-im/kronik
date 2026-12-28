@@ -107,7 +107,7 @@ without Herdr's socket. It works out the workspace from the pane, and takes its 
 opt-ins from a `sandbox` block in the config: one at the top for every
 workspace, and one per workspace, whose lists add to the top one's.
 `kronik setup` with no options adds a block for the current workspace (or the
-one named).
+one named). On macOS, where the sandbox doesn't run yet, it adds none.
 
 `kronik sandbox claude -w` (or with another harness) starts it in the git
 worktree named after the agent, as a handoff does, so each agent's worktree

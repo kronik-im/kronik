@@ -71,7 +71,7 @@ Commands:
                                          --dry-run
                       --dry-run          print what would be started
   sandbox <harness> [-w [<name>]] [-- args]
-                    Start an agent in this pane inside Kronik's sandbox,
+                    Start an agent in this pane inside Kronik's sandbox (Linux),
                     with its XMPP account and Kronik's relay, set up by the
                     workspace's sandbox block in Kronik's config. With -w
                     (--worktree), in the git worktree named after the agent,
@@ -82,7 +82,8 @@ Commands:
                     which starts in the worktree (relative paths too)
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
-                    in Kronik's config, so its agents start sandboxed.
+                    in Kronik's config, so its agents start sandboxed (on
+                    Linux: elsewhere it adds none).
                     Any setup also links Kronik's skills and converse's into
                     Claude Code, Codex and OpenCode, and offers to add its hooks to
                     Claude Code's settings.json

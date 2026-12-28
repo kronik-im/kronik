@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -144,7 +144,7 @@ test('--repo must be an absolute path with no control characters', () => {
 });
 
 test('repoDir: through the relay, only a main checkout a pane is in', () => {
-    const root = mkdtempSync(join(tmpdir(), 'kronik-panes-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-panes-')));
     const [a, b] = ['a', 'b'].map((n) => join(root, n));
     mkdirSync(join(a, '.git'), { recursive: true });
     mkdirSync(join(b, '.git'), { recursive: true });
@@ -162,7 +162,7 @@ test('repoDir: through the relay, only a main checkout a pane is in', () => {
 });
 
 test('repoDir: through the relay, also a main checkout inside a writable directory', () => {
-    const top = mkdtempSync(join(tmpdir(), 'kronik-rw-'));
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-rw-')));
     const root = join(top, 'src');
     const outside = join(top, 'src-other');
     for (const d of [root, join(root, 'b'), outside]) mkdirSync(join(d, '.git'), { recursive: true });
@@ -191,7 +191,7 @@ test('repoDir: through the relay, also a main checkout inside a writable directo
 });
 
 test('repoDir: here, the main checkout of the repo given', () => {
-    const repo = mkdtempSync(join(tmpdir(), 'kronik-repo-'));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-repo-')));
     execFileSync('git', ['init', '--quiet', repo]);
     mkdirSync(join(repo, 'sub'));
     assert.equal(repoDir(join(repo, 'sub'), { worktree: true, panes: [] }), repo);
@@ -202,7 +202,7 @@ test('repoDir: here, the main checkout of the repo given', () => {
     execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'x'], { env: { ...process.env, GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@x' } });
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', join(repo, 'wt')]);
     assert.equal(repoDir(join(repo, 'wt'), { worktree: true, panes: [] }), repo);
-    const sub = mkdtempSync(join(tmpdir(), 'kronik-sub-'));
+    const sub = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-sub-')));
     execFileSync('git', ['init', '--quiet', '--separate-git-dir', join(sub, 'gitdir'), join(sub, 'work')]);
     assert.equal(repoDir(join(sub, 'work'), { worktree: true, panes: [] }), join(sub, 'work'));
 });
@@ -252,7 +252,7 @@ test('checkSession: the session must be kept for that directory', () => {
 });
 
 test('repoDir: through the relay, a worktree of an allowed repo, only to resume a session', () => {
-    const top = mkdtempSync(join(tmpdir(), 'kronik-wt-'));
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-wt-')));
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false', ...args]);
     for (const name of ['a', 'b']) {
         git('init', '-q', join(top, name));

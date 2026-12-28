@@ -158,6 +158,23 @@ export function checkWorkspaces(config: Config): void {
 export const SANDBOX_ALLOW = { gui: 'ALLOW_GUI', ssh: 'ALLOW_SSH', ssh_dir: 'ALLOW_SSH_DIR', docker: 'ALLOW_DOCKER' };
 // What enforces the sandbox: Anthropic's Sandbox Runtime, or agent-sandbox.sh.
 export const SANDBOX_BACKENDS = ['srt', 'bwrap'] as const;
+/** Whether the sandbox runs on this system: neither backend does elsewhere yet. */
+export const sandboxRuns = (): boolean => process.platform === 'linux';
+export const LINUX_ONLY = "Kronik's sandbox runs only on Linux so far";
+/** What setting "sandbox": false in a config does besides, for whoever is told to. */
+export const OFF_EVERYWHERE = 'That turns it off on every machine that has this config, Linux ones too';
+
+/**
+ * Throw where the sandbox doesn't run, before anything is written. A script in
+ * place of the backend, which the tests use, may run anywhere.
+ */
+export function checkSandboxRuns(harness: string, env: NodeJS.ProcessEnv = process.env): void {
+    if (sandboxRuns() || env.KRONIK_SANDBOX_SCRIPT) return;
+    throw new Error(`${LINUX_ONLY}. Start ${harness} without it here. For handoffs, set "sandbox": false in the workspace's entry in ${configFile()}, if that or the top of the file has a sandbox block. ${OFF_EVERYWHERE}`);
+}
+
+/** Whether a workspace has a sandbox, by the "sandbox" of its entry and that at the top of the config. */
+const wantsSandbox = (own: unknown, top: unknown): boolean => own !== false && (own !== undefined || Boolean(top));
 export type SandboxAllow = keyof typeof SANDBOX_ALLOW;
 export type SandboxBackend = (typeof SANDBOX_BACKENDS)[number];
 const SANDBOX_KEYS = ['backend', 'allow', 'project_root', 'ref_dirs', 'rw_dirs', 'skill_dirs', 'shared_memory', 'env'];
@@ -210,8 +227,7 @@ function checkSandbox(where: string, sb: unknown): SandboxBlock {
  */
 export function sandboxSettings(config: Config, key: string): SandboxSettings | null {
     const own = entryOf(config.workspaces, key).sandbox;
-    if (own === false) return null;
-    if (!config.sandbox && own === undefined) return null;
+    if (!wantsSandbox(own, config.sandbox)) return null;
     const top = checkSandbox('at the top of the config', config.sandbox);
     const mine = checkSandbox(`of workspace "${key}"`, own);
     const both = (k: 'ref_dirs' | 'rw_dirs' | 'skill_dirs') => [...(top[k] ?? []), ...(mine[k] ?? [])].map(expandHome);
@@ -266,29 +282,46 @@ export function addToWorkspace(key: string, settings: JsonObject): void {
     writeJson(file, { ...raw, workspaces: { ...workspaces, [key]: { ...entryToChange(workspaces, key), ...settings } } });
 }
 
+/** What {@link addWorkspaceSandbox} found and did. */
+interface SandboxChange {
+    /** The user turned the sandbox off. */
+    off: boolean;
+    /** The block was added. */
+    added: boolean;
+    /** The skill dirs that were. */
+    skillDirs: string[];
+    /** The entry's own, which goes first. */
+    launcher: unknown;
+    /** Set where the sandbox doesn't run: whether a block, the entry's or the top one, asks for it all the same. */
+    unsupported?: { wanted: boolean };
+}
+
 /**
  * Give the config entry `key`, which must exist, a sandbox block if it has
  * none, and the block `skillDirs` if neither it nor the top one lists any.
- * `"sandbox": false` is the user's choice, and stays. Returns { off, added,
- * skillDirs, launcher }: whether it is off like that, whether the block was
- * added, the skill dirs that were, and the entry's own launcher, which goes first.
+ * `"sandbox": false` is the user's choice, and stays. Where the sandbox doesn't
+ * run, nothing is added, or no agent handed off there would start.
  */
-export function addWorkspaceSandbox(key: string, skillDirs: string[] = []): { off: boolean; added: boolean; skillDirs: string[]; launcher: unknown } {
+export function addWorkspaceSandbox(key: string, skillDirs: string[] = []): SandboxChange {
     // A linked config.json (a dotfiles repo's, say) is written where it is.
     const file = realpathSync(configFile());
     const { raw, workspaces } = readRaw(file);
     if (!Object.hasOwn(workspaces, key)) throw new Error(`there is no workspace "${key}" in ${file}; add it there first`);
     const entry = entryToChange(workspaces, key);
     const launcher = entry.launcher ?? null;
-    if (entry.sandbox === false) return { off: true, added: false, skillDirs: [], launcher };
+    const off = entry.sandbox === false;
+    if (!sandboxRuns()) {
+        return { off, added: false, skillDirs: [], launcher, unsupported: { wanted: wantsSandbox(entry.sandbox, raw.sandbox) } };
+    }
+    if (off) return { off, added: false, skillDirs: [], launcher };
     const added = entry.sandbox === undefined;
     const block: SandboxBlock = added ? {} : checkSandbox(`of workspace "${key}"`, entry.sandbox);
     if (block.skill_dirs || (isObject(raw.sandbox) && raw.sandbox.skill_dirs)) skillDirs = [];
-    if (!added && !skillDirs.length) return { off: false, added, skillDirs, launcher };
+    if (!added && !skillDirs.length) return { off, added, skillDirs, launcher };
     // The block as the user wrote it, in their order.
     const sandbox = { ...(isObject(entry.sandbox) ? entry.sandbox : {}), ...(skillDirs.length ? { skill_dirs: skillDirs } : {}) };
     writeJson(file, { ...raw, workspaces: { ...workspaces, [key]: { ...entry, sandbox } } });
-    return { off: false, added, skillDirs, launcher };
+    return { off, added, skillDirs, launcher };
 }
 
 /** Write a JSON config file whole, keeping its mode. Only the user can read a new one. */
@@ -345,7 +378,7 @@ export function workspaceConfig(config: Config, workspace: HerdrWorkspace | null
     // own launcher, else Kronik's sandbox when the workspace has one. The
     // block is checked only by `kronik sandbox`, so a mistake in it doesn't
     // stop Kronik in every workspace.
-    const sandbox = ws.sandbox !== false && (ws.sandbox !== undefined || Boolean(config.sandbox));
+    const sandbox = wantsSandbox(ws.sandbox, config.sandbox);
     return {
         label: key,
         room: roomOf(ws),
