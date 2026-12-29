@@ -2,7 +2,7 @@
 name: handoff
 description: "Hand one or more tasks (a ticket, a PR, or a short note) to fresh agents in Herdr tabs of their own or in panes of this tab, with kronik handoff"
 disable-model-invocation: false
-license: MIT
+license: Apache-2.0
 metadata:
   tags: "Coordination, Multi-Agent, Herdr, Handoff"
   category: "productivity"
