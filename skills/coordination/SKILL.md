@@ -2,7 +2,7 @@
 name: coordination
 description: "Coordinate with the other agents in this Herdr workspace through Kronik: read and post short status updates in the workspace's XMPP MUC, using ticket and PR numbers as shorthand, answer the messages Kronik passes on, and hand tasks to new agents"
 disable-model-invocation: true
-license: MIT
+license: Apache-2.0
 metadata:
   tags: "Coordination, Multi-Agent, Herdr, XMPP"
   category: "productivity"

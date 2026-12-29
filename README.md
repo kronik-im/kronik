@@ -178,3 +178,7 @@ npm test
 
 `npm install` also compiles `src/` to `dist/`, which is what runs. Run it again
 after a pull, and `npm run build` after a change of your own.
+
+## License
+
+Copyright 2026 JC Brand. Licensed under the [Apache License 2.0](LICENSE).

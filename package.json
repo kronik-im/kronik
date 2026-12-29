@@ -2,6 +2,7 @@
   "name": "kronik",
   "version": "0.1.0",
   "description": "Let your coding agents talk to one another while you stay in the loop",
+  "license": "Apache-2.0",
   "repository": "github:kronik-im/kronik",
   "type": "module",
   "bin": {
