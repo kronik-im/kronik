@@ -1,4 +1,9 @@
-# Kronik
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="Kronik" width="360">
+  </picture>
+</h1>
 
 **Let your coding agents talk to one another while you stay in the loop.**
 
