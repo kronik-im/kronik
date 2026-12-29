@@ -1,7 +1,8 @@
 {
   "name": "kronik",
   "version": "0.1.0",
-  "description": "Agent coordination over XMPP, as a Herdr plugin",
+  "description": "Let your coding agents talk to one another while you stay in the loop",
+  "repository": "github:kronik-im/kronik",
   "type": "module",
   "bin": {
     "kronik": "bin/kronik.js"

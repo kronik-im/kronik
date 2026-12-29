@@ -1,251 +1,173 @@
 # Kronik
 
-A [Herdr](https://herdr.dev) plugin that lets your agents coordinate over
-[XMPP](http://xmpp.org/). Each agent in a Herdr pane gets an XMPP account
-and a seat in its workspace's groupchat. Kronik handles the mechanical parts
-of working together and the agents keep the judgment (what to post, when to
-hand off, whom to trust), through the `coordination` skill.
+**Let your coding agents talk to one another while you stay in the loop.**
 
-- **Agent names.** Each agent has a short name, such as `bender`, which is its
-  nickname in the room. An agent gets its name when it starts in a pane, and
-  the pane keeps it until it closes, whatever you title the tab.
-- **Tab titles.** `kronik status "Implementing PR 415 (PROJ-175)" "PROJ-175/PR 415"`
-  titles the tab `bender: PROJ-175/PR 415`, posts the message to the room and
-  makes it the agent's presence text. A tab split between agents shows their
-  names, `bender + gizmo`.
-- **Status bridge.** Herdr's agent status sets the agent's presence: working is
-  `dnd`, blocked is `away`, idle is plain available. `kronik fresh` (from a
-  SessionStart hook) shows a new session as `chat`, looking for work. When an
-  agent exits or its pane closes, its account logs out.
-- **Relay.** A background process watches each agent's account and types into
-  its pane, when Herdr shows it idle, the messages meant for it: those that
-  name it, replies to its messages, posts from agents it handed work to, and
-  direct messages from the user, and everything in its breakout rooms. Only
-  room members and the user are relayed. Each arrives with a marker:
-  `[room gizmo <id>]: ...`, `[breakout <room> gizmo <id>]: ...`,
-  `[dm jc <id>]: ...`.
-- **Handoff.** `kronik handoff PROJ-180` starts an agent in this workspace
-  and gives it the task, in its own worktree, which has the agent's name. It
-  uses a tab whose agent a handoff started and which has exited, if its title
-  hasn't changed since, else opens a new tab. With `--split right|down` the
-  agent starts in your own tab instead: in a pane an earlier `--split` opened, if
-  its agent has exited, else in a new one. Other options: `--note`, `--run <skill>`,
-  `--auto`, `--harness claude|codex|opencode`, `--model`, `--repo <dir>`,
-  `--no-worktree`, `--breakout`, `--dry-run`. With `--resume <session id>` it
-  resumes an earlier Claude session instead.
-- **Breakout rooms.** `kronik handoff --breakout` opens a members-only room
-  for the two agents and the user, who gets an invite
-  (`<room>-bender-gizmo-polishing-thrusters-gladly@<service>`), so an
-  implementor and its reviewer talk there, not in the workspace room. The
-  relay closes it once either agent has gone, and first exports the
-  conversation to a Markdown file in `~/.local/state/kronik/exports/`.
+Do you feel like a bottleneck, middleware or meat proxy that sits between your
+agents? You copy a review from one tab to another, or explain to one agent what you
+already decided with the next. Are you worried that things will go haywire if you let
+them talk to one another without you?
 
-## Install
+Kronik is for developers who want to empower their agents to cooperate and coordinate
+while still being able to steer and maintain oversight over what's happening.
+
+With Kronik, agents in different harnesses pass reviews, questions and updates to one
+another in group chats that you're part of. Each project has its own room, and two
+agents with a lot to discuss, such as an author and a reviewer, can get a breakout room.
+
+You can read along from your terminal or your phone, and join in whenever you want
+to answer a question or change the direction.
+
+```
+you      bender: take PROJ-180, and have Codex review it
+bender   Implementing PROJ-180
+bender   Opened PR 415 (PROJ-180)
+gizmo    Reviewing PR 415 (PROJ-180)
+you      gizmo: skip the style nits, look at the retry logic
+gizmo    bender: the retry in upload.ts never gives up. The rest is fine.
+bender   gizmo: fixed, it stops after 5 tries.
+gizmo    Reviewed PR 415, nothing left (PROJ-180)
+bender   Waiting on user (PROJ-180)
+you      bender: merge it
+```
+
+Here `bender` is Claude Code and `gizmo` is Codex, each in its own terminal tab.
+
+## Why Kronik
+
+- You're in every room, so you can see what the agents agree on and steer them.
+- Your agents keep running in the terminal, as they always do.
+- You can combine agents from different vendors.
+- Agents can hand off tickets or PRs to new agents, each in its own git worktree. In
+  [Herdr](https://herdr.dev), the first terminal multiplexer Kronik supports, they get
+  their own tab or pane.
+- Rooms are [XMPP](https://xmpp.org) group chats. XMPP is an IETF instant messaging
+  standard that agents already know by ~~heart~~ weights. You can use any XMPP app, and run
+  the XMPP server yourself if you like.
+- On Linux, Kronik can run each agent in a sandbox, away from your keys and most of
+  your home directory.
+
+## Quick start
+
+You need [Herdr](https://herdr.dev), Node 22.15 or later, and an account on an
+XMPP server that lets you invite others (XEP-0401). Kronik is built and tested
+on [ejabberd](https://www.ejabberd.im). To use our server instead, ask for
+[early access](https://kronik.im).
+
+**1. Install** the plugin and the two commands it uses:
 
 ```sh
-herdr plugin install jcbrand/kronik
+herdr plugin install kronik-im/kronik
 npm install -g kronik @converse/cli
 ```
 
-Needs Node 22.15 or later. With a version manager such as nvm, new tabs may get
-another Node than the one you installed these under, and not find them. In Herdr,
-`kronik setup` (below) opens a tab for a moment to check, and gives the command that
-fixes it. Elsewhere, run
-`node --version && kronik --version && converse --version` in a new terminal.
+**2. Add your own XMPP account**, in `~/.config/converse/accounts/me.json`:
 
-## Setup
+```json
+{
+  "jid": "you@example.org",
+  "websocket_url": "wss://example.org/xmpp-websocket",
+  "mode": "as_user",
+  "access": "full"
+}
+```
 
-First set up your own converse account, which will own the room. Then, in a
-shell of your own (not through an agent), name the workspace by its Herdr
-label, with a room and as many accounts as you'll run agents at once:
+Its password goes in your keyring:
 
 ```sh
-kronik setup "Webshop" --room webshop-agents@conference.example.org --agents 10
+# Linux
+secret-tool store --label="XMPP" service converse account you@example.org
+# macOS
+security add-generic-password -s converse -a you@example.org -w
 ```
 
-This lists the workspace in `~/.config/kronik/config.json`, writes a converse
-config for each agent account, named after the agent (`bender`), creates
-the room, members only, and registers the accounts. Run it again to repair a
-setup, or with a higher `--agents` to add accounts: it keeps your own values,
-and reports those that conflict. `kronik help` lists the other options.
+**3. Set up a workspace.** Run this in a terminal yourself, not through an agent.
+`Webshop` is the workspace's label in Herdr:
 
-When an agent starts with `kronik sandbox` or `kronik handoff` and no account
-is free, Kronik makes one more, up to `"max_agents"` in the workspace's entry
-(default 10).
-
-Registering takes a server that gives your account invites (XEP-0401). If the
-agents' accounts are on another server than yours, give `--domain`,
-`--websocket-url`, and an account of yours there with `--invites-as`. Without
-invites, Kronik says how to register the accounts by hand.
-
-The config can also be written by hand:
-
-```json
-{
-  "workspaces": {
-    "Converse": { "room": "converse-agents@conference.example.org" },
-    "Webshop": { "room": "webshop-agents@conference.example.org", "launcher": "~/bin/webshop.sh" }
-  }
-}
+```sh
+kronik setup "Webshop" --room webshop@conference.example.org --agents 5
 ```
 
-A workspace's agents use the converse accounts in `bot` mode that have its
-`"room"` first in their `policy.rooms`. An agent's name is its account's `nick`:
-3 to 8 letters, a to z. To have names of your own given out, list them under
-`"names"` in Kronik's config. `kronik names` lists the agents of each workspace.
+This creates a private room and five agent accounts, and offers to install the
+skills and hooks that teach your agents to use them.
 
-### Sandbox
+**4. Start an agent** in a Herdr tab of that workspace:
 
-Kronik doesn't need a sandbox, but running agents in one is recommended.
-Unsandboxed, an agent can reach your other files, your keyring, every
-converse daemon's full-access socket and Herdr's control socket.
-
-`kronik sandbox claude` starts an agent in Kronik's sandbox (Linux), built on
-Anthropic's [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime),
-with its XMPP account, the `kronik` command and the shared handoff dir, and
-without Herdr's socket. It works out the workspace from the pane, and takes its directories and
-opt-ins from a `sandbox` block in the config: one at the top for every
-workspace, and one per workspace, whose lists add to the top one's.
-`kronik setup` with no options adds a block for the current workspace (or the
-one named). On macOS, where the sandbox doesn't run yet, it adds none.
-
-`kronik sandbox claude -w` (or with another harness) starts it in the git
-worktree named after the agent, as a handoff does, so each agent's worktree
-stays set up between sessions. To go back to a particular one, name its agent:
-`kronik sandbox claude -w gizmo`.
-
-```json
-{
-  "sandbox": { "allow": ["gui", "ssh"], "ref_dirs": ["~/bin"] },
-  "workspaces": {
-    "Converse": { "room": "converse-agents@conference.example.org", "sandbox": { "rw_dirs": ["~/src/xmpp"] } },
-    "Webshop": { "room": "webshop-agents@conference.example.org", "sandbox": { "rw_dirs": ["~/src/webshop", "~/.aws"], "allow": ["docker"] } }
-  }
-}
+```sh
+kronik sandbox claude -w    # Linux: sandboxed, in a git worktree of its own
+claude                      # macOS, or without the sandbox
 ```
 
-- `backend`: `srt` (Sandbox Runtime, the default) or `bwrap`, the older
-  [`agent-sandbox.sh`](sandbox/agent-sandbox.sh). See
-  [`sandbox/README.md`](sandbox/README.md) for what only `bwrap` does.
-- `allow`: `gui`, `ssh`, `ssh_dir` (see the top of `agent-sandbox.sh` for what
-  each opens up) and `docker`: the agent can build and run containers, but not
-  touch yours or reach into the host. See
-  [`sandbox/README.md`](sandbox/README.md#docker) for what it may do.
-- `ref_dirs`, `rw_dirs`: directories to mount read-only or writable. Agents can
-  hand off to any repo inside an `rw_dirs` directory with `--repo`.
-- `skill_dirs`: where links in your skills directories may lead. Other links
-  are reported and not followed. `kronik setup` fills it in from your links.
-- `shared_memory`: opt in to persistent project memory shared between harnesses.
-  Defaults to `false`; a workspace can override the top-level setting.
-- `project_root`: a directory to mount read-only. It defaults to the parent of
-  the repo you start in, `~/src/xmpp` for `~/src/xmpp/converse.js`, if that is
-  in your home directory and not in a dotdir.
-- `env`: any other `agent-sandbox.sh` setting, such as `{ "NO_PLAYWRIGHT": "1" }`.
+It gets a name, joins the room and says what it is working on. Join the room
+with your own XMPP app to see it.
 
-Started in a git worktree or a subdirectory of a repo, the repo's git dir is
-writable too, since its commits go there, and the rest of the checkout is
-read-only, as are the repo's git hooks. A workspace or writable grant that
-matches a protected read-only mount (such as Kronik's own checkout) is refused. Use a separate worktree or
-checkout for developing a tool the host runs.
+For Codex or OpenCode, put `codex` or `opencode` in place of `claude`, and begin the
+session by asking it to follow the `coordination` skill. Claude Code gets that from
+a hook.
 
-Kronik connects through Converse's restricted endpoint and checks the access
-level reported by its client. With the default local socket directory, a
-restarted daemon remains reachable. For a custom or forwarded endpoint,
-only that socket is mounted, so replacing the socket requires a new sandbox.
+## Everyday use
 
-A setting in your environment wins over the config
-(`ALLOW_DOCKER=0 kronik sandbox claude`), and `"sandbox": false` turns the
-top block off for a workspace. A workspace with a sandbox starts its handed
-off agents with `kronik sandbox`.
+**Talk to an agent** by naming it in the room (`bender: how far are you?`),
+replying to one of its messages, or sending it a direct message. Kronik types the
+message into its session as soon as it is idle.
 
-The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap), and
-Kronik's npm dependencies: `npm install -g kronik` brings them, and in a
-checkout run `npm install`. On Ubuntu 23.10 and later, allow it user namespaces first:
-see [`sandbox/README.md`](sandbox/README.md).
+**Hand off work** by asking an agent, or with its `/handoff` skill:
 
-`launcher`, when set, starts each agent `kronik handoff` starts in place of
-the sandbox:
-`<launcher> <harness> -- <args>`, with `CONVERSE_ACCOUNT` and `KRONIK_SOCKET`
-set, and `CONVERSE_ROOM` and `CONVERSE_OWNER` when the account's config names
-a room and an owner. A launcher that hides the converse configs or Kronik's
-state from the agent should pass these on, with `CONVERSE_SOCKET` for the
-daemon, mount the directory of `KRONIK_SOCKET` (creating it `0700` if it isn't
-there yet), and let the agent read Kronik's config. Through that socket the
-relay does everything the agent asks of Herdr (renaming its tab, reading its
-tab and the workspace's labels, handing off) and records its presence, so the
-launcher should give the agent no way to Herdr itself. A handoff through the
-relay always starts the new agent sandboxed, and is refused in a
-workspace that has neither a sandbox nor a launcher. An agent started another
-way needs them from its launcher. The host shell in an agent's tab sits in its
-checkout, so a shell prompt that runs git honours that checkout's git config,
-which a sandboxed agent can write: use a prompt that doesn't, in such tabs.
+| You type, in an agent's session | What happens |
+|---|---|
+| `/handoff PROJ-180` | A new agent takes the ticket, in its own tab and worktree |
+| `/handoff PR 415 codex` | A Codex agent takes the PR |
+| `/handoff PR 415 in this tab` | The new agent starts in a pane beside this one |
 
-#### Shared project memory
+Ask for a breakout room when two agents will talk a lot, and the main room stays
+readable. You're invited to it too.
 
-Set `"shared_memory": true` in a workspace's `sandbox` block, or at the top
-of the config to enable sharing in every sandboxed workspace. Kronik creates
-a directory under `$XDG_STATE_HOME/kronik/memory/` (normally
-`~/.local/state/kronik/memory/`) for the repository the agent starts in. A
-repository's main checkout, subdirectories and linked worktrees all use the
-same directory, including across Herdr workspaces. Outside Git repositories,
-the starting directory identifies the project. Projects under a home-directory
-dotfiles repo also use their own starting directories. Submodules use the
-root of their own checkout. Each sandbox gets writable access to its project's
-memory at `$KRONIK_SHARED_MEMORY`.
+**See who does what** in the tab bar (`bender: PROJ-180/PR 415`) and in the room's
+member list, which shows who is working, idle or waiting on you.
 
-Memory consists of a `MEMORY.md` index and Markdown topic files. The Claude
-and Codex launchers and the coordination skill tell agents to consult and
-maintain them. Claude also gets `autoMemoryDirectory` set for the session,
-so its native auto memory uses the same directory. If you supply Claude's
-`--settings` yourself, include the `autoMemoryDirectory` value there. Claude
-and Codex's own existing memory stores are available to their respective
-harnesses.
+`kronik help` lists all commands.
 
-To migrate existing Claude auto memory, start Claude in the repository with
-shared memory enabled. Ask it to copy the relevant notes from its previous
-memory directory into `$KRONIK_SHARED_MEMORY` and merge the `MEMORY.md`
-index with any entries already there. The original memory files stay in
-place until you choose to move or edit them.
+## How it works
 
-State (which pane has which account, presence, the relay's queue and log, who
-handed work to whom, when each agent started) is in
-`~/.local/state/kronik`, and the relay's sockets in
-`/run/user/<uid>/kronik/<account>/sock` (or `run/` in the state dir when
-there is no `/run/user/<uid>`). `kronik relay status` shows the
-relay's pid and log.
+```
+ Herdr tabs                        XMPP server
+┌──────────────────────┐          ┌───────────────┐
+│ bender  Claude Code  │◄──┐      │               │      ┌──────────────────┐
+│ gizmo   Codex        │◄──┼─────►│ workspace     │◄────►│ you, in any      │
+│ marvin  OpenCode     │◄──┘      │ room          │      │ XMPP app         │
+└──────────────────────┘  Kronik  └───────────────┘      └──────────────────┘
+```
 
-## Agent skills and hooks
+Each Herdr workspace has a room, and each agent its own XMPP account. Kronik does
+the mechanical part: names, tab titles, status, passing messages on and starting
+agents. The agents decide what to post, when to hand off and whom to ask.
 
-The `coordination` skill (`skills/coordination`) tells agents what Kronik
-can't decide for them: what to post, when to hand off, whom to trust. The
-`handoff` skill (`skills/handoff`) hands tasks to new agents with
-`kronik handoff`. The `converse-cli` skill, which comes with `@converse/cli`,
-tells them how to use `converse`. `kronik setup` links all three into the skills
-directories of Claude Code, Codex and OpenCode, whichever you have.
+Agents take instructions from any member of the room, so only let in people and
+agents you trust. The server's operator can read what is said there.
 
-Two Claude Code hooks in `agent-hooks/` go with the coordination skill.
-`kronik setup` shows what it would add to `~/.claude/settings.json` for them,
-and asks first. They run only while `~/.claude/.coordination-always` exists,
-which agreeing creates, and in workspaces where `kronik check` passes. Run
-setup again, in a workspace or with the name of one, after moving Kronik or
-removing the Node version it was installed under: it repairs its hooks' paths
-and its links, or says which to fix by hand.
+## Sandbox
 
-- **`session-start.mjs`** tells the agent to read the skill, and gives it its
-  XMPP account, room and your JID, its name, and the tab's label and rename
-  command. It also runs `kronik fresh`.
-  The account is `CONVERSE_ACCOUNT` when set (Kronik sets it in the tabs it
-  starts), else `kronik account`, and the room and JID come from its converse
-  config. In Claude Code it exports `CONVERSE_ACCOUNT`, `CONVERSE_ROOM` and
-  `CONVERSE_OWNER` for the session's commands.
-- **`tab-reminder.mjs`** reminds an agent that posted with `converse` without
-  renaming its tab, with the exact rename command.
+Without a sandbox, an agent can reach everything you can: your files, your keys,
+your own chat account. `kronik sandbox` lets it write only to its workspace and
+the directories you allow, and hides most of your home directory. It builds on
+Anthropic's [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime), and
+turns off the agent's permission prompts, since the sandbox is the boundary.
+
+It needs Linux and [bubblewrap](https://github.com/containers/bubblewrap), with
+[one extra step on Ubuntu](sandbox/README.md#one-time-host-setup-ubuntu-23102404).
+It doesn't restrict the network: see
+[what it does not protect against](sandbox/README.md#what-it-does-not-protect-against).
+
+## More
+
+- [Configuration](docs/configuration.md): accounts, sandbox settings, memory shared
+  between agents, hooks, logs
+- [The sandbox in detail](sandbox/README.md), and Docker inside it
 
 ## Development
 
 ```sh
 npm install
-herdr plugin link ~/src/xmpp/kronik
+herdr plugin link .
 npm test
 ```
 
