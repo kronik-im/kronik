@@ -20,7 +20,7 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const bwrap = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
 const skip = process.platform !== 'linux' ? 'Linux only' : bwrap ? false : 'bwrap is missing or may not make user namespaces';
-const real = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip, concurrency: true }, fn);
+const real = (name: string, fn: (t: TestContext) => Promise<void>) => void test(name, { skip, concurrency: true }, fn);
 
 const write = (path: string, text = '') => {
     mkdirSync(dirname(path), { recursive: true });
@@ -550,7 +550,7 @@ real('the agent is told whether gh is logged in', async () => {
     const server = await listen(join(mkdtempSync(join(root, 's')), 'agent'));
     // Undefined leaves the launcher's own note.
     const told = async () => {
-        const r = await run(f, '', { env: { ALLOW_SSH: '1', ARGS: '1', SSH_AUTH_SOCK: String(server.address()), SANDBOX_NOTE: undefined } });
+        const r = await run(f, '', { env: { ALLOW_SSH: '1', ARGS: '1', SSH_AUTH_SOCK: server.address() as string, SANDBOX_NOTE: undefined } });
         return r.stdout + r.stderr;
     };
     write(config, 'github.com:\n    user: me\n');

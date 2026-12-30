@@ -97,8 +97,8 @@ interface Req<F = unknown> {
     inTurn<T>(id: string, act: () => Promise<T>): Promise<T>;
     bindVolume(source: string, how: BindOptions): Promise<{ volume: string; subpath: string }>;
     boundHere(name: string): Promise<void>;
-    checkTargets(container: Container): Promise<void>;
-    daemon(method: string, path: string): Promise<Answer>;
+    checkTargets: (container: Container) => Promise<void>;
+    daemon: (method: string, path: string) => Promise<Answer>;
 }
 
 export interface Answer {
@@ -271,7 +271,7 @@ const MOUNTS: Record<string, (mount: JsonObject & { Target: string }, what: stri
         return bindMount({ volume, subpath, target: Target, readOnly: ReadOnly === true });
     },
     async volume({ Source, Target, ReadOnly, VolumeOptions }, what, req) {
-        const { Labels, DriverConfig, ...options } = (await volumeOptions(VolumeOptions, `${what}.VolumeOptions`, req)) ?? {};
+        const { Labels, DriverConfig: _, ...options } = (await volumeOptions(VolumeOptions, `${what}.VolumeOptions`, req)) ?? {};
         const mount = { Type: 'volume', Target, ReadOnly: ReadOnly === true, VolumeOptions: options };
         if (isEmpty(Source)) return mount;
         const Name = string(Source, `${what}.Source`);

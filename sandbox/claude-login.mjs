@@ -147,7 +147,10 @@ export class Bridge {
             let ours = this.#ours.get(name);
             // Claude took it over, and it is the original now.
             const there = ours && (ours.at === host ? inHost : inBox);
-            if (there && !(there.ino === ours.ino && isOurs(there))) this.#ours.delete(name), (ours = undefined);
+            if (there && !(there.ino === ours.ino && isOurs(there))) {
+                this.#ours.delete(name);
+                ours = undefined;
+            }
             if (!ours) {
                 // One that a bridge before us left?
                 const at = [[host, inHost], [box, inBox]].find(([, s]) => s && isOurs(s));

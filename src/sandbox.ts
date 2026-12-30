@@ -68,7 +68,7 @@ export function worktreeOption(argv: readonly string[], cwd: string): WorktreeOp
     const dir = workspaceDir(argv, cwd);
     if (namesDir(rest[0], cwd)) rest.shift();
     const end = rest.includes('--') ? rest.indexOf('--') : rest.length;
-    const at = rest.findIndex((a, i) => i < end && (/^-w/.test(a) || a === '--worktree' || a.startsWith('--worktree=')));
+    const at = rest.findIndex((a, i) => i < end && (a.startsWith('-w') || a === '--worktree' || a.startsWith('--worktree=')));
     if (at < 0) return null;
     if (!isDir(dir)) throw new Error(`workspace not found: ${dir}`);
     const option = rest[at];
