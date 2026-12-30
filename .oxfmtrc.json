@@ -1,0 +1,8 @@
+{
+    "$schema": "./node_modules/oxfmt/configuration_schema.json",
+    "tabWidth": 4,
+    "singleQuote": true,
+    // Fits the code as it was. At 120, the first run would have changed twice as much.
+    "printWidth": 160,
+    "ignorePatterns": ["**/*.md"]
+}
