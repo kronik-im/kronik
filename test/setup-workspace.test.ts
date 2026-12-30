@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -119,9 +119,11 @@ esac
         config: join(home, '.config/kronik/config.json'),
         room: join(home, 'room.json'),
         calls: () => readFileSync(join(home, 'calls'), 'utf8'),
-        run: (args: string[], env = {}) =>
+        // Not in Kronik's own repo, which setup would add to the workspace.
+        run: (args: string[], env = {}, cwd = home) =>
             spawnSync(process.execPath, [kronik, 'setup', ...args], {
                 encoding: 'utf8',
+                cwd,
                 env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, HERDR_BIN_PATH: join(bin, 'herdr'), KRONIK_STATE_DIR: join(home, 'state'), ...env },
             }),
         setup: (tabs: number, ...more: string[]): SpawnSyncReturns<string> => h.run(['Webshop', '--room', ROOM, '--agents', String(tabs), ...more]),
@@ -561,4 +563,135 @@ test('where the sandbox does not run, setup goes on, and reports a block that as
     ok(asked);
     assert.match(asked.stderr, /no agent handed off in "Webshop" will start/);
     assert.ok(existsSync(h.room));
+});
+
+/** A repo in the home, and its real path. */
+function repoIn(home: string, name: string) {
+    const dir = join(home, 'src', name);
+    mkdirSync(dir, { recursive: true });
+    assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
+    return realpathSync(dir);
+}
+
+test("outside Herdr, setup adds the repo it runs in to the workspace's dirs, once, and then finds the workspace by it", () => {
+    const h = newHome();
+    // Herdr is only asked whether it runs, to check a new tab in it.
+    writeFileSync(join(h.home, 'bin/herdr'), `#!/bin/sh\necho "$*" >> "${h.home}/herdr-calls"\nexit 1\n`);
+    const repo = repoIn(h.home, 'shop');
+    mkdirSync(join(repo, 'lib'));
+    const args = ['--room', ROOM, '--agents', '1'];
+
+    const unnamed = h.run(args, {}, repo);
+    assert.equal(unnamed.status, 1);
+    assert.match(unnamed.stderr, /no workspace lists .*\/src\/shop\. Run "kronik setup <workspace>" there/);
+    assert.equal(existsSync(h.config), false);
+
+    const r = h.run(['Webshop', ...args], {}, join(repo, 'lib'));
+    ok(r);
+    assert.match(r.stdout, new RegExp(`^Added ${repo} to the "dirs" of "Webshop"`, 'm'));
+    assert.deepEqual(read(h.config).workspaces.Webshop.dirs, [repo]);
+    const before = h.files();
+    for (const again of [h.run(['Webshop', ...args], {}, repo), h.run(args, {}, join(repo, 'lib'))]) {
+        ok(again);
+        assert.match(again.stdout, /^Nothing to change: "Webshop"/);
+        assert.deepEqual(h.files(), before);
+    }
+    ok(h.run([], {}, repo));
+    assert.deepEqual(h.files(), before);
+    const calls = readFileSync(join(h.home, 'herdr-calls'), 'utf8').trim().split('\n');
+    assert.deepEqual([...new Set(calls)], ['workspace list']);
+});
+
+test("setup keeps the user's own dirs, and adds a repo only when none of them has it", () => {
+    const h = newHome({ config: { workspaces: { Webshop: { room: ROOM, dirs: ['~/src/group', '/gone'], sandbox: {} }, Other: { dirs: ['~/src/other'] } } } });
+    const dirs = () => read(h.config).workspaces.Webshop.dirs;
+    const [inGroup, shop, other] = ['group/a', 'shop', 'other'].map((name) => repoIn(h.home, name));
+    ok(h.run(['Webshop'], {}, inGroup));
+    assert.deepEqual(dirs(), ['~/src/group', '/gone']);
+    ok(h.run(['Webshop'], {}, shop));
+    assert.deepEqual(dirs(), ['~/src/group', '/gone', shop]);
+    const taken = h.run(['Webshop'], {}, other);
+    ok(taken);
+    assert.match(taken.stderr, /src\/other was not added to "Webshop", as the workspace "Other" lists it/);
+    assert.deepEqual(dirs(), ['~/src/group', '/gone', shop]);
+});
+
+test('setup adds no directory outside a repo, and says how to, nor one in Herdr', () => {
+    const h = newHome();
+    const r = h.setup(1);
+    ok(r);
+    for (const { stdout } of [r, h.run(['Webshop'])]) assert.match(stdout, /^"Webshop" lists no directories yet\./m);
+    assert.equal(read(h.config).workspaces.Webshop.dirs, undefined);
+    const inHerdr = h.run(['Webshop'], { HERDR_ENV: '1' }, repoIn(h.home, 'shop'));
+    ok(inHerdr);
+    assert.doesNotMatch(inHerdr.stdout, /dirs|directories/);
+    assert.equal(read(h.config).workspaces.Webshop.dirs, undefined);
+});
+
+test('"dirs" that are no list of directories stop setup before it writes', () => {
+    const h = newHome({ config: { workspaces: { Webshop: { dirs: 'src/shop' } } } });
+    const before = h.files();
+    for (const r of [h.setup(1), h.run(['Webshop'])]) {
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /"dirs" of workspace "Webshop" in .* must be a list of directories, each from \/ or ~\//);
+        assert.deepEqual(h.files(), before);
+    }
+    assert.equal(existsSync(h.room), false);
+    // Those of another workspace are no reason to stop.
+    ok(h.run(['Other', '--room', 'other@conference.example.org', '--agents', '1'], {}, repoIn(h.home, 'other')));
+});
+
+test("a daemon to restart whose agent has no pane doesn't need Herdr's panes", () => {
+    const h = newHome();
+    ok(h.setup(1));
+    writeFileSync(join(h.home, 'bin/herdr'), `#!/bin/sh\necho "$*" >> "${h.home}/herdr-calls"\nexit 1\n`);
+    write(join(h.home, 'world.json'), { running: ['bender'] });
+    const r = h.setup(1);
+    ok(r);
+    assert.match(r.stdout, /converse daemon stop --account bender/);
+    assert.equal(readFileSync(join(h.home, 'herdr-calls'), 'utf8'), 'workspace list\n');
+});
+
+test('setup without a name writes nothing when a mistake in "dirs" may hide the right workspace', () => {
+    const h = newHome({ config: { workspaces: { A: { room: 'a@conference.example.org', dirs: ['~/src'] }, B: { room: 'b@conference.example.org', dirs: ['~/src/mono/pkg'] } } } });
+    const pkg = join(repoIn(h.home, 'mono'), 'pkg');
+    mkdirSync(pkg);
+    const before = h.files();
+    for (const args of [[], ['--room', 'a@conference.example.org', '--agents', '1']]) {
+        const r = h.run(args, {}, pkg);
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /"A" may not be the workspace meant here: "dirs" of workspace "B" .* part of .*\/mono; list that instead\..* name the workspace/);
+        assert.deepEqual(h.files(), before);
+    }
+});
+
+test("setup of a named workspace reports the mistakes in others' dirs, and goes on", () => {
+    const h = newHome({ config: { workspaces: { B: { dirs: '~/src/b' }, C: {} } } });
+    const b = repoIn(h.home, 'b');
+    const r = h.run(['C'], {}, b);
+    ok(r);
+    assert.match(r.stderr, /"dirs" of workspace "B" in .* must be a list of directories/);
+    assert.deepEqual(read(h.config).workspaces.C.dirs, [b]);
+});
+
+test('setup in a repo of which the workspace lists only a part adds the repo', () => {
+    const h = newHome({ config: { workspaces: { Webshop: { dirs: ['~/src/mono/pkg'] } } } });
+    const mono = repoIn(h.home, 'mono');
+    mkdirSync(join(mono, 'pkg'));
+    for (let i = 0; i < 2; i++) {
+        const r = h.run(['Webshop'], {}, mono);
+        ok(r);
+        assert.doesNotMatch(r.stderr, /dirs/);
+        assert.deepEqual(read(h.config).workspaces.Webshop.dirs, ['~/src/mono/pkg', mono]);
+    }
+});
+
+test("setup without a name goes on where a workspace lists the repo itself, whatever is wrong with others' dirs", () => {
+    const h = newHome({ config: { workspaces: { Webshop: { room: ROOM, dirs: ['~/src/mono'] }, B: { dirs: ['~/src/mono/pkg', 'bad'] } } } });
+    const mono = repoIn(h.home, 'mono');
+    mkdirSync(join(mono, 'pkg'));
+    const r = h.run([], {}, mono);
+    ok(r);
+    assert.doesNotMatch(r.stderr, /list that instead/);
+    assert.deepEqual(read(h.config).workspaces.Webshop.dirs, ['~/src/mono']);
 });

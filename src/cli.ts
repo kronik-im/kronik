@@ -7,11 +7,12 @@ import { handoff, validate, exitCodeFor } from './handoff.js';
 import { request, NoAnswerError, unreachable, type Answer, type Results } from './relay-socket.js';
 import { runHook } from './hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from './relay.js';
-import { loadConfig, noRoom, workspaceConfig, notSetUp } from './config.js';
+import { loadConfig, noRoom } from './config.js';
+import { ownWorkspace } from './workspace.js';
 import * as herdr from './herdr.js';
 import { sandboxCommand } from './sandbox.js';
 import { startDockerProxy } from './docker/start.js';
-import { setupSandbox } from './setup.js';
+import { setupDir, setupSandbox } from './setup.js';
 import { sandboxLines, setupWorkspace } from './setup-workspace.js';
 import { checkNewTab } from './new-tab.js';
 import { ask } from './ask.js';
@@ -83,7 +84,9 @@ Commands:
   setup [<workspace>]
                     Give the workspace (this one by default) a sandbox block
                     in Kronik's config, so its agents start sandboxed (on
-                    Linux: elsewhere it adds none).
+                    Linux: elsewhere it adds none). Outside Herdr, also add the
+                    repo it is run in to the workspace's "dirs" there, which
+                    say whose a directory is.
                     Any setup also links Kronik's skills and converse's into
                     Claude Code, Codex and OpenCode, and offers to add its hooks to
                     Claude Code's settings.json
@@ -112,7 +115,10 @@ Commands:
                                          your account's, on the same domain)
   names             List every workspace's room and its agents, by name, with
                     their addresses
-  check             Exit 0 if Kronik is set up for this Herdr workspace
+  check [--workspace <name>]
+                    Exit 0 if Kronik is set up here: in this Herdr workspace,
+                    or outside Herdr, for the workspace that lists this repo or
+                    directory in its "dirs", or for the one named
   account           Print this agent's XMPP account, or exit 1 if it has none
   relay start|stop|status|run
                     Manage the relay, which types room messages into panes
@@ -270,7 +276,10 @@ try {
             });
             if (positionals.length > 1) fail('usage: kronik setup [<workspace>] [--room <jid> --agents <n> [options]]', 2);
             if (!Object.keys(values).length) {
-                for (const line of sandboxLines(setupSandbox(positionals[0]))) console.log(line);
+                const sandbox = setupSandbox(positionals[0]);
+                const { lines, problems, hint } = setupDir(sandbox.workspace);
+                for (const line of [...sandboxLines(sandbox), ...lines, ...(hint ? [hint] : [])]) console.log(line);
+                for (const p of problems) console.error(`kronik: ${p}`);
                 await setupUser();
                 break;
             }
@@ -283,16 +292,17 @@ try {
             break;
         }
         case 'check': {
+            const { workspace: name } = parseArgs({ args, options: { workspace: { type: 'string' } } }).values;
+            if (name !== undefined && (process.env.KRONIK_SOCKET || herdr.inHerdr())) {
+                fail("--workspace is for a terminal outside Herdr: this agent's workspace is settled already", 2);
+            }
             if (process.env.KRONIK_SOCKET) {
                 // The relay answers only for the accounts of configured workspaces.
                 if (!(await ownTab()).account) fail("Kronik isn't set up for this pane", 1);
                 break;
             }
-            const id = herdr.ownWorkspaceId();
-            const workspace = id ? herdr.getWorkspace(id) : null;
-            const config = loadConfig();
-            const ws = workspaceConfig(config, workspace);
-            if (!ws) fail(notSetUp(config, workspace), 1);
+            const { ws, workspace, problems } = ownWorkspace(loadConfig(), name);
+            for (const p of problems) console.error(`kronik: ${p}`);
             if (!ws.room) fail(noRoom(ws.label), 1);
             if (workspace && ws.label !== workspace.label) {
                 console.error(`kronik: workspace "${workspace.label}" uses the config entry "${ws.label}", from before it was renamed`);

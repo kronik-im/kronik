@@ -17,7 +17,8 @@ process.env.KRONIK_CONVERSE_BIN = join(dir, 'converse');
 delete process.env.CONVERSE_SOCKET;
 
 const herdr = await import('../dist/herdr.js');
-const { addToWorkspace, addWorkspaceSandbox, loadConfig, workspaceConfig, workspacesOf } = await import('../dist/config.js');
+const { addToWorkspace, addWorkspaceSandbox, loadConfig, workspacesOf } = await import('../dist/config.js');
+const { workspaceConfig } = await import('../dist/workspace.js');
 const converse = await import('../dist/converse.js');
 const { accountConfig, accountRole, conditionOf } = converse;
 const { allAgents } = await import('../dist/agents.js');

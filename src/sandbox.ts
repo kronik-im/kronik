@@ -35,7 +35,8 @@ import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import type { Root } from './docker/policy.js';
 import type { ProxySpec } from './docker/proxy.js';
-import { loadConfig, sandboxSettings, workspaceConfig, notSetUp, configDir, stateDir, sharedDirName, socketPath, checkSandboxRuns, SANDBOX_ALLOW, SANDBOX_BACKENDS, type Config, type SandboxBackend, type SandboxSettings, type WorkspaceSettings } from './config.js';
+import { loadConfig, sandboxSettings, configDir, stateDir, sharedDirName, socketPath, checkSandboxRuns, SANDBOX_ALLOW, SANDBOX_BACKENDS, type Config, type SandboxBackend, type SandboxSettings, type WorkspaceSettings } from './config.js';
+import { workspaceConfig, notSetUp } from './workspace.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS: Record<SandboxBackend, string[]> = {

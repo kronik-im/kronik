@@ -51,6 +51,7 @@ function setup(tab: Record<string, string>, { herdr = '', env = {}, claude }: { 
     );
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Webshop'], {
         encoding: 'utf8',
+        cwd: home, // Not a repo, which setup would add to the workspace.
         env: { PATH: here, HOME: home, HERDR_BIN_PATH: join(here, 'herdr'), KRONIK_STATE_DIR: join(home, 'state'), ...env },
     });
     assert.equal(r.status, 0, r.stderr);

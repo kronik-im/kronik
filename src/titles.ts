@@ -10,7 +10,8 @@
 import * as herdr from './herdr.js';
 import { withLock } from './accounts.js';
 import { agentsIn, titleOf, LABELS, type Agent } from './agents.js';
-import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
+import { loadConfig, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
+import { workspaceConfig } from './workspace.js';
 
 const SHARED = 'shared-titles';
 const sharedTitle = (tabId: string) => readState<string | null>(recordFile(SHARED, tabId), null);
