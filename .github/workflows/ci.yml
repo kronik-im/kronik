@@ -32,6 +32,10 @@ jobs:
 
       - run: npm run lint
 
+      - name: Formatting
+        if: ${{ !cancelled() }}
+        run: npm run format:check
+
   test:
     name: Node ${{ matrix.node }}
     # Pinned, as the AppArmor profile below depends on the release.

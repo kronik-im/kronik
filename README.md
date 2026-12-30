@@ -175,10 +175,14 @@ npm install
 herdr plugin link .
 npm test
 npm run lint
+npm run format
 ```
 
 `npm install` also compiles `src/` to `dist/`, which is what runs. Run it again
 after a pull, and `npm run build` after a change of your own.
+
+`npm run format` formats the code with oxfmt. CI runs `npm run format:check`,
+which fails when a file isn't formatted.
 
 ## License
 
