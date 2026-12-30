@@ -343,6 +343,15 @@ test("a spec's values in converse's own spelling are not conflicts", () => {
     assert.deepEqual(conflicts, ['b@x.org is banned']);
 });
 
+test("a launcher that isn't a string is refused before anything is written", () => {
+    const h = newHome({ config: { workspaces: { Webshop: { launcher: 7 } } } });
+    const before = h.files();
+    const r = h.setup(1);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /"launcher" of workspace "Webshop" .* must be a string/);
+    assert.deepEqual(h.files(), before);
+});
+
 test('a sandbox the user turned off stays off', () => {
     const h = newHome({ config: { workspaces: { Webshop: { sandbox: false } } } });
     const r = h.setup(1);

@@ -11,7 +11,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { LINUX_ONLY, OFF_EVERYWHERE, addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, loadConfig, workspacesOf, type Config } from './config.js';
+import { LINUX_ONLY, OFF_EVERYWHERE, addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, launcherOf, loadConfig, workspacesOf, type Config } from './config.js';
 import { notSetUp, planDir, sureKeyHere, workspaceConfig } from './workspace.js';
 import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount, type AccountFile } from './account-files.js';
 import { planNames, takeName } from './names.js';
@@ -96,6 +96,7 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     if (other) throw new SetupUsageError(`the workspace "${other.label}" has the room ${room} already; give another with --room`);
     const planned = { ...config, workspaces: { ...config.workspaces, [key]: { ...entryOf(config.workspaces, key), room } } };
     checkWorkspaces(planned);
+    launcherOf(entryOf(config.workspaces, key), key); // Throws when it isn't a string.
     planDir(planned, key); // Throws on "dirs" that the user has to fix.
     const ws = { label: key, room };
 
