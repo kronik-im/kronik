@@ -738,6 +738,7 @@ test('kronik setup lists the dirs that skill links lead to, not where an agent c
     const setup = () =>
         spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
             encoding: 'utf8',
+            cwd: home, // Not a repo, which setup would add to the workspace.
             env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state, ...onLinux },
         });
     let r = setup();
@@ -891,6 +892,7 @@ test('kronik setup lists a skills dir that is itself a link', () => {
     const config = newConfig({ workspaces: { Test: { room: 'test@muc.example.org' } } });
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
         encoding: 'utf8',
+        cwd: home, // Not a repo, which setup would add to the workspace.
         env: { PATH: `${bin}:/usr/bin:/bin`, HOME: own, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: state, ...onLinux },
     });
     assert.equal(r.status, 0, r.stderr);
@@ -924,6 +926,7 @@ test('kronik setup writes through a linked config.json', () => {
     symlinkSync(target, join(linked, 'config.json'));
     const r = spawnSync(process.execPath, [kronik, 'setup', 'Test'], {
         encoding: 'utf8',
+        cwd: home, // Not a repo, which setup would add to the workspace.
         env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: linked, KRONIK_STATE_DIR: state, ...onLinux },
     });
     assert.equal(r.status, 0, r.stderr);
@@ -959,6 +962,7 @@ test('kronik setup gives the workspace a sandbox block, and says when a launcher
     const setup = (args: string[], env = {}) =>
         spawnSync(process.execPath, [kronik, 'setup', ...args], {
             encoding: 'utf8',
+            cwd: home, // Not a repo, which setup would add to the workspace.
             env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, KRONIK_CONFIG_DIR: config, KRONIK_STATE_DIR: join(root, 'state'), HERDR_BIN_PATH: join(bin, 'herdr'), ...onLinux, ...env },
         });
     chmodSync(join(config, 'config.json'), 0o600);

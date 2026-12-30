@@ -17,7 +17,8 @@ import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { loadConfig, noRoom, workspaceConfig, stateDir, readState, writeState, recordFile, readRecords, removeRecord, type Config, type ConfiguredWorkspace } from './config.js';
+import { loadConfig, noRoom, stateDir, readState, writeState, recordFile, readRecords, removeRecord, type Config, type ConfiguredWorkspace } from './config.js';
+import { workspaceConfig } from './workspace.js';
 import { codeOf } from './json.js';
 import { runOf } from './runs.js';
 

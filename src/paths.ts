@@ -212,17 +212,21 @@ export function repoOf(dir: string | null | undefined): string | null {
 }
 
 /**
- * Project identity for memory, independent of which Git dirs can be mounted.
- * A submodule or other checkout with an untrusted .git file can still use
- * the directory containing that marker as its identity.
+ * The checkout that every directory of a project goes by, independent of which
+ * Git dirs can be mounted, or null outside a repo: as {@link repoOf}, but a
+ * submodule or other checkout with an untrusted .git file can still use the
+ * directory containing that marker.
  */
-export function projectOf(dir: string): string {
+export function checkoutOf(dir: string): string | null {
     const repo = repoOf(dir);
     const marker = repo ? null : gitMarker(dir);
     const project = repo ?? (marker?.stat.isFile() ? marker.top : null);
     // A home-directory repo must not group every project below it together.
-    return project && !holdsHome(project) ? project : dir;
+    return project && !holdsHome(project) ? project : null;
 }
+
+/** Project identity for memory: its checkout, or the directory itself outside a repo. */
+export const projectOf = (dir: string): string => checkoutOf(dir) ?? dir;
 
 /** Whether git would take `dir` for a repo's git dir. */
 const isGitDir = (dir: string) => existsSync(join(dir, 'HEAD')) && isDir(join(dir, 'objects')) && isDir(join(dir, 'refs'));

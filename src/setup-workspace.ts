@@ -11,12 +11,13 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { LINUX_ONLY, OFF_EVERYWHERE, addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, loadConfig, notSetUp, workspaceConfig, workspacesOf, type Config } from './config.js';
+import { LINUX_ONLY, OFF_EVERYWHERE, addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, loadConfig, workspacesOf, type Config } from './config.js';
+import { notSetUp, planDir, sureKeyHere, workspaceConfig } from './workspace.js';
 import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount, type AccountFile } from './account-files.js';
 import { planNames, takeName } from './names.js';
 import { paneOfAccount, unfinishedAccounts } from './accounts.js';
 import { accountSetting, finishAccounts, makersFor, markUnfinished } from './new-accounts.js';
-import { setupSandbox, type SandboxSetup } from './setup.js';
+import { setupDir, setupSandbox, type SandboxSetup } from './setup.js';
 import { CommandError } from './exec.js';
 import { messageOf } from './json.js';
 
@@ -60,9 +61,10 @@ function listAccounts(): converse.Account[] {
     }
 }
 
-/** The workspace's config entry: the one named, else that of this Herdr workspace, which needn't have one yet. */
+/** The workspace's config entry: the one named, else that of this Herdr workspace, which needn't have one yet, or outside Herdr of this directory. */
 function workspaceKey(name: string | undefined, config: Config): string {
     if (name !== undefined) return name;
+    if (!herdr.inHerdr()) return sureKeyHere(config);
     const id = herdr.ownWorkspaceId();
     if (!id) throw new SetupUsageError('not in a Herdr workspace: name the workspace to set up, by its Herdr label');
     const workspace = herdr.getWorkspace(id);
@@ -94,6 +96,7 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     if (other) throw new SetupUsageError(`the workspace "${other.label}" has the room ${room} already; give another with --room`);
     const planned = { ...config, workspaces: { ...config.workspaces, [key]: { ...entryOf(config.workspaces, key), room } } };
     checkWorkspaces(planned);
+    planDir(planned, key); // Throws on "dirs" that the user has to fix.
     const ws = { label: key, room };
 
     const listed = listAccounts();
@@ -208,7 +211,7 @@ function restartDaemons(accounts: readonly PlannedAccount[], changed: string[]):
             return at !== undefined && !(statSync(file).mtimeMs <= at);
         };
         stale = accounts.filter(isStale).map((a) => a.name);
-        if (stale.length) panes = herdr.listPanes();
+        if (stale.some((name) => paneOfAccount(name))) panes = herdr.listPanes();
     } catch {
         // Can't tell: leave them to the user.
     }
@@ -274,6 +277,9 @@ export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
     const sandbox = setupSandbox(p.key);
     if (sandbox.unsupported?.wanted && !sandbox.launcher) problems.push(...sandboxLines(sandbox));
     else if (sandbox.added || sandbox.skillDirs.length || (sandbox.unsupported && !p.listed)) lines.push(...sandboxLines(sandbox));
+    const dir = setupDir(p.key);
+    lines.push(...dir.lines);
+    problems.push(...dir.problems);
 
     // Before their configs are there for an agent to be given.
     const marked = unfinishedAccounts();
@@ -336,6 +342,7 @@ export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
     const there = p.accounts.filter((a) => a.raw && !a.added.length).length;
     if (there && lines.length && there < p.accounts.length) lines.push(`${there} of the ${p.accounts.length} account configs were there already.`);
 
+    if (dir.hint) lines.push(dir.hint);
     if (left.length) {
         lines.push('', 'Restart these converse daemons when their agents are idle, to read their configs:');
         lines.push(...left.map((n) => `  converse daemon stop --account ${n}`));

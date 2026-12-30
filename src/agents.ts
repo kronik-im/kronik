@@ -2,7 +2,8 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { loadConfig, workspaceConfig, readState, writeState, recordFile, readRecords, removeRecord, type Config, type WorkspaceSettings } from './config.js';
+import { loadConfig, readState, writeState, recordFile, readRecords, removeRecord, type Config, type WorkspaceSettings } from './config.js';
+import { workspaceConfig } from './workspace.js';
 import { agentName } from './naming.js';
 import { accountOfPane, assignAccount, freePanes, hasAccount, hasUnseenAgent, holdAccount, movedWithAgent, paneOfAccount, panesWithAccounts, startInPane } from './accounts.js';
 import { repoOf } from './paths.js';

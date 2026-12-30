@@ -43,6 +43,23 @@ A workspace's agents use the converse accounts in `bot` mode that have its
 3 to 8 letters, a to z. To have names of your own given out, list them under
 `"names"` in Kronik's config. `kronik names` lists the agents of each workspace.
 
+In a Herdr pane, the workspace is the entry with the Herdr workspace's label.
+Kronik remembers that match, so you can rename the workspace in Herdr later.
+Anywhere else, Kronik goes by the directory, which an entry lists in `"dirs"`:
+
+```json
+"Webshop": { "room": "webshop-agents@conference.example.org", "dirs": ["~/src/webshop"] }
+```
+
+When you run `kronik setup` in a repo outside of a Herdr session, it adds that
+repo's main checkout, which also stands for its subdirectories and for the repo's
+linked worktrees elsewhere. So a repo belongs to one workspace and listing a
+directory inside it has no effect on it.
+
+You can also list a directory that isn't a repo, or one that holds several.
+The most specific one wins. `kronik check` passes where a workspace lists the
+directory you are in, and `kronik check --workspace <name>` names one instead.
+
 ## Sandbox
 
 Kronik doesn't need a sandbox, but running agents in one is recommended.
