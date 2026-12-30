@@ -120,6 +120,13 @@ function entryToChange(workspaces: JsonObject, key: string): JsonObject {
     return entryOf(workspaces, key);
 }
 
+/** The workspace's own launcher, as the user wrote it. */
+export function launcherOf(entry: { launcher?: unknown }, key: string): string | null {
+    const own = entry.launcher || null;
+    if (own !== null && typeof own !== 'string') throw new Error(`"launcher" of workspace "${key}" in ${configFile()} must be a string`);
+    return own;
+}
+
 export function loadConfig(): Config {
     let raw: JsonObject = {};
     let workspaces: JsonObject = {};
@@ -285,7 +292,7 @@ interface SandboxChange {
     /** The skill dirs that were. */
     skillDirs: string[];
     /** The entry's own, which goes first. */
-    launcher: unknown;
+    launcher: string | null;
     /** Set where the sandbox doesn't run: whether a block, the entry's or the top one, asks for it all the same. */
     unsupported?: { wanted: boolean };
 }
@@ -302,7 +309,7 @@ export function addWorkspaceSandbox(key: string, skillDirs: string[] = []): Sand
     const { raw, workspaces } = readRaw(file);
     if (!Object.hasOwn(workspaces, key)) throw new Error(`there is no workspace "${key}" in ${file}; add it there first`);
     const entry = entryToChange(workspaces, key);
-    const launcher = entry.launcher ?? null;
+    const launcher = launcherOf(entry, key);
     const off = entry.sandbox === false;
     if (!sandboxRuns()) {
         return { off, added: false, skillDirs: [], launcher, unsupported: { wanted: wantsSandbox(entry.sandbox, raw.sandbox) } };
@@ -338,8 +345,7 @@ export function workspaceSettings(config: Config, key: string): WorkspaceSetting
         label: key,
         room: roomOf(ws),
         get launcher() {
-            const own = ws.launcher || null;
-            if (own !== null && typeof own !== 'string') throw new Error(`"launcher" of workspace "${key}" in ${configFile()} must be a string`);
+            const own = launcherOf(ws, key);
             return own ? [expandHome(own)] : sandbox ? [KRONIK_BIN, 'sandbox'] : null;
         },
     };

@@ -94,6 +94,14 @@ test('an entry that is not an object is not written over', () => {
     assert.deepEqual(loadConfig().workspaces, { Shop: 'agents@c.org', Empty: { room: 'x@c.org' } });
 });
 
+test("setup refuses a launcher that isn't a string, as a handoff does", () => {
+    const file = join(dir, 'config.json');
+    const text = JSON.stringify({ workspaces: { Shop: { launcher: 7 } } });
+    writeFileSync(file, text);
+    assert.throws(() => addWorkspaceSandbox('Shop'), /"launcher" of workspace "Shop" .* must be a string/);
+    assert.equal(readFileSync(file, 'utf8'), text);
+});
+
 test('adding skill dirs to a sandbox block keeps the rest of it as it was', (t) => {
     // Elsewhere, nothing is added.
     const { platform } = process;
