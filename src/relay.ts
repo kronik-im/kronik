@@ -7,7 +7,7 @@
 // time, so a relay that died is back within seconds.
 
 import { spawn } from 'node:child_process';
-import { existsSync, openSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Server } from 'node:net';
 import { join, dirname } from 'node:path';
@@ -76,7 +76,15 @@ export function stopRelay(): number | null {
     return pid;
 }
 
-const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
+// Not console.log: on a full disk, that fails in an event nobody handles, which
+// would end the relay.
+const log = (msg: string): void => {
+    try {
+        writeSync(1, `${new Date().toISOString()} ${msg}\n`);
+    } catch {
+        // Nowhere left to say it.
+    }
+};
 
 /** Deliver an agent's queued messages, if Herdr shows it idle. */
 export function deliverIfIdle(account: string, paneId: string): number {
@@ -261,6 +269,8 @@ const isReachable = (agent: Agent): agent is Reachable => Boolean(agent.nick && 
 
 /** Run the relay in the foreground, until SIGTERM or Herdr goes away. */
 export async function runRelay(): Promise<void> {
+    // It goes to the log too: a handoff's warnings, for one. See `log`.
+    process.stderr.on('error', () => {});
     // One relay at a time: claim the pid file, or leave it to the other.
     // Two hooks can start a relay at the same moment, so the claim is an
     // exclusive create, not a check and a write.
@@ -355,8 +365,14 @@ export async function runRelay(): Promise<void> {
     const onMessage = (account: string, msg: converse.Message) => {
         const agent = agents.get(account);
         if (!agent || !msg.id || judged(account, msg.id) || hold.has(account, msg.id)) return;
-        if (candidate(msg, baseCtx(agent)) === 'room') hold.add(account, msg);
-        else judge(account, msg);
+        if (candidate(msg, baseCtx(agent)) === 'room') void hold.add(account, msg);
+        else {
+            try {
+                judge(account, msg);
+            } catch (e) {
+                log(`${account}: failed on ${msg.id} from ${msg.nick ?? msg.from}, which may be lost: ${messageOf(e)}`);
+            }
+        }
     };
 
     const tryDeliver = (agent: Reachable) => {
@@ -371,16 +387,14 @@ export async function runRelay(): Promise<void> {
     const startWatch = (account: string) => {
         const child = converse.watch(account);
         watchers.set(account, child);
-        hold.resume(account);
+        void hold.resume(account);
         createInterface({ input: child.stdout }).on('line', (line) => {
-            let msg: converse.Message | null;
             try {
-                msg = converse.watchedMessage(line);
+                const msg = converse.watchedMessage(line);
+                if (msg) onMessage(account, msg);
             } catch (e) {
                 log(`${account}: ignored a message: ${messageOf(e)}`);
-                return;
             }
-            if (msg) onMessage(account, msg);
         });
         child.stderr.on('data', () => {}); // The "watching ..." notice.
         child.on('exit', (code) => {
@@ -459,7 +473,7 @@ export async function runRelay(): Promise<void> {
             agents.set(agent.account, agent);
             if (!watchers.has(agent.account)) startWatch(agent.account);
         }
-        for (const account of [...agents.keys()]) {
+        for (const account of agents.keys()) {
             if (seen.has(account)) continue;
             agents.delete(account);
             watchers.get(account)?.kill();
