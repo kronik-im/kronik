@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Bridge, keepLogin } from '../sandbox/claude-login.mjs';
-import { claudeEntry } from '../dist/srt/harness.js';
+import { CLAUDE_DIRS, claudeEntry } from '../dist/srt/harness.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-claude-state-')));
 test.after(() => rmSync(root, { recursive: true, force: true }));
@@ -215,8 +215,7 @@ test('both backends make the same of each entry of ~/.claude', () => {
     const [dirs, ...kinds] = stdout.trim().split('\n');
     assert.deepEqual(kinds, names.map(claudeEntry));
     for (const d of dirs.split(' ')) assert.equal(claudeEntry(d), 'dir', d);
-    const [, own] = /^const CLAUDE_DIRS = \[(.*)\];$/m.exec(readFileSync(path('../dist/srt/harness.js'), 'utf8'))!;
-    assert.deepEqual(own.replace(/[',]/g, '').split(' '), dirs.split(' '));
+    assert.deepEqual(CLAUDE_DIRS, dirs.split(' '));
 });
 
 /** A bridge between two new directories. */

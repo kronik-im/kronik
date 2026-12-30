@@ -75,7 +75,7 @@ export const workspaceKey = (dir: string): string => `${basename(dir)}-${createH
 // it's named here, so what a later Claude keeps there is too.
 
 // What Claude writes, for the host to keep.
-const CLAUDE_DIRS = ['agent-memory', 'backups', 'cache', 'debug', 'downloads', 'file-history', 'ide', 'paste-cache', 'plans', 'projects', 'sessions', 'state', 'statsig', 'tasks', 'teams', 'telemetry', 'todos', 'uploads'];
+export const CLAUDE_DIRS = ['agent-memory', 'backups', 'cache', 'debug', 'downloads', 'file-history', 'ide', 'paste-cache', 'plans', 'projects', 'sessions', 'state', 'statsig', 'tasks', 'teams', 'telemetry', 'todos', 'uploads'];
 // What it replaces, which a mount doesn't let it, and the host can do without.
 const CLAUDE_COPIED = ['.last-cleanup', '.last-update-result.json', 'gh-pr-status-cache.json', 'mcp-needs-auth-cache.json', 'stats-cache.json'];
 // What it both writes and runs without asking, its background service, locks,
