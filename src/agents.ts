@@ -16,29 +16,36 @@ import {
     paneOfAccount,
     panesWithAccounts,
     startInPane,
+    startOutside,
 } from './accounts.js';
 import { repoOf } from './paths.js';
 import type { Run } from './runs.js';
 
 type Accounts = readonly converse.Account[];
 
-/** An agent in a pane. */
-export interface Agent {
-    tab: herdr.Tab;
-    workspace: herdr.Workspace;
+/** An agent, wherever it runs. */
+interface AnyAgent {
     ws: WorkspaceSettings;
     nick: string | null;
     account: string;
     room: string | null;
     owner: string | null;
+}
+
+/** An agent in a pane. */
+export interface Agent extends AnyAgent {
+    tab: herdr.Tab;
+    workspace: herdr.Workspace;
     pane: herdr.Pane;
 }
 
-/** The same with what its own process needs to know. */
-export interface PaneAgent extends Agent {
+/** An agent with what its own process needs to know. */
+export interface OwnAgent extends AnyAgent {
     restrictedDir: string | null;
     fromEnv: boolean;
 }
+
+export interface PaneAgent extends Agent, OwnAgent {}
 
 interface LookupOptions {
     config?: Config;
@@ -99,20 +106,34 @@ export function agentForPane(paneId: string, { config = loadConfig(), accounts, 
         const known = accounts.some((a) => a.name === account);
         if (!account || !known || !stillHeld(id, account)) account = assignAccount(id, { ws, accounts });
     }
-    const cfg = account ? converse.accountConfig(account, accounts) : null;
-    if (!account || !cfg) return null;
-    return {
-        tab,
-        workspace,
-        ws,
-        nick: nameOf(account, cfg),
-        account,
-        room: cfg.room,
-        owner: cfg.owner,
-        restrictedDir: cfg.restrictedDir ?? null,
-        fromEnv: Boolean(cfg.fromEnv),
-        pane,
-    };
+    const agent = account ? ownAgentOf(account, ws, accounts) : null;
+    return agent && { ...agent, tab, workspace, pane };
+}
+
+/** The agent that has an account, or null when the account has no config. */
+function ownAgentOf(account: string, ws: WorkspaceSettings, accounts: Accounts): OwnAgent | null {
+    const cfg = converse.accountConfig(account, accounts);
+    return (
+        cfg && {
+            ws,
+            nick: nameOf(account, cfg),
+            account,
+            room: cfg.room,
+            owner: cfg.owner,
+            restrictedDir: cfg.restrictedDir ?? null,
+            fromEnv: Boolean(cfg.fromEnv),
+        }
+    );
+}
+
+/**
+ * The agent that the process `pid` is becoming outside Herdr, with an account
+ * for as long as it runs. As in a pane, it is the workspace's agent called
+ * `name`, if there is one: throws AccountBusyError when that runs already.
+ */
+export function agentOutside({ pid, name, ws, accounts }: { pid: number; name?: string | null; ws: WorkspaceSettings; accounts: Accounts }): OwnAgent | null {
+    const only = name ? accountNamed(name, { ws, accounts }) : null;
+    return ownAgentOf(startOutside({ ws, accounts, only, pid }), ws, accounts);
 }
 
 /**

@@ -16,6 +16,7 @@ import * as converse from './converse.js';
 import { CommandError } from './exec.js';
 import { messageOf } from './json.js';
 import { readState, writeState, recordFile, readRecords, removeRecordIfSame, stateDir } from './config.js';
+import { runsOutside } from './accounts.js';
 import { runSince } from './runs.js';
 
 const DIR = 'breakouts';
@@ -248,8 +249,8 @@ export async function closeBreakouts(
         log(`${b.owner}: ${done} ${jid}`);
         removeRecordIfSame(DIR, jid, b);
         for (const account of [b.owner, ...b.members]) {
-            // A handoff may be starting the account's next agent.
-            if (live.has(account) || runSince(account) !== null || roomsWith(account).length) continue;
+            // A handoff may be starting the account's next agent, or one outside Herdr have it.
+            if (live.has(account) || runSince(account) !== null || runsOutside(account) || roomsWith(account).length) continue;
             try {
                 converse.stopDaemon(account);
             } catch (e) {

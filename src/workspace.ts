@@ -175,12 +175,12 @@ function findDir(config: Config, project: string): { found: Listed | null; exact
 }
 
 /**
- * The key of the config entry for this directory, outside Herdr: of a repo, for
- * its main checkout. `problems` is what is wrong with entries that were passed
+ * The key of the config entry for a directory, this one by default, outside
+ * Herdr: of a repo, for its main checkout. `problems` is what is wrong with entries that were passed
  * over. Throws, with how to change that, when no workspace lists it.
  */
-export function keyHere(config: Config): { key: string; exact: boolean; problems: string[] } {
-    const cwd = real(process.cwd());
+export function keyHere(config: Config, dir = process.cwd()): { key: string; exact: boolean; problems: string[] } {
+    const cwd = real(dir);
     const checkout = checkoutOf(cwd);
     const { found, exact, problems } = findDir(config, checkout ?? cwd);
     const texts = problems.map((p) => p.text);
@@ -221,8 +221,16 @@ export function ownWorkspace(config: Config, name?: string): OwnWorkspace {
         if (!ws) throw new Error(notSetUp(config, workspace));
         return { ws, workspace, problems: [] };
     }
+    return workspaceOutside(config, name);
+}
+
+/**
+ * The workspace outside Herdr: the one called `name`, else that of `dir`, this
+ * process's own directory by default. Throws why there is none.
+ */
+export function workspaceOutside(config: Config, name?: string, dir?: string): OwnWorkspace {
     if (name !== undefined && !Object.hasOwn(config.workspaces, name)) throw new Error(`there is no workspace "${name}" in ${configFile()}`);
-    const { key, problems } = name === undefined ? keyHere(config) : { key: name, problems: [] };
+    const { key, problems } = name === undefined ? keyHere(config, dir) : { key: name, problems: [] };
     return { ws: workspaceSettings(config, key), workspace: null, problems };
 }
 

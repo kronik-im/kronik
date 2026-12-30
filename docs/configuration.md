@@ -69,8 +69,10 @@ converse daemon's full-access socket and Herdr's control socket.
 `kronik sandbox claude` starts an agent in Kronik's sandbox (Linux), built on
 Anthropic's [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime),
 with its XMPP account, the `kronik` command and the shared handoff dir, and
-without Herdr's socket. It works out the workspace from the pane, and takes its directories and
-opt-ins from a `sandbox` block in the config: one at the top for every
+without Herdr's socket. It works in any terminal. In a Herdr pane, the workspace
+is the pane's. Elsewhere it is the one that lists the directory, or the one named
+with `--workspace <name>`, and the agent has its account for as long as it runs.
+The directories and opt-ins come from a `sandbox` block in the config: one at the top for every
 workspace, and one per workspace, whose lists add to the top one's.
 `kronik setup` with no options adds a block for the current workspace (or the
 one named). On macOS, where the sandbox doesn't run yet, it adds none.

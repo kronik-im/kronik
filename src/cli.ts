@@ -71,14 +71,16 @@ Commands:
                                          with --repo, --model, --split and
                                          --dry-run
                       --dry-run          print what would be started
-  sandbox <harness> [-w [<name>]] [-- args]
-                    Start an agent in this pane inside Kronik's sandbox (Linux),
-                    with its XMPP account and Kronik's relay, set up by the
-                    workspace's sandbox block in Kronik's config. With -w
+  sandbox <harness> [-w [<name>]] [--workspace <name>] [-- args]
+                    Start an agent in this terminal inside Kronik's sandbox
+                    (Linux), with its XMPP account and Kronik's relay, set up by
+                    the workspace's sandbox block in Kronik's config. With -w
                     (--worktree), in the git worktree named after the agent,
-                    made if it isn't there. With an agent's name, the pane
-                    becomes that agent, unless it runs in another one. Any
-                    other name is just the worktree's. Kronik reads
+                    made if it isn't there. With an agent's name, it starts as
+                    that agent, unless that one runs already. Any
+                    other name is just the worktree's. Outside Herdr, the
+                    workspace is the one that lists the repo or directory in its
+                    "dirs", or the one that --workspace names. Kronik reads
                     options up to a --, and the rest is the harness's,
                     which starts in the worktree (relative paths too)
   setup [<workspace>]
@@ -256,7 +258,6 @@ try {
             break;
         }
         case 'sandbox': {
-            if (!args.length) fail('usage: kronik sandbox <harness> [-w [<name>]] [-- args]', 2);
             const { file, argv, env, warnings, notice, docker } = await sandboxCommand(args);
             for (const w of notice ? [...warnings, notice] : warnings) console.error(`kronik sandbox: ${w}`);
             const warning = docker && (await startDockerProxy(docker));

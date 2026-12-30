@@ -10,6 +10,12 @@
 // account is free, that of a pane whose agent has gone is taken. Nothing here
 // depends on a tab's title, which is the user's to change.
 //
+// An agent outside Herdr has no pane. Its record goes by the process that
+// `kronik sandbox` became, agents/process-<pid>.json, and counts for as long as
+// that runs. `started` tells it from a later process with the same pid. Herdr
+// knows nothing of these, so what goes by its list of panes leaves them alone.
+// Nor is Herdr asked anything for such an agent: see useOnRecord.
+//
 // Everything that writes these records holds one lock, so no two panes ever
 // have the same account.
 
@@ -29,8 +35,11 @@ interface PaneRecord {
     at: number;
     exited?: boolean;
     pid?: number;
+    /** When that process started, from processStart, if that is known. */
+    started?: string;
 }
-type Entry = [paneId: string, record: PaneRecord];
+/** `id` is a pane's, a reservation's or a process's. */
+type Entry = [id: string, record: PaneRecord];
 
 type Accounts = readonly converse.Account[];
 
@@ -75,6 +84,23 @@ export const processAlive = (pid: number): boolean => {
         return codeOf(e) === 'EPERM';
     }
 };
+
+/**
+ * When a process started, as text that no other process with its pid has, or
+ * null when it has ended or there is no /proc to tell. One that has ended but
+ * that its parent hasn't noticed yet still has its pid.
+ */
+export function processStart(pid: number): string | null {
+    try {
+        // After the command's name, which may hold anything: the state, and 19 fields on, the start.
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const after = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        // In ticks since the system booted.
+        return ['Z', 'X'].includes(after[0]) ? null : `${readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()} ${after[19]}`;
+    } catch {
+        return null;
+    }
+}
 
 /** Create `path` holding this process's pid, whole or not at all. Whether it was free. */
 function claim(path: string): boolean {
@@ -135,10 +161,18 @@ export function withLock<T>(fn: () => T, { wait = 15_000 } = {}): T {
 const MAKES = 'start the agent with `kronik sandbox` or `kronik handoff`, which make an account';
 
 const isReservation = (id: string) => id.startsWith('reserved-');
+const PROCESS = 'process-';
+/** Whether a record is that of an agent outside Herdr. */
+const isProcess = (id: string) => id.startsWith(PROCESS);
 const recordOf = (paneId: string) => readState<PaneRecord | null>(recordFile(AGENTS, paneId), null);
-const records = () => readRecords<PaneRecord>(AGENTS).filter((e): e is Entry => typeof e[1]?.account === 'string');
-const write = (paneId: string, { account, at, exited, pid }: PaneRecord) =>
-    writeState(recordFile(AGENTS, paneId), { account, at, ...(exited && { exited }), ...(pid && { pid }) });
+/** Whether a record is left over from an agent outside Herdr that has ended. */
+const isOver = ([id, r]: [string, PaneRecord | null]) => isProcess(id) && !livePid(r);
+/** The records that count. */
+const records = () => readRecords<PaneRecord>(AGENTS).filter((e): e is Entry => typeof e[1]?.account === 'string' && !isOver(e));
+const write = (id: string, { account, at, exited, pid }: Omit<PaneRecord, 'started'>) => {
+    const started = pid && processStart(pid);
+    writeState(recordFile(AGENTS, id), { account, at, ...(exited && { exited }), ...(pid && { pid }), ...(started && { started }) });
+};
 
 /** What is kept of an account that isn't finished (see new-accounts.js). */
 export interface UnfinishedMark {
@@ -153,7 +187,7 @@ export interface UnfinishedMark {
 export const unfinishedAccounts = (): Map<string, UnfinishedMark | null> => new Map(readRecords<UnfinishedMark>(UNFINISHED));
 
 /** The panes that have an account, by their ids. */
-export const panesWithAccounts = (): [paneId: string, record: { account: string }][] => records().filter(([id]) => !isReservation(id));
+export const panesWithAccounts = (): [paneId: string, record: { account: string }][] => records().filter(([id]) => !isReservation(id) && !isProcess(id));
 
 /** Whether a pane has an account, of whatever workspace. */
 export const hasAccount = (paneId: string): boolean => typeof recordOf(paneId)?.account === 'string';
@@ -185,8 +219,16 @@ function checkUsable(paneId: string, ws: ConfiguredWorkspace, accounts: Accounts
     throw new UnusableAccountError(`its XMPP account ${account} can't be used: set "mode" to "bot" and "nick" to a name of 3 to 8 letters, a to z, in ${file}`);
 }
 
+/** What has an account: the id of a pane, or of an agent outside Herdr or a reservation. Null when it's free. */
+export const holderOf = (account: string): string | null => records().find(([, r]) => r.account === account)?.[0] ?? null;
+
 /** The id of the pane that has an account, or null. */
-export const paneOfAccount = (account: string): string | null => records().find(([, r]) => r.account === account)?.[0] ?? null;
+export const paneOfAccount = (account: string): string | null => panesWithAccounts().find(([, r]) => r.account === account)?.[0] ?? null;
+
+/** Whether an agent outside Herdr runs as an account. */
+export const runsOutside = (account: string): boolean => isProcess(holderOf(account) ?? '');
+
+type Use = 'running' | 'starting' | 'idle' | 'closed';
 
 /**
  * What a record's account is doing, by Herdr's panes: 'running' or 'starting'
@@ -194,9 +236,10 @@ export const paneOfAccount = (account: string): string | null => records().find(
  * list says which panes closed, since it sends no event for one whose shell
  * exited.
  */
-function accountUse(now: number): (entry: Entry) => 'running' | 'starting' | 'idle' | 'closed' {
+function useInHerdr(now: number): (entry: Entry) => Use {
     const panes = new Map(herdr.listPanes().map((p) => [p.pane_id, p]));
     return ([id, r]) => {
+        if (isProcess(id)) return 'running';
         const { at, exited } = r;
         const pane = panes.get(id);
         // No panes at all: Herdr may not have restored them. And an agent whose
@@ -207,6 +250,24 @@ function accountUse(now: number): (entry: Entry) => 'running' | 'starting' | 'id
         return pane && hasUnseenAgent(pane, { now }) ? 'running' : 'idle';
     };
 }
+
+/**
+ * The same for an agent that starts outside Herdr, which asks Herdr nothing. An
+ * agent in a pane is known by its process or its run (see runs.js). Where
+ * neither says that it has gone, it counts as running: an account that is
+ * passed over can be replaced, but two agents must never have the same.
+ */
+const useOnRecord =
+    (now: number) =>
+    ([id, r]: Entry): Use => {
+        if (livePid(r)) return 'running';
+        if (!r.exited && now - r.at < GRACE_MS) return 'starting';
+        // An exit takes the pid off the record, and so does a later agent in the
+        // pane, so one that died lost its pane, or Herdr.
+        if (isReservation(id) || r.pid) return 'idle';
+        // One started again by hand is in a run, though its record still has the last exit.
+        return r.exited && runOf(r.account)?.pane !== id ? 'idle' : 'running';
+    };
 
 /**
  * Whether a pane, as Herdr lists it, has an agent that Herdr doesn't show: one
@@ -224,19 +285,22 @@ export function hasUnseenAgent(pane: Pick<herdr.Pane, 'pane_id' | 'agent'>, { no
     return busy(pane);
 }
 
-/** The pid of a record, if that process still runs. */
-const livePid = (r: PaneRecord | null) => (r?.pid && processAlive(r.pid) ? r.pid : undefined);
+/** The pid of a record, if that process still runs, and the pid isn't another's by now. */
+const livePid = (r: PaneRecord | null) => (r?.pid && processAlive(r.pid) && (!r.started || processStart(r.pid) === r.started) ? r.pid : undefined);
 
 /**
- * The account to give a pane: its own, else the first free one, else that of
- * a pane that closed, else of the pane with no agent that has been unused the
- * longest. Changes nothing. `from` is the pane it's taken from, if any. With
- * `only`, that account or none: throws AccountBusyError if an agent uses it.
+ * The account to give a pane, or an agent outside Herdr: its own, else the
+ * first free one, else that of a pane that closed, else of the pane with no
+ * agent that has been unused the longest. `id` is that of its record. Changes
+ * nothing. `from` is the record it's taken from, if any. With `only`, that
+ * account or none: throws AccountBusyError if an agent uses it.
  */
-export function pickAccount(paneId: string | null, { ws, accounts, only, now = Date.now() }: PickOptions): { account: string; from: string | null } {
+export function pickAccount(id: string | null, { ws, accounts, only, now = Date.now() }: PickOptions): { account: string; from: string | null } {
     if (!ws.room) throw new NoAccountError(noRoom(ws.label));
-    if (paneId && !only) checkUsable(paneId, ws, accounts, now);
-    const own = paneId && accountOfPane(paneId, ws, accounts);
+    if (id && !only) checkUsable(id, ws, accounts, now);
+    const own = id && accountOfPane(id, ws, accounts);
+    const outside = isProcess(id ?? '');
+    const accountUse = outside ? useOnRecord : useInHerdr;
     // Throws, saying why, rather than give the pane's agent another name.
     if (own && (!only || only === own) && converse.accountRole(ws, own, accounts) === 'unreadable') converse.accountConfig(own, accounts);
     const unfinished = unfinishedAccounts();
@@ -266,6 +330,7 @@ export function pickAccount(paneId: string | null, { ws, accounts, only, now = D
     const [from, record] = by.closed?.[0] ?? by.idle?.[0] ?? [null, null];
     if (record) return { account: record.account, from };
     const { starting } = by;
+    if (starting && outside) throw new NoAccountError(`no XMPP account of "${ws.label}" is free: an agent just started; try again in two minutes`);
     if (starting) {
         const pane = herdr.listPanes().find((p) => starting.some(([id]) => id === p.pane_id));
         const tab = pane && herdr.listTabs().find((t) => t.tab_id === pane.tab_id);
@@ -303,12 +368,24 @@ export function startInPane(paneId: string, { ws, accounts, only, pid, now = Dat
     });
 }
 
+/**
+ * Give an account to the agent that the process `pid` is about to become
+ * outside Herdr, for as long as that runs.
+ */
+export function startOutside({ pid, now = Date.now(), ...opts }: PickOptions & { pid: number }): string {
+    return withLock(() => {
+        // An earlier process with this pid may have left the record we are about to use.
+        for (const [id] of readRecords<PaneRecord>(AGENTS).filter(isOver)) removeRecord(AGENTS, id);
+        return assign(`${PROCESS}${pid}`, { ...opts, pid, now });
+    });
+}
+
 /** Call it with the lock. */
-function assign(paneId: string, { ws, accounts, only, pid, now }: PickOptions & { pid?: number; now: number }): string {
-    const { account, from } = pickAccount(paneId, { ws, accounts, only, now });
-    const was = recordOf(paneId);
+function assign(id: string, { ws, accounts, only, pid, now }: PickOptions & { pid?: number; now: number }): string {
+    const { account, from } = pickAccount(id, { ws, accounts, only, now });
+    const was = recordOf(id);
     if (from) removeRecord(AGENTS, from);
-    write(paneId, { account, at: now, pid: pid ?? (was?.account === account ? livePid(was) : undefined) });
+    write(id, { account, at: now, pid: pid ?? (was?.account === account ? livePid(was) : undefined) });
     return account;
 }
 
@@ -327,7 +404,7 @@ export function reserveAccount(opts: PickOptions): { account: string; give: (pan
             const mine = recordOf(key)?.account === account;
             if (mine) removeRecord(AGENTS, key);
             if (!paneId) return;
-            if (!mine && paneOfAccount(account) !== null) throw new Error(`the account ${account} was given to another pane meanwhile; try again`);
+            if (!mine && holderOf(account) !== null) throw new Error(`the account ${account} was given to another agent meanwhile; try again`);
             write(paneId, { account, at: Date.now() });
         });
     return { account, give: move, release: () => move(null) };
@@ -350,7 +427,7 @@ export function noteExited(paneId: string, { startedAt }: { startedAt?: number }
  * the account for it, until Herdr shows the agent. False if the pane has lost it.
  */
 export function holdAccount(paneId: string, account: string, { now = Date.now() } = {}): boolean {
-    const holds = (r: PaneRecord | null) => r?.account === account && !r.exited && now - r.at < GRACE_MS && (!r.pid || processAlive(r.pid));
+    const holds = (r: PaneRecord | null) => r?.account === account && !r.exited && now - r.at < GRACE_MS && (!r.pid || Boolean(livePid(r)));
     if (holds(recordOf(paneId))) return true;
     return withLock(() => {
         const r = recordOf(paneId);
@@ -385,6 +462,20 @@ export function freePanes(gone: ReadonlySet<string>, { now = Date.now() } = {}):
 }
 
 /**
+ * Herdr shows an agent in a pane. If its record still has the pid of an earlier
+ * one that has ended, as after a restart of Herdr, which restores its panes,
+ * take that off: it would say that the pane's agent has gone (see useOnRecord).
+ */
+function forgetEnded(paneId: string): void {
+    const ended = (r: PaneRecord | null): r is PaneRecord => Boolean(r?.pid && !livePid(r));
+    if (!ended(recordOf(paneId))) return;
+    withLock(() => {
+        const r = recordOf(paneId);
+        if (ended(r)) write(paneId, { ...r, pid: undefined });
+    });
+}
+
+/**
  * Give an account to every pane of the configured workspaces that Herdr shows
  * an agent in and that has none, however the agent was started. Returns the
  * panes that got none.
@@ -398,7 +489,10 @@ export function assignRunning({ config = loadConfig(), accounts = converse.listA
         if (!ws) continue;
         for (const pane of panes.filter((p) => p.workspace_id === workspace.workspace_id)) {
             const own = accountOfPane(pane.pane_id, ws, accounts);
-            if (own && accounts.some((a) => a.name === own)) continue;
+            if (own && accounts.some((a) => a.name === own)) {
+                forgetEnded(pane.pane_id);
+                continue;
+            }
             try {
                 assignAccount(pane.pane_id, { ws, accounts });
             } catch (error) {

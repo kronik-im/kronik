@@ -131,6 +131,10 @@ test('closing a room logs out the agents that are gone, but none that a handoff 
     assert.deepEqual(await stopped(['x-tab-1']), [], 'its next agent is starting');
     endRuns(() => false);
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
+    writeState(recordFile('agents', `process-${process.pid}`), { account: 'x-tab-2', at: 0, pid: process.pid });
+    assert.deepEqual(await stopped(['x-tab-1']), [], 'an agent outside Herdr has it');
+    removeRecord('agents', `process-${process.pid}`);
+    open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
     writeState(recordFile('breakouts', 'x-3-2@c.org'), { owner: 'x-tab-3', members: ['x-tab-2'], at: GRACE_MS });
     assert.deepEqual(await stopped(['x-tab-1']), [], 'another agent has just opened a room with it');
     removeRecord('breakouts', 'x-3-2@c.org');

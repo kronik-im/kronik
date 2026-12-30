@@ -1,4 +1,4 @@
-// `kronik sandbox <harness> [-- args]`: start an agent in this pane inside a
+// `kronik sandbox <harness> [-- args]`: start an agent in this terminal inside a
 // generic sandbox, srt/launch.js or the bundled agent-sandbox.sh (see
 // BACKENDS), with what coordination needs added through its general settings (RO_BINDS, REF_DIRS, RW_DIRS,
 // EXTRA_PATH, PASS_ENV, SANDBOX_NOTE_EXTRA): the restricted socket of its
@@ -14,8 +14,9 @@
 // linked worktree, the repo's git dir inferred where the block doesn't say.
 // What the caller's environment sets wins over the block.
 //
-// It runs on the host, before the sandbox exists, so it works out the pane's
-// account and workspace from Herdr, whether a handoff or the user started it.
+// It runs on the host, before the sandbox exists, so it works out the agent's
+// account and workspace itself: in a Herdr pane from Herdr, whether a handoff or
+// the user started it, and in any other terminal from the directory.
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -24,7 +25,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForPane, type PaneAgent } from './agents.js';
+import { agentForPane, agentOutside, type OwnAgent } from './agents.js';
 import { onPath } from './exec.js';
 import { messageOf } from './json.js';
 import { codeDir, gitDirs, gitGuards, holdsHome, idAt, isDir, isLink, makeGuarded, projectOf, splitDirs, under } from './paths.js';
@@ -50,7 +51,7 @@ import {
     type SandboxSettings,
     type WorkspaceSettings,
 } from './config.js';
-import { workspaceConfig, notSetUp } from './workspace.js';
+import { workspaceConfig, notSetUp, workspaceOutside } from './workspace.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS: Record<SandboxBackend, string[]> = {
@@ -115,36 +116,78 @@ function checkoutFor({ harness, dir, name }: WorktreeOption): string {
     return dir;
 }
 
-/** The config of this pane's workspace. Throws why there is none. */
-function paneWorkspace(env: NodeJS.ProcessEnv): { paneId: string; config: Config; ws: WorkspaceSettings } {
-    if (env.HERDR_ENV !== '1' || !env.HERDR_PANE_ID) throw new Error('not in a Herdr pane, so there is no account to sandbox an agent with');
+const badUsage = (message: string): Error => Object.assign(new Error(message), { exit: 2 });
+
+/**
+ * The workspace named by `--workspace <name>` before any `--`, if one is, and
+ * the arguments without it. As with `-w <name>`, what follows it is no directory.
+ */
+function workspaceOption(argv: readonly string[], cwd: string): { name?: string; args: string[] } {
+    const args = [...argv];
+    const end = args.includes('--') ? args.indexOf('--') : args.length;
+    const at = args.findIndex((a, i) => i < end && (a === '--workspace' || a.startsWith('--workspace=')));
+    if (at < 0) return { args };
+    const [option] = args.splice(at, 1);
+    const name = option.includes('=') ? option.slice(option.indexOf('=') + 1) : at < end - 1 && !args[at].startsWith('-') ? args.splice(at, 1)[0] : '';
+    if (!name) throw badUsage('--workspace needs the name of a workspace in the config');
+    // Only right after the harness is one. So put this one there.
+    if (at === 1 && namesDir(args[1], cwd)) args.splice(1, 0, cwd);
+    return { name, args };
+}
+
+/** Where an agent starts: a Herdr pane, or another terminal, which has no `paneId`. */
+interface Spot {
+    paneId: string | null;
+    config: Config;
+    ws: WorkspaceSettings;
+    /** What is wrong with other workspaces' entries. */
+    problems: string[];
+}
+
+/** The workspace of this pane, or outside Herdr the one called `name`, else that of `dir`. Throws why there is none. */
+function spotHere(env: NodeJS.ProcessEnv, name: string | undefined, dir: string): Spot {
+    if (env.HERDR_ENV !== '1') {
+        if (env.KRONIK_SOCKET) throw new Error('this agent runs in a sandbox, where it can start no other');
+        const config = loadConfig();
+        try {
+            const { ws, problems } = workspaceOutside(config, name, dir);
+            return { paneId: null, config, ws, problems };
+        } catch (e) {
+            throw new Error(`not in a Herdr pane, and ${messageOf(e)}`);
+        }
+    }
+    if (name !== undefined) throw badUsage("--workspace is for a terminal outside Herdr: this pane's workspace is settled already");
+    if (!env.HERDR_PANE_ID) throw new Error('not in a Herdr pane, so there is no account to sandbox an agent with');
     const config = loadConfig();
     const workspace = herdr.getWorkspace(herdr.getPane(env.HERDR_PANE_ID).workspace_id);
     const ws = workspaceConfig(config, workspace);
     if (!ws) throw new Error(notSetUp(config, workspace));
-    return { paneId: env.HERDR_PANE_ID, config, ws };
+    return { paneId: env.HERDR_PANE_ID, config, ws, problems: [] };
 }
 
 /** An agent that has a name. */
-type NamedAgent = PaneAgent & { nick: string };
+type NamedAgent = OwnAgent & { nick: string };
 
 /**
- * The agent this process becomes in its pane, which gets an account if it has
- * none, a new one if none is free. With `worktree`, from worktreeOption(), it is the agent that is named,
- * if one is, and that must not be running anywhere else.
+ * The agent this process becomes. Its pane gets an account if it has none, and
+ * outside Herdr the process itself does: a new one if none is free. With
+ * `worktree`, from worktreeOption(), it is the agent that is named, if one is,
+ * and that must not be running anywhere else.
  */
-async function paneAgent(paneId: string, config: Config, ws: WorkspaceSettings, worktree: WorktreeOption | null): Promise<NamedAgent> {
+async function startAgent({ paneId, config, ws }: Spot, worktree: WorktreeOption | null): Promise<NamedAgent> {
+    const start = { pid: process.pid, name: worktree?.name };
+    const whose = paneId ? "this pane's" : "this agent's";
     try {
-        const assign = (accounts: readonly converse.Account[]) =>
-            agentForPane(paneId, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
+        const assign = (accounts: readonly converse.Account[]): OwnAgent | null =>
+            paneId ? agentForPane(paneId, { config, accounts, assign: true, start }) : agentOutside({ ...start, ws, accounts });
         const { result: agent } = await withAccount(assign, { config, ws, accounts: converse.visibleAccounts() });
         if (agent?.nick) return { ...agent, nick: agent.nick };
-        if (agent) throw new Error(`this pane's XMPP account, ${agent.account}, has no "nick" in its converse config`);
+        if (agent) throw new Error(`${whose} XMPP account, ${agent.account}, has no "nick" in its converse config`);
     } catch (e) {
         if (e instanceof AccountBusyError) throw new Error(`can't start as ${worktree?.name}: ${e.message}`);
         throw e;
     }
-    throw new Error("this pane's XMPP account has no converse config");
+    throw new Error(`${whose} XMPP account has no converse config`);
 }
 
 /** What Kronik adds to the sandbox, gathered as agent-sandbox.sh's settings take it. */
@@ -198,7 +241,7 @@ class Grants {
     }
 }
 
-async function grantConverse(g: Grants, agent: PaneAgent): Promise<void> {
+async function grantConverse(g: Grants, agent: OwnAgent): Promise<void> {
     const { account, room, owner, ws, restrictedDir } = agent;
     const cli = onPath(converse.converseBin(), process.env.PATH) ?? converse.converseBin();
     let endpoint: Awaited<ReturnType<typeof converse.restrictedEndpoint>>;
@@ -246,7 +289,7 @@ async function grantConverse(g: Grants, agent: PaneAgent): Promise<void> {
     }
 }
 
-function grantKronik(g: Grants, agent: PaneAgent): void {
+function grantKronik(g: Grants, agent: OwnAgent): void {
     g.readOnly(PACKAGE);
     const cli = onPath('kronik', process.env.PATH);
     if (cli) {
@@ -323,7 +366,7 @@ function grantMemory(g: Grants, workspace: string): string {
  * Docker, through a socket of the agent's own that lets it use only what it
  * made itself (see docker/policy.ts), never the daemon's.
  */
-function grantDocker(g: Grants, { account }: PaneAgent): void {
+function grantDocker(g: Grants, { account }: OwnAgent): void {
     const socket = dockerSocketPath(account);
     mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
     if (!g.readOnly(dirname(socket))) return;
@@ -561,9 +604,13 @@ interface SandboxCommand {
  * What `kronik sandbox` execs. `args` are
  * passed to the backend as they are (`claude -- --resume`), and `env`
  * is the caller's, with Kronik's grants added to the settings it already has.
- * Except `-w`: that is the worktree named after the agent, or the one named.
+ * Except `-w`, the worktree named after the agent, or the one named, and
+ * `--workspace`, Kronik's workspace for an agent outside Herdr.
  */
-export async function sandboxCommand(args: string[], env = process.env): Promise<SandboxCommand> {
+export async function sandboxCommand(argv: string[], env = process.env): Promise<SandboxCommand> {
+    const { name: named, args: given } = workspaceOption(argv, process.cwd());
+    let args = given;
+    if (!args.length || args[0].startsWith('-')) throw badUsage('usage: kronik sandbox <harness> [-w [<name>]] [--workspace <name>] [-- args]');
     checkSandboxRuns(args[0], env);
     // Where a handoff through the relay said to start: process.cwd() has no
     // links in it, so a directory that was swapped for a link since shows here.
@@ -571,9 +618,10 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     if (start && process.cwd() !== start) {
         throw new Error(`this agent was to start in ${start}, but it is in ${process.cwd()}`);
     }
-    const { paneId, config, ws } = paneWorkspace(env);
+    const spot = spotHere(env, named, workspaceDir(args, process.cwd()));
+    const { config, ws } = spot;
     // All that can be wrong with the config or the arguments shows here,
-    // before the pane gets an account or a daemon starts.
+    // before the agent gets an account or a daemon starts.
     const block = sandboxSettings(config, ws.label);
     const wanted = env.SANDBOX_BACKEND || (block?.backend ?? SANDBOX_BACKENDS[0]);
     const backend = SANDBOX_BACKENDS.find((b) => b === wanted);
@@ -585,12 +633,13 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     const workspace = real(dir);
     const mine = settingsFrom(block, env, workspace, start || undefined);
     const upstream = (env.ALLOW_DOCKER ?? mine.set.ALLOW_DOCKER) === '1' ? daemonSocket({ ...mine.set, ...env }) : null;
-    const agent = await paneAgent(paneId, config, ws, worktree);
+    const agent = await startAgent(spot, worktree);
     const name = worktree ? (worktree.name ?? agent.nick) : null;
     // Claude makes the worktree itself, and the backend does for the others.
     const own = name && worktree?.harness === 'claude' ? ['--worktree', name] : [];
     if (worktree) args = [worktree.harness, dir, '--', ...worktree.before, ...own, ...worktree.after];
     const g = new Grants();
+    g.warnings.push(...spot.problems);
     const out: NodeJS.ProcessEnv = { ...env, ...mine.set };
     // The launcher sees to Claude's own state, which can't be read-only as a whole.
     const state = args[0] === 'claude' ? real(out.CLAUDE_SANDBOX_HOME || out.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')) : null;
@@ -603,7 +652,7 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     grantShared(g, agent);
     if (upstream) grantDocker(g, agent);
 
-    // Never left over from the caller's shell: each comes from this pane's
+    // Never left over from the caller's shell: each comes from this agent's
     // account, or isn't set. And no way to Herdr or Docker's daemon, which the
     // relay and the Docker proxy make unneeded.
     for (const name of [

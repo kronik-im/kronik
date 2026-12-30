@@ -240,6 +240,25 @@ test('two agents started at the same moment get different accounts and names', a
     finished(h, 3);
 });
 
+test('outside Herdr too, and Herdr is asked nothing', async () => {
+    const h = newHome();
+    const config = join(h.home, '.config/kronik/config.json');
+    write(config, { workspaces: { Test: { ...read(config).workspaces.Test, dirs: [h.home] } } });
+    // Running agents, so that neither account is free again before the other is chosen.
+    writeFileSync(join(h.home, 'bin/launched'), '#!/bin/sh\nsleep 3\n');
+    writeFileSync(join(h.home, 'bin/herdr'), `#!/bin/sh\necho "$*" >> ${h.home}/herdr-calls\nexit 1\n`);
+    const got = await Promise.all([1, 2].map(() => h.run(['sandbox', 'claude'], { HERDR_ENV: '', HERDR_WORKSPACE_ID: '' })));
+    assert.deepEqual(
+        got.map((r) => r.status),
+        [0, 0],
+        got.map((r) => r.stderr).join(),
+    );
+    const records = readdirSync(join(h.home, 'state/agents')).map((f) => read(join(h.home, 'state/agents', f)).account);
+    assert.deepEqual(records.sort(), NAMES.toSorted());
+    finished(h, 3);
+    assert.ok(!h.has('', 'herdr-calls'), 'herdr was called');
+});
+
 test('at max_agents the refusal names the setting', async () => {
     const h = newHome({ agents: ['claude', 'claude'], entry: { max_agents: 2 } });
     const r = await h.handoff();

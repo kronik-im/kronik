@@ -18,7 +18,7 @@ import {
     type Agent,
     type PaneAgent,
 } from './agents.js';
-import { noteExited, paneOfAccount, panesWithAccounts } from './accounts.js';
+import { holderOf, noteExited, panesWithAccounts } from './accounts.js';
 import { giveTitle, refreshShared } from './titles.js';
 import { endRuns } from './runs.js';
 import { readState, writeState } from './config.js';
@@ -279,8 +279,8 @@ export function agentGone({ paneId, tabId, exited = false }: { paneId?: string; 
         warn(`could not update the titles of shared tabs: ${messageOf(e)}`);
     }
     for (const [id, { account }] of left) {
-        // Another pane may have the account already, and an agent logged in.
-        if ([null, id].includes(paneOfAccount(account))) logOut(account);
+        // Another agent may have the account already, and be logged in.
+        if ([null, id].includes(holderOf(account))) logOut(account);
     }
     forgetPanes(exited ? closed : gone);
     if (!exited || !paneId) return;
