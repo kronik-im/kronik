@@ -63,9 +63,17 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
         held.set(account, items);
         writeState(file(account), items.map((i) => i.msg));
     };
-    const remove = (account: string, item: Item) => save(account, itemsOf(account).filter((i) => i !== item));
+    const remove = (account: string, item: Item) => {
+        try {
+            save(account, itemsOf(account).filter((i) => i !== item));
+        } catch (e) {
+            // Gone from memory all the same. After a restart, `judge` skips it.
+            log(`${account}: failed to save that ${item.msg.id} is no longer held: ${messageOf(e)}`);
+        }
+    };
     const inRoom = (account: string, room: string) => itemsOf(account).filter((i) => roomOf(i.msg) === room);
 
+    // Never rejects: what goes wrong is logged, and tried again.
     async function settle(account: string, room: string): Promise<void> {
         const key = `${account} ${room}`;
         if (running.has(key)) return;
@@ -102,14 +110,20 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
         if (items.some((i) => i.tries === 0)) log(`${account}: holding ${items.length} from ${room}: ${why}`);
         for (const item of items) {
             if (++item.tries < maxTries) continue;
-            drop(account, item.msg);
+            try {
+                drop(account, item.msg);
+            } catch (e) {
+                // Such as a full disk. It is dropped at the next try.
+                log(`${account}: failed to drop ${item.msg.id}: ${messageOf(e)}`);
+                continue;
+            }
             remove(account, item);
             log(`${account}: dropped ${item.msg.id} from ${nickOf(item.msg)} in ${room}, sender not verified: ${why}`);
         }
         if (inRoom(account, room).length) {
             const again = () => {
                 timers.delete(key);
-                settle(account, room);
+                void settle(account, room);
             };
             timers.set(key, setTimeout(again, retryMs));
         }
@@ -117,12 +131,19 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
 
     // A room whose next try is due already waits for that, so that a burst of
     // messages asks once, and doesn't use up the tries of those before it.
-    const start = (account: string, room: string) => (timers.has(`${account} ${room}`) ? undefined : settle(account, room));
+    const start = async (account: string, room: string): Promise<void> => {
+        if (!timers.has(`${account} ${room}`)) await settle(account, room);
+    };
 
     return {
         /** Judge a room message as soon as its room's occupants are known, after those before it. */
         add(account: string, msg: Message) {
-            save(account, [...itemsOf(account), { msg, seq: ++seq, tries: 0 }]);
+            try {
+                save(account, [...itemsOf(account), { msg, seq: ++seq, tries: 0 }]);
+            } catch (e) {
+                // Held in memory all the same, so only a restart would lose it.
+                log(`${account}: failed to save that ${msg.id} is held: ${messageOf(e)}`);
+            }
             return start(account, roomOf(msg));
         },
         has: (account: string, id: string) => itemsOf(account).some((i) => i.msg.id === id),

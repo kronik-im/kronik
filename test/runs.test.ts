@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -287,6 +287,23 @@ test("an idle event before the agent is detected types none of an earlier agent'
     world.hook('pane.agent_status_changed', { pane_id: 'p1', agent_status: 'idle' });
     assert.deepEqual(world.typed(), ['2-dm']);
     assert.ok(existsSync(world.runFile));
+});
+
+test('the relay stays up when its log cannot be written', { skip: process.platform !== 'linux' && 'Linux only' }, async () => {
+    const world = fakeWorld('full-log', { delegates: [], unseen: [] });
+    const full = openSync('/dev/full', 'w');
+    const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: ['ignore', full, full] });
+    closeSync(full);
+    const exited = new Promise((r) => child.once('exit', r));
+    try {
+        for (const end = Date.now() + 10_000; !world.watches().length; await new Promise((r) => setTimeout(r, 50))) {
+            assert.ok(Date.now() < end && child.exitCode === null, 'the relay never watched');
+        }
+        await new Promise((r) => setTimeout(r, 500)); // It logs that it watches.
+    } finally {
+        child.kill();
+    }
+    assert.equal(await exited, 0, 'it stopped only when told to');
 });
 
 test('a watch that ends is started again, unless the agent has gone', async () => {
