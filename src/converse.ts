@@ -44,13 +44,13 @@ type Affiliation = Fields<'jid' | 'affiliation'>;
 
 /** What Kronik uses of converse's client module. */
 interface ClientModule {
-    connect(options: { access: 'full' | 'restricted'; env: NodeJS.ProcessEnv }): Promise<{
+    connect: (options: { access: 'full' | 'restricted'; env: NodeJS.ProcessEnv }) => Promise<{
         socket_path: unknown;
         hello: { access?: unknown };
         request(method: string, params: JsonObject): Promise<unknown>;
         close(): void;
     }>;
-    loadConfig(env: NodeJS.ProcessEnv): { sockets?: unknown; paths: { restricted_socket: string } };
+    loadConfig: (env: NodeJS.ProcessEnv) => { sockets?: unknown; paths: { restricted_socket: string } };
 }
 
 const bin = () => process.env.KRONIK_CONVERSE_BIN || 'converse';

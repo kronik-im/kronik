@@ -1,0 +1,28 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "options": {
+        "typeAware": true,
+        "denyWarnings": true
+    },
+    "rules": {
+        // Control characters are matched on purpose, to keep them out of shells and logs.
+        "no-control-regex": "off",
+        // Error messages quote unchecked input, and queries are URLSearchParams.
+        // no-base-to-string still reports what would print as [object Object].
+        "typescript/restrict-template-expressions": "off",
+        // node:test waits for its tests by itself.
+        "typescript/no-floating-promises": [
+            "warn",
+            { "allowForKnownSafeCalls": [{ "from": "package", "package": "node:test", "name": "test" }] }
+        ]
+    },
+    "overrides": [
+        {
+            "files": ["test/**"],
+            "rules": {
+                // The tests sort tuples only to compare them.
+                "typescript/require-array-sort-compare": "off"
+            }
+        }
+    ]
+}

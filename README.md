@@ -174,6 +174,7 @@ It doesn't restrict the network: see
 npm install
 herdr plugin link .
 npm test
+npm run lint
 ```
 
 `npm install` also compiles `src/` to `dist/`, which is what runs. Run it again

@@ -15,7 +15,7 @@ import type { Refusal } from '../dist/docker/refusal.js';
 import { idAt, makeDirsIn } from '../dist/paths.js';
 
 // The proxy is part of the sandbox, and tells by /proc what a path leads to.
-const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { skip: process.platform !== 'linux' && 'Linux only' }, fn);
+const test = (name: string, fn: () => void | Promise<void>) => void nodeTest(name, { skip: process.platform !== 'linux' && 'Linux only' }, fn);
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-docker-')));
 const work = join(root, 'src/work');
 mkdirSync(join(work, 'conf'), { recursive: true });
@@ -996,7 +996,7 @@ test('attach and exec become a stream both ways, once checked', async () => {
 });
 
 test('refusals are logged, and a daemon that is gone is said to be', async () => {
-    assert.ok(refusals.some((l) => /^403 POST "\/v1\.50\/swarm\/init": "kronik: /.test(l)));
+    assert.ok(refusals.some((l) => l.startsWith('403 POST "/v1.50/swarm/init": "kronik: ')));
     const gone = await serveDocker({ path: join(root, 'run2/docker.sock'), upstream: join(root, 'nothing'), account: 'x', roots: [] });
     const status = await new Promise((resolve) => request({ socketPath: join(root, 'run2/docker.sock'), path: '/_ping', agent: false }, (res) => resolve(res.resume().statusCode)).end());
     gone.close();

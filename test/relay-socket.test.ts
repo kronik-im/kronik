@@ -196,7 +196,7 @@ test('a client that connects as fast as it can stays within a fixed number of co
 
 test('a client that goes while its request waits aborts it', async () => {
     const path = join(root, 'gone', 'sock');
-    let aborted = (_: boolean) => {};
+    let aborted: (yes: boolean) => void = () => {};
     const seen = new Promise<boolean>((r) => (aborted = r));
     const server = await listen(path, (line, signal) => {
         signal.addEventListener('abort', () => aborted(true));
