@@ -18,7 +18,9 @@ painting parading photographing polishing rearranging recycling renting
 rescuing rewiring rotating saluting salvaging scrubbing serenading sketching
 sorting spinning stacking straightening tickling tidying trading unpacking
 weighing
-`.trim().split(/\s+/);
+`
+    .trim()
+    .split(/\s+/);
 
 export const NOUNS = `
 accordions altimeters amplifiers anchors androids antennas barometers batteries
@@ -30,7 +32,9 @@ microscopes oscillators parachutes periscopes pianos propellers pulleys radars
 robots satellites spaceships spacesuits sprockets submarines sundials teapots
 telescopes thermostats thrusters toasters tractors transistors turbines
 typewriters umbrellas
-`.trim().split(/\s+/);
+`
+    .trim()
+    .split(/\s+/);
 
 export const ADVERBS = `
 absently amply boldly bravely breezily briskly brightly calmly casually
@@ -41,7 +45,9 @@ leisurely lightly loudly merrily mildly mysteriously neatly nimbly nobly
 patiently peacefully playfully politely proudly quietly serenely silently
 sleepily smoothly softly solemnly stylishly swiftly tenderly valiantly warmly
 whimsically wistfully
-`.trim().split(/\s+/);
+`
+    .trim()
+    .split(/\s+/);
 
 const pick = (words: readonly string[]) => words[randomInt(words.length)];
 

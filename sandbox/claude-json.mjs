@@ -33,9 +33,7 @@ export function refresh(host, copy, trusted = []) {
     const [theirs, ours] = [object(object(host).projects), object(object(copy).projects)];
     const paths = new Set([...Object.keys(theirs), ...Object.keys(ours)]);
     const project = (p, from) => (Object.hasOwn(from, p) ? from[p] : {});
-    out.projects = Object.fromEntries(
-        [...paths].map((p) => [p, combine(project(p, theirs), project(p, ours), project(p, theirs), PROJECT_HOST_ONLY)]),
-    );
+    out.projects = Object.fromEntries([...paths].map((p) => [p, combine(project(p, theirs), project(p, ours), project(p, theirs), PROJECT_HOST_ONLY)]));
     for (const dir of trusted) out.projects[dir] = { ...out.projects[dir], hasTrustDialogAccepted: true };
     return out;
 }

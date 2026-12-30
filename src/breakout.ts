@@ -152,7 +152,12 @@ const openRooms = () => readRecords<Breakout>(DIR).filter((r): r is [string, Bre
 const roomsWith = (account: string) => openRooms().filter(([, b]) => b.owner === account || b.members.includes(account));
 
 /** The breakout rooms an account's agent is in, without those of an earlier agent that had the account. */
-export const breakoutsOf = (account: string): Set<string> => new Set(roomsWith(account).filter(([, b]) => !b.over).map(([jid]) => jid));
+export const breakoutsOf = (account: string): Set<string> =>
+    new Set(
+        roomsWith(account)
+            .filter(([, b]) => !b.over)
+            .map(([jid]) => jid),
+    );
 
 /** Where a room's conversation is exported to. The date is when it was opened, so another try writes the same file. */
 const exportFile = (jid: string, { at }: Breakout): string =>
@@ -184,7 +189,9 @@ async function exportBreakout(jid: string, b: Breakout): Promise<string | null> 
     // What was said there is for the user only.
     mkdirSync(join(stateDir(), EXPORTS), { recursive: true, mode: 0o700 });
     const incomplete = await converse.exportRoom(b.owner, jid, file);
-    return incomplete === null ? `exported the breakout room ${jid} to ${file}` : `the export of the breakout room ${jid} to ${file} is incomplete: ${incomplete}`;
+    return incomplete === null
+        ? `exported the breakout room ${jid} to ${file}`
+        : `the export of the breakout room ${jid} to ${file} is incomplete: ${incomplete}`;
 }
 
 /**

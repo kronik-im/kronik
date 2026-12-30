@@ -79,7 +79,11 @@ console.log(JSON.stringify({ result: r }));
 `;
 
 /** A home whose workspace has an account for each of `agents`: its agent's state in Herdr, or null for a free account. */
-function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (string | null)[]; entry?: object; me?: { jid?: string; [key: string]: unknown } } = {}) {
+function newHome({
+    agents = ['claude'],
+    entry = {},
+    me = {},
+}: { agents?: (string | null)[]; entry?: object; me?: { jid?: string; [key: string]: unknown } } = {}) {
     const home = mkdtempSync(join(root, 'home-'));
     const bin = join(home, 'bin');
     mkdirSync(bin);
@@ -109,8 +113,12 @@ function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (strin
     agents.forEach((agent, i) => {
         const name = `${NAMES[i]}`;
         write(account(name), {
-            jid: `${name}@example.org`, owner: 'me@example.org', websocket_url: 'wss://example.org/ws', mode: 'bot',
-            nick: NAMES[i], policy: { rooms: [ROOM, 'test-*@conference.example.org'], presence: true },
+            jid: `${name}@example.org`,
+            owner: 'me@example.org',
+            websocket_url: 'wss://example.org/ws',
+            mode: 'bot',
+            nick: NAMES[i],
+            policy: { rooms: [ROOM, 'test-*@conference.example.org'], presence: true },
         });
         write(join(home, `server/${name}@example.org`), '');
         write(join(home, `keys/${name}@example.org`), '');
@@ -121,8 +129,14 @@ function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (strin
     for (const n of [8, 9]) addPane(n, null);
     write(join(home, 'world.json'), world);
     const env = {
-        PATH: `${bin}:/usr/bin:/bin`, HOME: home, HERDR_BIN_PATH: join(bin, 'herdr'), HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1',
-        KRONIK_STATE_DIR: join(home, 'state'), KRONIK_RUNTIME_DIR: join(home, 'run'), KRONIK_SANDBOX_SCRIPT: join(bin, 'launched'),
+        PATH: `${bin}:/usr/bin:/bin`,
+        HOME: home,
+        HERDR_BIN_PATH: join(bin, 'herdr'),
+        HERDR_ENV: '1',
+        HERDR_WORKSPACE_ID: 'w1',
+        KRONIK_STATE_DIR: join(home, 'state'),
+        KRONIK_RUNTIME_DIR: join(home, 'run'),
+        KRONIK_SANDBOX_SCRIPT: join(bin, 'launched'),
     };
     const spawned = (cmd: string, args: string[], opts: SpawnOptionsWithoutStdio) =>
         new Promise<{ stdout: string; stderr: string; status: number | null }>((resolve) => {
@@ -133,7 +147,9 @@ function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (strin
         });
     const run = (args: string[], more = {}) => spawned(process.execPath, [kronik, ...args], { cwd: home, env: { ...env, ...more } });
     return {
-        home, account, run,
+        home,
+        account,
+        run,
         /** `kronik sandbox claude` in pane 8 or 9, with the account its agent got. */
         sandbox: async (n = 8, more = {}) => {
             const r = await run(['sandbox', 'claude'], { HERDR_PANE_ID: `w1:p${n}`, ...more });
@@ -151,7 +167,10 @@ function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (strin
             return JSON.parse(r.stdout);
         },
         fail: (what: unknown) => write(join(home, 'fail.json'), what),
-        calls: () => readFileSync(join(home, 'calls'), 'utf8').split('\n').filter((l) => l && l !== 'accounts --json'),
+        calls: () =>
+            readFileSync(join(home, 'calls'), 'utf8')
+                .split('\n')
+                .filter((l) => l && l !== 'accounts --json'),
         has: (dir: string, name: string) => existsSync(join(home, dir, name)),
         accounts: () => readdirSync(join(home, '.config/converse/accounts')).filter((f) => f !== 'me.json'),
         unfinished: () => (existsSync(join(home, 'state/unfinished')) ? readdirSync(join(home, 'state/unfinished')) : []),
@@ -159,7 +178,13 @@ function newHome({ agents = ['claude'], entry = {}, me = {} }: { agents?: (strin
 }
 const finished = (h: ReturnType<typeof newHome>, n: number) => {
     const jid = `${NAMES[n - 1]}@example.org`;
-    for (const [dir, name] of [['server', jid], ['keys', jid], ['members', jid], ['approved', `${jid} me@example.org`]]) assert.ok(h.has(dir, name), `${dir}/${name}`);
+    for (const [dir, name] of [
+        ['server', jid],
+        ['keys', jid],
+        ['members', jid],
+        ['approved', `${jid} me@example.org`],
+    ])
+        assert.ok(h.has(dir, name), `${dir}/${name}`);
     assert.deepEqual(h.unfinished(), []);
 };
 
@@ -171,8 +196,13 @@ test('with every account in use, kronik sandbox starts an agent with a new one',
     finished(h, 2);
     const own = read(h.account('gizmo'));
     assert.deepEqual(own, {
-        jid: 'gizmo@example.org', owner: 'me@example.org', websocket_url: 'wss://example.org/ws', mode: 'bot', nick: 'gizmo',
-        rooms: { [ROOM]: {} }, policy: { rooms: [ROOM, 'test-*@conference.example.org'], presence: true },
+        jid: 'gizmo@example.org',
+        owner: 'me@example.org',
+        websocket_url: 'wss://example.org/ws',
+        mode: 'bot',
+        nick: 'gizmo',
+        rooms: { [ROOM]: {} },
+        policy: { rooms: [ROOM, 'test-*@conference.example.org'], presence: true },
     });
 });
 
@@ -195,7 +225,10 @@ test('with a free or idle account, none is made, and no server is asked', async 
         const r = await h.sandbox();
         assert.equal(r.account, 'gizmo', r.stderr);
         assert.equal(h.accounts().length, 2);
-        assert.deepEqual(h.calls().filter((c) => /^(invites|accounts register|rooms|contacts)/.test(c)), []);
+        assert.deepEqual(
+            h.calls().filter((c) => /^(invites|accounts register|rooms|contacts)/.test(c)),
+            [],
+        );
     }
 });
 
@@ -286,7 +319,10 @@ test('an account left by a process that died is taken up again', async () => {
     const r = await h.sandbox();
     assert.equal(r.account, 'gizmo', r.stderr);
     finished(h, 2);
-    assert.deepEqual(h.calls().filter((c) => /^(invites|accounts register)/.test(c)), []);
+    assert.deepEqual(
+        h.calls().filter((c) => /^(invites|accounts register)/.test(c)),
+        [],
+    );
 });
 
 test("an invite account on the agents' server, when the room's owner is elsewhere", async () => {
@@ -340,7 +376,9 @@ test('kronik setup leaves an account that an agent took meanwhile, and stops a d
     assert.deepEqual(await h.script(`return m.finishAccounts(['bender'], ${makers});`), { done: [], left: [], errors: [] });
     assert.deepEqual([h.calls(), h.unfinished()], [[], []]);
     // Another process made it after setup looked.
-    await h.script(`m.markUnfinished([{ name: 'gizmo', file: ${JSON.stringify(h.account('gizmo'))} }, { name: 'einstein', file: ${JSON.stringify(h.account('einstein'))} }]);`);
+    await h.script(
+        `m.markUnfinished([{ name: 'gizmo', file: ${JSON.stringify(h.account('gizmo'))} }, { name: 'einstein', file: ${JSON.stringify(h.account('einstein'))} }]);`,
+    );
     assert.deepEqual(h.unfinished(), ['einstein.json']);
     write(join(h.home, 'state/unfinished/gizmo.json'), { at: 1 });
     const r = await h.script(`return m.finishAccounts(['gizmo'], ${makers});`);
@@ -375,7 +413,7 @@ test('with a converse that is a wrapper, nothing is registered, and the way out 
     assert.equal((await h.sandbox(8, { KRONIK_CONVERSE_BIN: real })).account, 'gizmo');
 });
 
-test("the agent starts once the relay listens for its account", async () => {
+test('the agent starts once the relay listens for its account', async () => {
     const h = newHome();
     write(join(h.home, 'state/relay.pid'), process.pid);
     const sock = join(h.home, 'run/gizmo/sock');
@@ -422,8 +460,17 @@ test('what is wrong with one account alone has the next try make another; a fail
     ]);
     assert.match(refused.r, /can't log in/);
     assert.match(banned.r, /banned there; lift that with: .*--unban gizmo@example\.org --account me/);
-    assert.deepEqual([refused, banned, noDaemon, down].map(({ mark }) => mark.stuck), [true, true, undefined, undefined]);
-    assert.deepEqual([refused, banned].map(({ mark }) => [mark.registered, mark.token]), [[true, undefined], [true, undefined]]);
+    assert.deepEqual(
+        [refused, banned, noDaemon, down].map(({ mark }) => mark.stuck),
+        [true, true, undefined, undefined],
+    );
+    assert.deepEqual(
+        [refused, banned].map(({ mark }) => [mark.registered, mark.token]),
+        [
+            [true, undefined],
+            [true, undefined],
+        ],
+    );
     for (const { h } of [refused, noDaemon]) assert.ok(h.calls().includes('daemon stop --account gizmo'));
 });
 
@@ -465,7 +512,13 @@ test('at max_agents the stuck accounts take turns, and an unreadable mark stops 
 
 test("accounts from before they had the agents' names are used, and count towards max_agents", async () => {
     const h = newHome({ agents: [], entry: { max_agents: 2 } });
-    write(h.account('test-tab-1'), { jid: 'test-tab-1@example.org', owner: 'me@example.org', mode: 'bot', nick: 'gizmo', policy: { rooms: [ROOM], presence: true } });
+    write(h.account('test-tab-1'), {
+        jid: 'test-tab-1@example.org',
+        owner: 'me@example.org',
+        mode: 'bot',
+        nick: 'gizmo',
+        policy: { rooms: [ROOM], presence: true },
+    });
     write(join(h.home, 'server/test-tab-1@example.org'), '');
     assert.equal((await h.sandbox(8)).account, 'test-tab-1');
     const config = join(h.home, 'world.json');

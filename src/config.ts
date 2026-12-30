@@ -116,7 +116,8 @@ export const entryOf = (workspaces: JsonObject, key: string): JsonObject => {
 
 /** As {@link entryOf}, to write back with changes, which would lose one that isn't an object. */
 function entryToChange(workspaces: JsonObject, key: string): JsonObject {
-    if (!isObject(workspaces[key] ?? {})) throw new Error(`the workspace "${key}" in ${configFile()} must be an object, such as { "room": "agents@conference.example.org" }; fix it there first`);
+    if (!isObject(workspaces[key] ?? {}))
+        throw new Error(`the workspace "${key}" in ${configFile()} must be an object, such as { "room": "agents@conference.example.org" }; fix it there first`);
     return entryOf(workspaces, key);
 }
 
@@ -148,8 +149,10 @@ export function checkWorkspaces(config: Config): void {
     const all = workspacesOf(config);
     for (const [i, a] of all.entries()) {
         for (const b of all.slice(i + 1)) {
-            if (a.room && a.room === b.room) throw new Error(`the workspaces "${a.label}" and "${b.label}" both have the room ${a.room} in ${configFile()}; give each its own`);
-            if (a.label.toLowerCase() === b.label.toLowerCase()) throw new Error(`the workspaces "${a.label}" and "${b.label}" in ${configFile()} differ only in case; rename one`);
+            if (a.room && a.room === b.room)
+                throw new Error(`the workspaces "${a.label}" and "${b.label}" both have the room ${a.room} in ${configFile()}; give each its own`);
+            if (a.label.toLowerCase() === b.label.toLowerCase())
+                throw new Error(`the workspaces "${a.label}" and "${b.label}" in ${configFile()} differ only in case; rename one`);
         }
     }
 }
@@ -171,7 +174,9 @@ export const OFF_EVERYWHERE = 'That turns it off on every machine that has this 
  */
 export function checkSandboxRuns(harness: string, env: NodeJS.ProcessEnv = process.env): void {
     if (sandboxRuns() || env.KRONIK_SANDBOX_SCRIPT) return;
-    throw new Error(`${LINUX_ONLY}. Start ${harness} without it here. For handoffs, set "sandbox": false in the workspace's entry in ${configFile()}, if that or the top of the file has a sandbox block. ${OFF_EVERYWHERE}`);
+    throw new Error(
+        `${LINUX_ONLY}. Start ${harness} without it here. For handoffs, set "sandbox": false in the workspace's entry in ${configFile()}, if that or the top of the file has a sandbox block. ${OFF_EVERYWHERE}`,
+    );
 }
 
 /** Whether a workspace has a sandbox, by the "sandbox" of its entry and that at the top of the config. */
@@ -204,7 +209,8 @@ function checkSandbox(where: string, sb: unknown): SandboxBlock {
     if (sb === undefined || sb === null) return {};
     if (!isObject(sb)) throw new Error(`"sandbox" ${where} must be an object`);
     const unknown = Object.keys(sb).filter((k) => !SANDBOX_KEYS.includes(k));
-    if (unknown.length) throw new Error(`"sandbox" ${where} has ${unknown.map((k) => `"${k}"`).join(', ')}, which it doesn't take (${SANDBOX_KEYS.join(', ')})`);
+    if (unknown.length)
+        throw new Error(`"sandbox" ${where} has ${unknown.map((k) => `"${k}"`).join(', ')}, which it doesn't take (${SANDBOX_KEYS.join(', ')})`);
     const strings = (k: 'allow' | 'ref_dirs' | 'rw_dirs' | 'skill_dirs') => {
         const list = sb[k];
         if (list !== undefined && !isStrings(list)) throw new Error(`"sandbox.${k}" ${where} must be a list of strings`);
@@ -264,7 +270,8 @@ export const workspacesOf = (config: Config): ConfiguredWorkspace[] =>
     Object.keys(config.workspaces).map((label) => ({ label, room: roomOf(entryOf(config.workspaces, label)) }));
 
 /** Why a workspace without a room has no agents, for an error message. */
-export const noRoom = (label: string): string => `"${label}" has no "room" in ${configFile()}; add the one its agents are in, such as "room": "agents@conference.example.org"`;
+export const noRoom = (label: string): string =>
+    `"${label}" has no "room" in ${configFile()}; add the one its agents are in, such as "room": "agents@conference.example.org"`;
 
 /**
  * The name of the directories that a workspace's agents share, and no other
@@ -389,9 +396,7 @@ export function readRecords<T = unknown>(dir: string): [key: string, value: T | 
         return []; // None yet.
     }
     // Not writeState's temp files, which are about to be renamed.
-    return names
-        .filter((n) => n.endsWith('.json'))
-        .map((n) => [decodeURIComponent(n.slice(0, -'.json'.length)), readState<T | null>(join(dir, n), null)]);
+    return names.filter((n) => n.endsWith('.json')).map((n) => [decodeURIComponent(n.slice(0, -'.json'.length)), readState<T | null>(join(dir, n), null)]);
 }
 
 export const removeRecord = (dir: string, key: string): void => rmSync(join(stateDir(), recordFile(dir, key)), { force: true });

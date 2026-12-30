@@ -18,7 +18,9 @@ const launcher = new URL('../dist/srt/launch.js', import.meta.url).pathname;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-srt-')));
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
-const bwrap = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
+const bwrap = ['agent-bwrap', 'bwrap'].find(
+    (b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0,
+);
 const skip = process.platform !== 'linux' ? 'Linux only' : bwrap ? false : 'bwrap is missing or may not make user namespaces';
 const real = (name: string, fn: (t: TestContext) => Promise<void>) => void test(name, { skip, concurrency: true }, fn);
 
@@ -74,7 +76,18 @@ function start(f: Fixture, probe: string, { harness = 'claude', args = [], cwd =
         argv: [launcher, harness, ...args],
         opts: {
             cwd,
-            env: { PATH: `${path}:${process.env.PATH}`, HOME: f.home, TMPDIR: root, SANDBOX_NOTE: 'note', PASS_ENV: 'PROBE ARGS', PROBE: probe, ARGS: '', NO_PLAYWRIGHT: '1', SECRET: 'x', ...env },
+            env: {
+                PATH: `${path}:${process.env.PATH}`,
+                HOME: f.home,
+                TMPDIR: root,
+                SANDBOX_NOTE: 'note',
+                PASS_ENV: 'PROBE ARGS',
+                PROBE: probe,
+                ARGS: '',
+                NO_PLAYWRIGHT: '1',
+                SECRET: 'x',
+                ...env,
+            },
         },
     };
 }
@@ -101,13 +114,21 @@ const listen = (path: string) =>
     });
 
 /** A probe that tries to write each path, printing "W <n>" or "- <n>". */
-const tryWrites = (...paths: string[]) => `i=0; for p in ${paths.map((p) => `'${p}'`).join(' ')}; do if (echo x >> "$p") 2>/dev/null; then echo "W $i"; else echo "- $i"; fi; i=$((i+1)); done`;
-const writes = (r: Result) => r.lines.filter((l) => /^[W-] \d+$/.test(l)).map((l) => l[0]).join('');
+const tryWrites = (...paths: string[]) =>
+    `i=0; for p in ${paths.map((p) => `'${p}'`).join(' ')}; do if (echo x >> "$p") 2>/dev/null; then echo "W $i"; else echo "- $i"; fi; i=$((i+1)); done`;
+const writes = (r: Result) =>
+    r.lines
+        .filter((l) => /^[W-] \d+$/.test(l))
+        .map((l) => l[0])
+        .join('');
 
 real('what is not granted is not there, and writes to the throwaway home stay in it', async () => {
     const f = fixture();
     const shared = write(`/tmp/claude/kronik-srt-test-${process.pid}`, 'shared');
-    const r = await run(f, `cat ~/.ssh/id_test; ls ~/src/other; ls /run/user; ls -A /var; ls -A /sys; cat ${shared}; echo "secret=[$SECRET] herdr=[$HERDR_AGENT] pwd=$PWD"; echo x > ~/new; cat ~/new; echo keep > $TMPDIR/kept; echo "tmp=$TMPDIR"; exit 7`);
+    const r = await run(
+        f,
+        `cat ~/.ssh/id_test; ls ~/src/other; ls /run/user; ls -A /var; ls -A /sys; cat ${shared}; echo "secret=[$SECRET] herdr=[$HERDR_AGENT] pwd=$PWD"; echo x > ~/new; cat ~/new; echo keep > $TMPDIR/kept; echo "tmp=$TMPDIR"; exit 7`,
+    );
     rmSync(shared);
     assert.equal(r.status, 7, r.stderr);
     assert.doesNotMatch(r.stdout, /private key|shared/);
@@ -122,7 +143,15 @@ real('grants nest to any depth, each with the mode it asked for', async () => {
     const f = fixture();
     const src = join(f.home, 'src');
     // Writable projects, a protected checkout in them, its worktree and git dir in that.
-    const paths = [join(src, 'other/file'), join(f.repo, 'file'), join(f.repo, 'new'), join(f.worktree, 'file'), join(f.repo, '.git/new'), join(f.repo, '.git/hooks/pre-commit'), join(f.worktree, '.git')];
+    const paths = [
+        join(src, 'other/file'),
+        join(f.repo, 'file'),
+        join(f.repo, 'new'),
+        join(f.worktree, 'file'),
+        join(f.repo, '.git/new'),
+        join(f.repo, '.git/hooks/pre-commit'),
+        join(f.worktree, '.git'),
+    ];
     const probe = `${tryWrites(...paths)}; mv ${f.repo} ${f.repo}2; mv ${f.worktree} ${f.worktree}2; cat ${f.repo}/file`;
     const nested = await run(f, probe, { env: { RW_DIRS: `${src} ${f.repo}/.git`, RO_BINDS: f.repo } });
     assert.equal(nested.status, 0, nested.stderr);
@@ -141,7 +170,10 @@ real('SANDBOX_WORKTREE is made in the sandbox, where the hooks, filters and link
     f.git('config', 'filter.x.smudge', `sh -c 'echo x > ${outside}; cat'`);
     write(join(f.repo, '.git/info/attributes'), 'file filter=x\n');
     const options = { harness: 'codex', cwd: f.repo };
-    const r = await run(f, 'pwd; git branch --show-current; echo new > added; git add added && git commit -qm two && echo done', { ...options, env: { SANDBOX_WORKTREE: 'gizmo' } });
+    const r = await run(f, 'pwd; git branch --show-current; echo new > added; git add added && git commit -qm two && echo done', {
+        ...options,
+        env: { SANDBOX_WORKTREE: 'gizmo' },
+    });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(r.lines.slice(0, 3), [join(f.repo, '.claude/worktrees/gizmo'), 'worktree-gizmo', 'done']);
     assert.ok(existsSync(join(f.repo, '.claude/worktrees/gizmo/added')));
@@ -175,8 +207,21 @@ real("Claude's settings and code are read-only, what it runs is private, and its
     write(join(state, 'shell-snapshots/old'), 'host');
     write(join(state, 'projects/p'), 'p');
     write(join(f.home, '.claude.json'), '{"mcpServers":{"mine":{}}}');
-    const paths = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'hooks/h', 'skills/s', 'tools/line.sh', '.config.json', 'projects/p', 'shell-snapshots/new'];
-    const r = await run(f, `${tryWrites(...paths.map((p) => join(state, p)))}; ls ~/.claude/shell-snapshots; mv ~/.claude/tools ~/.claude/t2; cat ~/.claude.json; echo '{"changed":1}' > ~/.claude.json`);
+    const paths = [
+        'settings.json',
+        'settings.local.json',
+        'CLAUDE.md',
+        'hooks/h',
+        'skills/s',
+        'tools/line.sh',
+        '.config.json',
+        'projects/p',
+        'shell-snapshots/new',
+    ];
+    const r = await run(
+        f,
+        `${tryWrites(...paths.map((p) => join(state, p)))}; ls ~/.claude/shell-snapshots; mv ~/.claude/tools ~/.claude/t2; cat ~/.claude.json; echo '{"changed":1}' > ~/.claude.json`,
+    );
     assert.equal(r.status, 0, r.stderr);
     // Those that aren't on the host are the sandbox's own.
     assert.equal(writes(r), '-WW---WW-', r.stderr);
@@ -195,7 +240,8 @@ real("Claude's settings and code are read-only, what it runs is private, and its
 real('agents at once in one workspace each have their own .claude.json', async () => {
     const f = fixture();
     const go = join(f.worktree, 'go');
-    const probe = 'readlink ~/.claude.json; for i in $(seq 100); do [ -e go ] && break; [ "$(ls -d started* 2>/dev/null | wc -l)" = 2 ] && : > go; : > "started$WHO"; sleep 0.1; done';
+    const probe =
+        'readlink ~/.claude.json; for i in $(seq 100); do [ -e go ] && break; [ "$(ls -d started* 2>/dev/null | wc -l)" = 2 ] && : > go; : > "started$WHO"; sleep 0.1; done';
     const [a, b] = await Promise.all(['1', '2'].map((WHO) => run(f, probe, { env: { WHO, PASS_ENV: 'PROBE ARGS WHO' } })));
     assert.ok(existsSync(go), `they didn't overlap: ${a.stderr} ${b.stderr}`);
     const key = workspaceKey(f.worktree);
@@ -257,7 +303,8 @@ real('only sockets that are granted can be reached, at their own path', async ()
     const f = fixture();
     const dir = mkdtempSync(join(root, 's'));
     const servers = await Promise.all([listen(join(dir, 'a/sock')), listen(join(dir, 'b/sock'))]);
-    const ask = (s: string) => `${process.execPath} -e 'require("net").connect(process.argv[1]).on("data",(d)=>process.stdout.write(d)).on("error",(e)=>console.log(e.code))' ${join(dir, s)}`;
+    const ask = (s: string) =>
+        `${process.execPath} -e 'require("net").connect(process.argv[1]).on("data",(d)=>process.stdout.write(d)).on("error",(e)=>console.log(e.code))' ${join(dir, s)}`;
     const r = await run(f, `${ask('a/sock')}; ${ask('b/sock')}`, { env: { RO_BINDS: `${join(dir, 'a')}:${process.execPath}` } });
     for (const s of servers) s.close();
     assert.deepEqual(r.lines, ['hello', 'ENOENT', ''], r.stderr);
@@ -271,7 +318,8 @@ real('the opt-ins: ssh gives public files and the agent socket, a token stays ou
     const server = await new Promise<Server>((done) => {
         const s = createServer((c) => c.destroy()).listen(path, () => done(s));
     });
-    const probe = 'ls ~/.ssh; cat ~/.ssh/known_hosts; [ -S "$SSH_AUTH_SOCK" ] && echo socket; echo "token=$GH_TOKEN"; tr "\\0" " " < /proc/1/cmdline | grep -c tok3n';
+    const probe =
+        'ls ~/.ssh; cat ~/.ssh/known_hosts; [ -S "$SSH_AUTH_SOCK" ] && echo socket; echo "token=$GH_TOKEN"; tr "\\0" " " < /proc/1/cmdline | grep -c tok3n';
     const on = await run(f, probe, { env: { ALLOW_SSH: '1', SSH_AUTH_SOCK: path, GH_TOKEN: 'tok3n' } });
     const off = await run(f, probe, { env: { SSH_AUTH_SOCK: path, GH_TOKEN: 'tok3n' } });
     server.close();
@@ -291,7 +339,9 @@ real('the agent has the terminal, and hears of a new window size', async (t) => 
     const f = fixture();
     const probe = `exec ${process.execPath} -e 'console.log("size",process.stdout.columns);process.stdout.on("resize",()=>{console.log("size",process.stdout.columns);process.exit()});setTimeout(()=>{},9000)'`;
     const { argv, opts } = start(f, probe, { env: { RO_BINDS: process.execPath } });
-    const pty = write(join(f.home, 'term.py'), `import fcntl, os, pty, struct, sys, termios
+    const pty = write(
+        join(f.home, 'term.py'),
+        `import fcntl, os, pty, struct, sys, termios
 pid, fd = pty.fork()
 if pid == 0:
     import time; time.sleep(0.2); os.execv(sys.argv[1], sys.argv[1:])
@@ -305,7 +355,8 @@ while True:
     out += data
     if b'80' in out.split(b'size')[-1] and b'size' in out: size(111)
 sys.stdout.write(out.decode())
-`);
+`,
+    );
     const r = spawnSync('python3', [pty, process.execPath, ...argv], { ...opts, encoding: 'utf8', timeout: 20_000 });
     assert.match(r.stdout, /size \S*80[^]*size \S*111/, r.stderr);
 });
@@ -532,7 +583,10 @@ real("the gpg-agent is forwarded when the user's own git config signs with gpg, 
 
 real('known_hosts has the hosts of the remotes, port included, and names those without an entry', async () => {
     const f = fixture();
-    write(join(f.home, '.ssh/known_hosts'), ['github.com', '[git.example.org]:2222', 'scp.example.org', 'private.example.org'].map((h) => `${h} ssh-ed25519 AAAA\n`).join(''));
+    write(
+        join(f.home, '.ssh/known_hosts'),
+        ['github.com', '[git.example.org]:2222', 'scp.example.org', 'private.example.org'].map((h) => `${h} ssh-ed25519 AAAA\n`).join(''),
+    );
     f.git('remote', 'add', 'a', 'ssh://git@git.example.org:2222/a/b.git');
     f.git('remote', 'add', 'b', 'git@scp.example.org:a/b.git');
     f.git('remote', 'add', 'c', 'ssh://git@unknown.example.org/a/b.git');
@@ -590,7 +644,12 @@ real('Docker and the display are there only when allowed', async () => {
 real('an X server open to every program of the user is reported', async () => {
     const f = fixture();
     const env = { DISPLAY: ':0', USER: 'me' };
-    for (const [says, open] of [['SI:localuser:me', true], ['LOCAL:', true], ['access control disabled, clients can connect from any host', true], ['access control enabled, only authorized clients can connect', false]] as [string, boolean][]) {
+    for (const [says, open] of [
+        ['SI:localuser:me', true],
+        ['LOCAL:', true],
+        ['access control disabled, clients can connect from any host', true],
+        ['access control enabled, only authorized clients can connect', false],
+    ] as [string, boolean][]) {
         stub(f, 'xhost', `echo "${says}"`);
         assert.equal(/WARNING: your X server/.test((await run(f, '', { env })).stderr), open, says);
     }
@@ -615,7 +674,9 @@ real('dirs with a space in their name, and those given through a link, are there
     const f = fixture();
     const [rw, ref] = ['a b/rw', 'a b/ref'].map((d) => dirname(write(join(f.home, d, 'file'), 'in it\n')));
     symlinkSync(ref, join(f.home, 'alias'));
-    const r = await run(f, `${tryWrites(join(rw, 'file'), join(ref, 'file'))}; cat ~/alias/file`, { env: { RW_DIRS: `${rw}\n`, REF_DIRS: `${join(f.home, 'alias')}\n${join(f.home, 'src/other')}` } });
+    const r = await run(f, `${tryWrites(join(rw, 'file'), join(ref, 'file'))}; cat ~/alias/file`, {
+        env: { RW_DIRS: `${rw}\n`, REF_DIRS: `${join(f.home, 'alias')}\n${join(f.home, 'src/other')}` },
+    });
     assert.equal(writes(r), 'W-', r.stderr);
     assert.match(r.stdout, /^in it$/m);
 });

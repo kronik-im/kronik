@@ -21,7 +21,23 @@
 // change the login itself, as Claude does.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, lutimesSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import {
+    chmodSync,
+    closeSync,
+    constants,
+    fstatSync,
+    lstatSync,
+    lutimesSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    readdirSync,
+    renameSync,
+    rmdirSync,
+    unlinkSync,
+    watch,
+    writeFileSync,
+} from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 
@@ -142,34 +158,38 @@ export class Bridge {
         const names = new Set([host, box].flatMap((d) => attempt(() => readdirSync(d)) ?? []).filter((n) => LOCK.test(n)));
         for (const name of this.#ours.keys()) names.add(name);
         const gone = [];
-        for (const name of names) attempt(() => {
-            const [inHost, inBox] = [host, box].map((d) => statOf(join(d, name))).map((s) => (s?.isDirectory() ? s : null));
-            let ours = this.#ours.get(name);
-            // Claude took it over, and it is the original now.
-            const there = ours && (ours.at === host ? inHost : inBox);
-            if (there && !(there.ino === ours.ino && isOurs(there))) {
-                this.#ours.delete(name);
-                ours = undefined;
-            }
-            if (!ours) {
-                // One that a bridge before us left?
-                const at = [[host, inHost], [box, inBox]].find(([, s]) => s && isOurs(s));
-                if (at) this.#ours.set(name, (ours = { at: at[0], from: at[0] === host ? box : host, ino: at[1].ino, touched: at[1].mtimeMs }));
-            }
-            if (ours) {
-                const from = ours.from === host ? inHost : inBox;
-                if (!from) gone.push(name);
-                else if (!(ours.at === host ? inHost : inBox)) this.#take(name, ours.from, ours.at, from);
-                else if (from.mtimeMs !== ours.touched) this.#touch(name, ours, from);
-            } else if (this.#ours.size < MAX_LOCKS) {
-                const [held, other] = [inHost, inBox].map((s) => s && Math.abs(Date.now() - s.mtimeMs) < STALE_MS);
-                if (!held === !other) return;
-                const [from, at] = held ? [host, box] : [box, host];
-                // A dead process's there: another could take it over.
-                if (held ? inBox : inHost) rmdirSync(join(at, name));
-                this.#take(name, from, at, held ? inHost : inBox);
-            }
-        });
+        for (const name of names)
+            attempt(() => {
+                const [inHost, inBox] = [host, box].map((d) => statOf(join(d, name))).map((s) => (s?.isDirectory() ? s : null));
+                let ours = this.#ours.get(name);
+                // Claude took it over, and it is the original now.
+                const there = ours && (ours.at === host ? inHost : inBox);
+                if (there && !(there.ino === ours.ino && isOurs(there))) {
+                    this.#ours.delete(name);
+                    ours = undefined;
+                }
+                if (!ours) {
+                    // One that a bridge before us left?
+                    const at = [
+                        [host, inHost],
+                        [box, inBox],
+                    ].find(([, s]) => s && isOurs(s));
+                    if (at) this.#ours.set(name, (ours = { at: at[0], from: at[0] === host ? box : host, ino: at[1].ino, touched: at[1].mtimeMs }));
+                }
+                if (ours) {
+                    const from = ours.from === host ? inHost : inBox;
+                    if (!from) gone.push(name);
+                    else if (!(ours.at === host ? inHost : inBox)) this.#take(name, ours.from, ours.at, from);
+                    else if (from.mtimeMs !== ours.touched) this.#touch(name, ours, from);
+                } else if (this.#ours.size < MAX_LOCKS) {
+                    const [held, other] = [inHost, inBox].map((s) => s && Math.abs(Date.now() - s.mtimeMs) < STALE_MS);
+                    if (!held === !other) return;
+                    const [from, at] = held ? [host, box] : [box, host];
+                    // A dead process's there: another could take it over.
+                    if (held ? inBox : inHost) rmdirSync(join(at, name));
+                    this.#take(name, from, at, held ? inHost : inBox);
+                }
+            });
         return gone;
     }
 
@@ -272,10 +292,11 @@ export function keepLogin(host, box) {
         bridge = new Bridge(...sides);
         // What we do is a change too, and an agent can make any number of them:
         // in a timer, so that others get their turn.
-        const changed = () => (soon ??= setTimeout(() => {
-            soon = null;
-            bridge.sync();
-        }, 1));
+        const changed = () =>
+            (soon ??= setTimeout(() => {
+                soon = null;
+                bridge.sync();
+            }, 1));
         watches = sides.map((side) => attempt(() => watch(side, changed).on('error', () => {}))).filter(Boolean);
         timer = setInterval(() => {
             attempt(() => chmodSync(sides[1], 0o700));
@@ -305,7 +326,9 @@ export function keepLogin(host, box) {
 
 /** When process `pid` started, or undefined once it has ended. */
 function startOf(pid) {
-    const fields = attempt(() => readFileSync(`/proc/${pid}/stat`, 'utf8'))?.replace(/^.*\) /s, '').split(' ');
+    const fields = attempt(() => readFileSync(`/proc/${pid}/stat`, 'utf8'))
+        ?.replace(/^.*\) /s, '')
+        .split(' ');
     return fields && fields[0] !== 'Z' ? fields[19] : undefined;
 }
 

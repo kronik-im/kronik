@@ -57,7 +57,10 @@ const iso = (ms: number) => new Date(ms).toISOString();
 // `converse watch` prints that and stays, as the real one does.
 // The daemon refuses the first `refusals` lookups of the room's occupants, as
 // it does before it has joined.
-function fakeWorld(name: string, { unseen, delegates = [], refusals = 0 }: { unseen: { nick?: string; [key: string]: unknown }[]; delegates?: string[]; refusals?: number }) {
+function fakeWorld(
+    name: string,
+    { unseen, delegates = [], refusals = 0 }: { unseen: { nick?: string; [key: string]: unknown }[]; delegates?: string[]; refusals?: number },
+) {
     const dir = join(root, name);
     const state = join(dir, 'state');
     mkdirSync(join(dir, 'config'), { recursive: true });
@@ -334,27 +337,28 @@ test('a watch that ends is started again, unless the agent has gone', async () =
 for (const [why, file, value, said] of [
     ['whose account lost its nick', 'account.json', { mode: 'bot', nick: 'tab-1', policy: { rooms: [ROOM] } }, /its XMPP account test-tab-1 can't be used/],
     ['whose workspace has no room yet', 'config/config.json', { workspaces: { Test: {} } }, /"Test" has no "room"/],
-] as [string, string, object, RegExp][]) test(`the relay keeps the breakout room of an agent ${why}, and closes that of one gone`, async () => {
-    const world = fakeWorld(why, { unseen: [] });
-    const dir = join(root, why);
-    writeFileSync(join(dir, file), JSON.stringify(value));
-    const rooms = join(dir, 'state', 'breakouts');
-    mkdirSync(rooms);
-    const record = (name: string) => join(rooms, `${encodeURIComponent(`${name}@muc.example.org`)}.json`);
-    writeFileSync(record('kept'), JSON.stringify({ owner: 'test-tab-1', members: [], at: 1 }));
-    writeFileSync(record('zgone'), JSON.stringify({ owner: 'test-tab-5', members: [], at: 1 }));
-    const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: ['ignore', 'pipe', 'inherit'] });
-    let log = '';
-    child.stdout.on('data', (d) => (log += d));
-    try {
-        for (const end = Date.now() + 15_000; existsSync(record('zgone')); await new Promise((r) => setTimeout(r, 50))) {
-            if (Date.now() > end) assert.fail(`the relay never closed it:\n${log}`);
+] as [string, string, object, RegExp][])
+    test(`the relay keeps the breakout room of an agent ${why}, and closes that of one gone`, async () => {
+        const world = fakeWorld(why, { unseen: [] });
+        const dir = join(root, why);
+        writeFileSync(join(dir, file), JSON.stringify(value));
+        const rooms = join(dir, 'state', 'breakouts');
+        mkdirSync(rooms);
+        const record = (name: string) => join(rooms, `${encodeURIComponent(`${name}@muc.example.org`)}.json`);
+        writeFileSync(record('kept'), JSON.stringify({ owner: 'test-tab-1', members: [], at: 1 }));
+        writeFileSync(record('zgone'), JSON.stringify({ owner: 'test-tab-5', members: [], at: 1 }));
+        const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: ['ignore', 'pipe', 'inherit'] });
+        let log = '';
+        child.stdout.on('data', (d) => (log += d));
+        try {
+            for (const end = Date.now() + 15_000; existsSync(record('zgone')); await new Promise((r) => setTimeout(r, 50))) {
+                if (Date.now() > end) assert.fail(`the relay never closed it:\n${log}`);
+            }
+        } finally {
+            const exited = new Promise((r) => child.once('exit', r));
+            child.kill();
+            await exited;
         }
-    } finally {
-        const exited = new Promise((r) => child.once('exit', r));
-        child.kill();
-        await exited;
-    }
-    assert.match(log, said);
-    assert.ok(existsSync(record('kept')), log);
-});
+        assert.match(log, said);
+        assert.ok(existsSync(record('kept')), log);
+    });

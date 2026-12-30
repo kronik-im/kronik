@@ -118,7 +118,11 @@ const run = (args: string[], env: NodeJS.ProcessEnv) =>
         child.stderr.on('data', (d) => (out.stderr += d));
         child.on('close', (status) => resolve({ ...out, status }));
     });
-const lines = (text: string) => text.trim().split('\n').map((l) => JSON.parse(l));
+const lines = (text: string) =>
+    text
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
 
 // What an agent in a sandbox has: the relay's socket, and no Herdr, converse or Kronik state.
 const sandboxed = (socket: string) => ({
@@ -195,7 +199,10 @@ test('account configs that cannot be read cost only the names', async () => {
     const denied = { ...env, CONVERSE_SOCKET: '/nonexistent', CONVERSE_ACCOUNT: 'test-tab-1', KRONIK_CONVERSE_BIN: join(bin, 'denied') };
     let r = await run(['tabs', '--json'], denied);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(lines(r.stdout), expected.map((t) => ({ ...t, agents: t.agents.map((a) => ({ ...a, name: null, title: null })) })));
+    assert.deepEqual(
+        lines(r.stdout),
+        expected.map((t) => ({ ...t, agents: t.agents.map((a) => ({ ...a, name: null, title: null })) })),
+    );
 
     const { config } = accounts[1];
     const good = readFileSync(config);
@@ -204,7 +211,10 @@ test('account configs that cannot be read cost only the names', async () => {
         r = await run(['tabs', '--json'], env);
         assert.equal(r.status, 0, r.stderr);
         assert.deepEqual(lines(r.stdout), tabsWith({ ...agents, marvin: { ...agents.marvin, name: null } }));
-        assert.throws(() => accountConfig('test-tab-2', accounts), (e: Error) => /not valid JSON/.test(e.message) && !e.message.includes('hunter'));
+        assert.throws(
+            () => accountConfig('test-tab-2', accounts),
+            (e: Error) => /not valid JSON/.test(e.message) && !e.message.includes('hunter'),
+        );
     } finally {
         writeFileSync(config, good);
     }

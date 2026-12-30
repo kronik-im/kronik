@@ -15,7 +15,18 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as converse from './converse.js';
-import { configFile, entryOf, loadConfig, readState, recordFile, removeRecord, socketPath, writeState, type Config, type ConfiguredWorkspace } from './config.js';
+import {
+    configFile,
+    entryOf,
+    loadConfig,
+    readState,
+    recordFile,
+    removeRecord,
+    socketPath,
+    writeState,
+    type Config,
+    type ConfiguredWorkspace,
+} from './config.js';
 import { messageOf } from './json.js';
 import { RECONCILE_MS } from './relay-socket.js';
 import { accountShape, completeAccount, domainOf, hasPassword, norm, readObject, save, userAccount, type AccountFile } from './account-files.js';
@@ -50,7 +61,8 @@ const roomOf = (raw: AccountFile | null) => raw?.policy?.rooms?.find((r) => !r.i
 
 function maxAgents(config: Config, ws: ConfiguredWorkspace): number {
     const max = entryOf(config.workspaces, ws.label).max_agents ?? MAX_AGENTS;
-    if (typeof max !== 'number' || !Number.isInteger(max) || max < 1) throw new Error(`"max_agents" of "${ws.label}" in ${configFile()} must be a whole number above 0`);
+    if (typeof max !== 'number' || !Number.isInteger(max) || max < 1)
+        throw new Error(`"max_agents" of "${ws.label}" in ${configFile()} must be a whole number above 0`);
     return max;
 }
 
@@ -77,7 +89,14 @@ export function accountSetting(config: Config, label: string, key: 'owner_accoun
  * `owner` owns the room, and `inviter` asks the agents' server for invites,
  * which it gives only to accounts of its own. Throws when they can't.
  */
-export function makersFor({ config, label, accounts, jid, as, invitesAs }: Omit<Place, 'ws'> & {
+export function makersFor({
+    config,
+    label,
+    accounts,
+    jid,
+    as,
+    invitesAs,
+}: Omit<Place, 'ws'> & {
     label: string;
     /** An agent's JID. */
     jid: string;
@@ -115,13 +134,18 @@ function choose({ config, ws, accounts }: Place) {
     let nick = agents.find((a) => a.account === name)?.name;
     if (!name) {
         if (names.length >= max) {
-            throw new Error(`"${ws.label}" has ${names.length} accounts and its "max_agents" is ${max}; close an agent, or raise "max_agents" in its entry in ${configFile()}`);
+            throw new Error(
+                `"${ws.label}" has ${names.length} accounts and its "max_agents" is ${max}; close an agent, or raise "max_agents" in its entry in ${configFile()}`,
+            );
         }
         name = nick = takeName(free);
     }
     const raws = new Map(names.map((n) => [n, readObject(accounts.find((a) => a.name === n)!.config, accountShape)]));
     const like = [...raws.values()].find((raw) => raw?.jid && raw.owner && roomOf(raw));
-    if (!like) throw new Error(`no account of "${ws.label}" has a room and an owner to go by; set the workspace up with: kronik setup "${ws.label}" --room <jid> --agents <n>`);
+    if (!like)
+        throw new Error(
+            `no account of "${ws.label}" has a room and an owner to go by; set the workspace up with: kronik setup "${ws.label}" --room <jid> --agents <n>`,
+        );
     const link = accounts.find((a) => a.name === name)?.config ?? join(dirname(accounts[0].config), `${name}.json`);
     const raw = raws.get(name) ?? null;
     const want = { jid: `${name}@${domainOf(norm(like.jid))}`, owner: norm(like.owner), websocket_url: like.websocket_url, nick, room: norm(roomOf(like)) };
@@ -163,7 +187,10 @@ function configOf(name: string): AccountFile {
 async function register(name: string, jid: string, inviter: string): Promise<void> {
     // The last try may have died just after registering it, or the user did it.
     if (hasPassword(configOf(name), jid)) {
-        const there = await converse.connected(name, { wait: 10_000 }).then(() => true, () => false);
+        const there = await converse.connected(name, { wait: 10_000 }).then(
+            () => true,
+            () => false,
+        );
         // It joins the room as it starts, which it may not do until it's a member.
         await converse.stop(name).catch(() => {});
         if (there) return;
@@ -186,9 +213,12 @@ async function register(name: string, jid: string, inviter: string): Promise<voi
         const said = messageOf(e);
         if (/unknown command/i.test(said)) throw new Error('this converse is too old to ask for invites; update it with: npm install -g @converse/cli');
         // ejabberd says these two only in words.
-        if (/username is reserved/i.test(said)) throw new StuckError(`${said} An invite for it that got lost is still valid, until the server lets it expire`, Date.now() + RESERVED_MS);
+        if (/username is reserved/i.test(said))
+            throw new StuckError(`${said} An invite for it that got lost is still valid, until the server lets it expire`, Date.now() + RESERVED_MS);
         if (converse.conditionOf(e) !== 'conflict' && !/user already exists/i.test(said)) throw e;
-        throw new StuckError("the server has that account already, and Kronik can't log in to it: its password isn't in your keyring, or is wrong. Put the right one there, or delete the account from the server");
+        throw new StuckError(
+            "the server has that account already, and Kronik can't log in to it: its password isn't in your keyring, or is wrong. Put the right one there, or delete the account from the server",
+        );
     }
 }
 
@@ -245,7 +275,8 @@ async function finish(name: string, { owner, inviter }: Makers): Promise<boolean
 }
 
 function whatNext(name: string, e: unknown): string {
-    if (e instanceof StuckError) return 'The next try makes another account instead, if "max_agents" allows. Once this one is fixed, run kronik setup again to finish it';
+    if (e instanceof StuckError)
+        return 'The next try makes another account instead, if "max_agents" allows. Once this one is fixed, run kronik setup again to finish it';
     if (unfinishedAccounts().get(name)?.registered) return 'Fix that and try again';
     return `Fix that and try again. Or register it yourself, with an invite if the server wants one, and try again to finish it: converse accounts register --account ${name} [--token <invite>]`;
 }
@@ -272,7 +303,7 @@ async function create({ config, ws }: Pick<Place, 'config' | 'ws'>): Promise<str
 async function relayListens(name: string, { wait = RECONCILE_MS + 2_000 } = {}): Promise<void> {
     const relay = readState<number | null>('relay.pid', null);
     if (!relay || !processAlive(relay)) return;
-    for (const end = Date.now() + wait; !existsSync(socketPath(name)) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 250));
+    for (const end = Date.now() + wait; !existsSync(socketPath(name)) && Date.now() < end;) await new Promise((r) => setTimeout(r, 250));
 }
 
 /** Whether making accounts is up to us: not in a sandbox, or for an agent that has only a socket, or before setup. */

@@ -7,7 +7,19 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    realpathSync,
+    renameSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { askDaemon, serveDocker } from '../dist/docker/proxy.js';
@@ -25,7 +37,11 @@ let server: Awaited<ReturnType<typeof serveDocker>>;
 
 const cli = (host: string, args: string[], opts = {}) =>
     new Promise<{ code: number | null; out: string }>((resolve) => {
-        const child = spawn('docker', args, { env: { ...process.env, DOCKER_HOST: `unix://${host}`, DOCKER_BUILDKIT: '0' }, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+        const child = spawn('docker', args, {
+            env: { ...process.env, DOCKER_HOST: `unix://${host}`, DOCKER_BUILDKIT: '0' },
+            stdio: ['ignore', 'pipe', 'pipe'],
+            ...opts,
+        });
         let out = '';
         for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (out += d));
         child.on('close', (code) => resolve({ code, out }));
@@ -33,7 +49,8 @@ const cli = (host: string, args: string[], opts = {}) =>
 const docker = (...args: string[]) => cli(socket, args);
 /** Run a shell script in a container, with these binds. */
 const sh = (binds: string[], script: string) => docker('run', '--rm', ...binds.flatMap((b) => ['-v', b]), IMAGE, 'sh', '-c', script);
-const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.org', ...args], { cwd: at('src/repo') }).status, 0, args.join(' '));
+const git = (...args: string[]) =>
+    assert.equal(spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.org', ...args], { cwd: at('src/repo') }).status, 0, args.join(' '));
 
 before(async () => {
     if (skip) return;
@@ -44,7 +61,10 @@ before(async () => {
     git('commit', '-q', '--allow-empty', '-m', 'x');
     git('worktree', 'add', '-q', at('src/repo/trees/a'));
     mkdirSync(at('src/repo/.git/hooks'), { recursive: true });
-    const roots = [{ path: at('src'), id: idAt(at('src')), writable: true }, { path: at('ref'), id: idAt(at('ref')) }];
+    const roots = [
+        { path: at('src'), id: idAt(at('src')), writable: true },
+        { path: at('ref'), id: idAt(at('ref')) },
+    ];
     const guards = [...new Set(gitGuards([at('src/repo'), at('src/repo/trees/a')]).map((g) => g.path))];
     assert.equal(guards.length, 2);
     server = await serveDocker({ path: socket, upstream, account, roots, guards });
@@ -90,7 +110,10 @@ test("root in a container can't change git's hooks, or put others in their place
         `mv ${dir}/trees/a ${dir}/trees/b`,
         `mv ${dir}/trees ${dir}/other`,
     ];
-    for (const [bind, dir, more] of [[at('src/repo'), '/w', []], [at('src'), '/w/repo', ['mv /w/repo /w/other']]] as [string, string, string[]][]) {
+    for (const [bind, dir, more] of [
+        [at('src/repo'), '/w', []],
+        [at('src'), '/w/repo', ['mv /w/repo /w/other']],
+    ] as [string, string, string[]][]) {
         const all = [...tries(dir), ...more];
         const r = await sh([`${bind}:/w`], all.map((t, i) => `if ${t} 2>/dev/null; then echo "worked ${i}"; fi`).join('\n'));
         assert.equal(r.code, 0, r.out);
@@ -141,7 +164,20 @@ test('a container that puts a link where its bind goes is not started again', { 
 
 test('a container with a writable bind is restarted by Kronik, and not by Docker', { skip }, async () => {
     const name = `${account}-restart`;
-    const made = await docker('run', '-d', '--name', name, '--restart', 'always', '-v', `${at('src/repo')}:/w`, IMAGE, 'sh', '-c', 'echo x >> /w/data/starts; exec sleep 600');
+    const made = await docker(
+        'run',
+        '-d',
+        '--name',
+        name,
+        '--restart',
+        'always',
+        '-v',
+        `${at('src/repo')}:/w`,
+        IMAGE,
+        'sh',
+        '-c',
+        'echo x >> /w/data/starts; exec sleep 600',
+    );
     assert.equal(made.code, 0, made.out);
     assert.match(made.out, /restart policy "always" is left out/);
     const again = await docker('restart', '-t', '0', name);
@@ -179,7 +215,11 @@ test('compose starts a project with writable binds and a missing directory, unch
     const dir = at('src/project');
     mkdirSync(join(dir, 'conf'), { recursive: true });
     writeFileSync(join(dir, 'conf/a'), 'a');
-    const file = (www: string) => writeFileSync(join(dir, 'compose.yml'), `services:\n  web:\n    image: ${IMAGE}\n    command: sh -c 'cat /etc/web/a && touch /www/made /etc/web/certs/b && ls /www'\n    volumes:\n      - ./conf:/etc/web\n      - ./certs:/etc/web/certs\n      - ${www}\n`);
+    const file = (www: string) =>
+        writeFileSync(
+            join(dir, 'compose.yml'),
+            `services:\n  web:\n    image: ${IMAGE}\n    command: sh -c 'cat /etc/web/a && touch /www/made /etc/web/certs/b && ls /www'\n    volumes:\n      - ./conf:/etc/web\n      - ./certs:/etc/web/certs\n      - ${www}\n`,
+        );
     const up = () => cli(socket, ['compose', '-p', account, 'up', '--abort-on-container-exit'], { cwd: dir });
     file('{ type: bind, source: ./www, target: /www, bind: { create_host_path: false } }');
     assert.match((await up()).out, /www doesn't exist/);

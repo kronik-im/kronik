@@ -159,7 +159,10 @@ test('one command lists the workspace, writes the accounts and creates the room'
     assert.equal(statSync(h.account('bender')).mode & 0o777, 0o600);
     assert.equal(new Set([1, 2, 3].map((n) => read(h.account(`${NAMES[n - 1]}`)).nick)).size, 3);
     const room = read(h.room);
-    assert.deepEqual(room.members, [1, 2, 3].map((n) => `${NAMES[n - 1]}@example.org`));
+    assert.deepEqual(
+        room.members,
+        [1, 2, 3].map((n) => `${NAMES[n - 1]}@example.org`),
+    );
     assert.deepEqual(room.settings, { persistentroom: true, membersonly: true, publicroom: false, whois: 'anyone', passwordprotectedroom: false });
     assert.match(h.calls(), new RegExp(`^rooms create ${ROOM} --json --account me$`, 'm'));
     assert.match(r.stdout, /Registered bender, gizmo, einstein\./);
@@ -221,7 +224,12 @@ test("the user's own values stay, what is missing is added, and conflicts are re
     const h = newHome({
         accounts: {
             me: ME,
-            'webshop-tab-1': agent('custom', { jid: 'other@example.org', owner: 'boss@example.org', resource: 'x', policy: { rooms: [ROOM], allow: ['a@b.c'] } }),
+            'webshop-tab-1': agent('custom', {
+                jid: 'other@example.org',
+                owner: 'boss@example.org',
+                resource: 'x',
+                policy: { rooms: [ROOM], allow: ['a@b.c'] },
+            }),
         },
         config: { names: ['alice', 'robert'], workspaces: { Webshop: { launcher: '~/x.sh', sandbox: { allow: ['ssh'] } } } },
     });
@@ -269,13 +277,18 @@ test('what the user has to fix first is said, and nothing is written', () => {
     const missing = h.run(['Webshop', '--room', ROOM, '--agents', '2'], { KRONIK_CONVERSE_BIN: '/nonexistent/converse' });
     assert.match(missing.stderr, /converse is not installed; get it with/);
     assert.match(h.run(['Webshop', '--room', ROOM, '--agents', '2'], { KRONIK_SOCKET: '/x' }).stderr, /run it yourself/);
-    for (const args of [['--room', ROOM], ['--agents', '2'], ['--room', 'x', '--agents', '2'], ['--room', ROOM, '--agents', '0']]) {
+    for (const args of [
+        ['--room', ROOM],
+        ['--agents', '2'],
+        ['--room', 'x', '--agents', '2'],
+        ['--room', ROOM, '--agents', '0'],
+    ]) {
         assert.equal(h.run(['Webshop', ...args]).status, 2, args.join(' '));
     }
     assert.equal(existsSync(h.config), false);
 });
 
-test("a broken config is named, without quoting it, since it may hold a password", () => {
+test('a broken config is named, without quoting it, since it may hold a password', () => {
     const h = newHome();
     writeFileSync(h.account('webshop-tab-1'), '{"password": "hunter2",');
     const r = h.setup(1);
@@ -320,7 +333,12 @@ test("a changed account's daemon restarts only when Herdr shows its agent idle",
     }
     // The third has no agent in its pane, and the fourth no daemon.
     write(join(h.home, 'world.json'), { running: ['bender', 'gizmo', 'einstein'] });
-    const pane = (n: number, agent_status?: string) => ({ pane_id: `p${n}`, tab_id: `t${n}`, workspace_id: 'w2', ...(agent_status && { agent: 'claude', agent_status }) });
+    const pane = (n: number, agent_status?: string) => ({
+        pane_id: `p${n}`,
+        tab_id: `t${n}`,
+        workspace_id: 'w2',
+        ...(agent_status && { agent: 'claude', agent_status }),
+    });
     write(join(h.home, 'panes.json'), { result: { panes: [pane(1, 'idle'), pane(2, 'working'), pane(3), pane(4, 'idle')] } });
     const r = h.setup(4);
     ok(r);
@@ -427,10 +445,16 @@ test('a lower --agents leaves no existing account out of the room', () => {
     const h = newHome({ accounts: { me: ME, 'webshop-tab-1': agent('kitt'), 'webshop-tab-3': agent('groot'), yoda: agent('yoda') } });
     ok(h.run(['Webshop', '--room', ROOM, '--agents', '1']));
     const all = ['webshop-tab-1', 'webshop-tab-3', 'yoda'];
-    assert.deepEqual(read(h.room).members, all.map((a) => `${a}@example.org`));
+    assert.deepEqual(
+        read(h.room).members,
+        all.map((a) => `${a}@example.org`),
+    );
     // One more goes beside them, named after its agent.
     ok(h.setup(4));
-    assert.deepEqual(readdirSync(dirname(h.account('me'))), ['bender', 'me', ...all].map((a) => `${a}.json`));
+    assert.deepEqual(
+        readdirSync(dirname(h.account('me'))),
+        ['bender', 'me', ...all].map((a) => `${a}.json`),
+    );
 });
 
 test('a daemon still on its old config is named again by the next run, until it restarts', () => {
@@ -662,14 +686,19 @@ test("a daemon to restart whose agent has no pane doesn't need Herdr's panes", (
 });
 
 test('setup without a name writes nothing when a mistake in "dirs" may hide the right workspace', () => {
-    const h = newHome({ config: { workspaces: { A: { room: 'a@conference.example.org', dirs: ['~/src'] }, B: { room: 'b@conference.example.org', dirs: ['~/src/mono/pkg'] } } } });
+    const h = newHome({
+        config: { workspaces: { A: { room: 'a@conference.example.org', dirs: ['~/src'] }, B: { room: 'b@conference.example.org', dirs: ['~/src/mono/pkg'] } } },
+    });
     const pkg = join(repoIn(h.home, 'mono'), 'pkg');
     mkdirSync(pkg);
     const before = h.files();
     for (const args of [[], ['--room', 'a@conference.example.org', '--agents', '1']]) {
         const r = h.run(args, {}, pkg);
         assert.equal(r.status, 1);
-        assert.match(r.stderr, /"A" may not be the workspace meant here: "dirs" of workspace "B" .* part of .*\/mono; list that instead\..* name the workspace/);
+        assert.match(
+            r.stderr,
+            /"A" may not be the workspace meant here: "dirs" of workspace "B" .* part of .*\/mono; list that instead\..* name the workspace/,
+        );
         assert.deepEqual(h.files(), before);
     }
 });

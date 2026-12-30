@@ -5,8 +5,7 @@ import { claudeDraft, undimmed } from '../dist/relay.js';
 // The bottom of Claude Code's screen, as `herdr pane read --ansi` gives it
 // (Claude Code 2.1.333).
 const RULE = '─'.repeat(40);
-const screen = (...input: string[]) =>
-    ['● ok', '', RULE, ...input, RULE, '  Haiku 5.5 | 5% context', '  -- INSERT -- ⏵⏵ auto mode on'].join('\r\n');
+const screen = (...input: string[]) => ['● ok', '', RULE, ...input, RULE, '  Haiku 5.5 | 5% context', '  -- INSERT -- ⏵⏵ auto mode on'].join('\r\n');
 
 test('claudeDraft: text the user typed, not the placeholder', () => {
     assert.equal(claudeDraft(screen('❯ ')), false, 'empty');

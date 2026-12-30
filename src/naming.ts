@@ -18,7 +18,9 @@ export const isAgentName = (name: unknown): name is string => typeof name === 's
  * one line of the tab bar.
  */
 export function composeLabel(nick: string | null | undefined, text: string): string {
-    let bare = String(text).replace(/^\d+\.\s*/, '').trim();
+    let bare = String(text)
+        .replace(/^\d+\.\s*/, '')
+        .trim();
     if (nick && bare.toLowerCase().startsWith(`${nick.toLowerCase()}:`)) bare = bare.slice(nick.length + 1).trim();
     if (!bare) throw new Error('the label text is empty');
     // The host's Herdr draws it, and other agents read it.

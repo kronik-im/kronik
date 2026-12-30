@@ -1,7 +1,17 @@
 // The Docker socket a sandboxed agent gets: an HTTP server in front of the
 // daemon's own socket, which passes on what policy.ts allows.
 
-import { createServer, request, STATUS_CODES, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from 'node:http';
+import {
+    createServer,
+    request,
+    STATUS_CODES,
+    type ClientRequest,
+    type IncomingHttpHeaders,
+    type IncomingMessage,
+    type OutgoingHttpHeaders,
+    type Server,
+    type ServerResponse,
+} from 'node:http';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Duplex, Readable } from 'node:stream';
@@ -42,27 +52,35 @@ function parseBody(buf: Buffer): JsonObject {
 /** The status of an answer, which Node's types let be missing as a request has none. */
 const statusOf = (res: IncomingMessage): number => res.statusCode ?? 502;
 
-export const askDaemon = (socketPath: string): Ask => (method, path, body) =>
-    new Promise((resolve, reject) => {
-        const json = body === undefined ? null : Buffer.from(JSON.stringify(body));
-        const req = request({ socketPath, method, path, agent: false, headers: { host: 'docker', ...(json && { 'content-type': 'application/json', 'content-length': json.length }) } });
-        req.on('error', reject);
-        req.on('response', async (res) => {
-            try {
-                const text = (await readAll(res)).toString('utf8');
-                let parsed: unknown = null;
+export const askDaemon =
+    (socketPath: string): Ask =>
+    (method, path, body) =>
+        new Promise((resolve, reject) => {
+            const json = body === undefined ? null : Buffer.from(JSON.stringify(body));
+            const req = request({
+                socketPath,
+                method,
+                path,
+                agent: false,
+                headers: { host: 'docker', ...(json && { 'content-type': 'application/json', 'content-length': json.length }) },
+            });
+            req.on('error', reject);
+            req.on('response', async (res) => {
                 try {
-                    parsed = JSON.parse(text);
-                } catch {
-                    // Not every answer is.
+                    const text = (await readAll(res)).toString('utf8');
+                    let parsed: unknown = null;
+                    try {
+                        parsed = JSON.parse(text);
+                    } catch {
+                        // Not every answer is.
+                    }
+                    resolve({ status: statusOf(res), body: parsed, headers: res.headers });
+                } catch (e) {
+                    reject(e);
                 }
-                resolve({ status: statusOf(res), body: parsed, headers: res.headers });
-            } catch (e) {
-                reject(e);
-            }
+            });
+            req.end(json ?? undefined);
         });
-        req.end(json ?? undefined);
-    });
 
 /** What the daemon says of itself, with no newer API than the policy knows, and no BuildKit. */
 function modestHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
@@ -77,14 +95,16 @@ function modestBody(body: unknown): unknown {
     if (!isObject(body)) return body;
     const out = { ...body };
     if (out.ApiVersion) out.ApiVersion = modestVersion(out.ApiVersion);
-    for (const c of Array.isArray(out.Components) ? out.Components : []) if (isObject(c) && isObject(c.Details) && c.Details.ApiVersion) c.Details.ApiVersion = modestVersion(c.Details.ApiVersion);
+    for (const c of Array.isArray(out.Components) ? out.Components : [])
+        if (isObject(c) && isObject(c.Details) && c.Details.ApiVersion) c.Details.ApiVersion = modestVersion(c.Details.ApiVersion);
     return out;
 }
 
 /** The status and message for an error: the policy's own, the daemon's socket's, or a fault here. */
 function failure(e: unknown): { status: number; message: string } {
     if (e instanceof Refusal) return { status: e.status, message: `kronik: ${e.message}` };
-    if ((e instanceof Error && 'syscall' in e && e.syscall) || codeOf(e) === 'ECONNRESET') return { status: 502, message: `kronik: the Docker daemon can't be reached (${messageOf(e)})` };
+    if ((e instanceof Error && 'syscall' in e && e.syscall) || codeOf(e) === 'ECONNRESET')
+        return { status: 502, message: `kronik: the Docker daemon can't be reached (${messageOf(e)})` };
     return { status: 500, message: `kronik: the Docker proxy failed (${messageOf(e)})` };
 }
 
@@ -185,7 +205,10 @@ export async function serveDocker({ path, upstream, account, roots, readOnly, gu
     // stream both ways, each of which can end on its own.
     const onUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
         socket.on('error', () => {});
-        const answer = (status: number, type: string, body: Buffer) => socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ''}\r\nContent-Type: ${type}\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
+        const answer = (status: number, type: string, body: Buffer) =>
+            socket.end(
+                `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ''}\r\nContent-Type: ${type}\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+            );
         const fail = (e: unknown) => {
             if (socket.destroyed) return;
             const { status, message } = failed(req, e);
@@ -263,13 +286,14 @@ async function upgradeBody(req: IncomingMessage, socket: Duplex, head: Buffer): 
         const chunk: Buffer | null = socket.read(Math.min(length - body.length, socket.readableLength || 1));
         if (chunk) body = Buffer.concat([body, chunk]);
         else if (socket.readableEnded || socket.destroyed) throw new Refusal('the body ended early', 400);
-        else await new Promise<void>((resolve) => {
-            const wake = () => {
-                for (const e of ['readable', 'end', 'close']) socket.off(e, wake);
-                resolve();
-            };
-            for (const e of ['readable', 'end', 'close']) socket.on(e, wake);
-        });
+        else
+            await new Promise<void>((resolve) => {
+                const wake = () => {
+                    for (const e of ['readable', 'end', 'close']) socket.off(e, wake);
+                    resolve();
+                };
+                for (const e of ['readable', 'end', 'close']) socket.on(e, wake);
+            });
     }
     return body;
 }

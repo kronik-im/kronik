@@ -188,7 +188,7 @@ export function listen(path: string, onRequest: (line: string, signal: AbortSign
         };
         if (open >= MAX_CONNECTIONS) {
             conn.resume(); // Unread, the client's end would never be seen.
-            finish(failure(1, 'the relay is busy with this agent\'s other requests'));
+            finish(failure(1, "the relay is busy with this agent's other requests"));
             return;
         }
         open++;
@@ -270,7 +270,8 @@ export function socketDirs(root: string): string[] {
 export const socketAccounts = (config: Config, accounts: readonly Account[]): string[] => workspacesOf(config).flatMap((ws) => agentAccounts(ws, accounts));
 
 /** Whether an account may be an agent's, but its config can't be read now, as while it is edited. */
-export const isUnsure = (config: Config, name: string, accounts: readonly Account[]): boolean => workspacesOf(config).some((ws) => accountRole(ws, name, accounts) === 'unreadable');
+export const isUnsure = (config: Config, name: string, accounts: readonly Account[]): boolean =>
+    workspacesOf(config).some((ws) => accountRole(ws, name, accounts) === 'unreadable');
 
 /** The answer for a request that failed, with the command's exit code. */
 export const failure = (exit: number, message: string): Failure => ({ ok: false, error: { exit, message } });
@@ -281,7 +282,10 @@ function parseAnswer(line: string, method: Method): Answer {
     if (!isObject(answer) || typeof answer.ok !== 'boolean') throw new Error('not an answer');
     if (answer.ok) return { ok: true, result: answer.result };
     const error = isObject(answer.error) ? answer.error : {};
-    return failure(typeof error.exit === 'number' ? error.exit : 1, typeof error.message === 'string' ? error.message : `the relay refused the ${method} request`);
+    return failure(
+        typeof error.exit === 'number' ? error.exit : 1,
+        typeof error.message === 'string' ? error.message : `the relay refused the ${method} request`,
+    );
 }
 
 /**
@@ -295,11 +299,7 @@ export function request<M extends Method>(path: string, method: M, params: Param
         let sent = false;
         conn.setEncoding('utf8');
         conn.setTimeout(timeout, () =>
-            conn.destroy(
-                sent
-                    ? new NoAnswerError(`the relay gave no answer within ${timeout / 1000}s`)
-                    : new Error(`no connection within ${timeout / 1000}s`),
-            ),
+            conn.destroy(sent ? new NoAnswerError(`the relay gave no answer within ${timeout / 1000}s`) : new Error(`no connection within ${timeout / 1000}s`)),
         );
         conn.on('connect', () => {
             sent = true;

@@ -3,7 +3,21 @@
 
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForPane, closedPanes, forgetPanes, forgetTitle, freeSplit, labelsOf, markVacated, ownPaneAgent, ownPaneId, panesInUse, tabsOf, type Agent, type PaneAgent } from './agents.js';
+import {
+    agentForPane,
+    closedPanes,
+    forgetPanes,
+    forgetTitle,
+    freeSplit,
+    labelsOf,
+    markVacated,
+    ownPaneAgent,
+    ownPaneId,
+    panesInUse,
+    tabsOf,
+    type Agent,
+    type PaneAgent,
+} from './agents.js';
 import { noteExited, paneOfAccount, panesWithAccounts } from './accounts.js';
 import { giveTitle, refreshShared } from './titles.js';
 import { endRuns } from './runs.js';
@@ -119,14 +133,7 @@ export const workspaceTabs = async (): Promise<string[]> =>
  * agents.js gives them, through the relay when it has its socket.
  */
 export const workspaceTabDetails = async (): Promise<Results['tab_details']['tabs']> =>
-    (
-        await viaRelay(
-            'tab_details',
-            {},
-            () => ({ tabs: tabsOf(herdr.getWorkspace(herdrWorkspaceId()), herdr.getPane(ownPaneId())) }),
-            { timeout: 10_000 },
-        )
-    ).tabs;
+    (await viaRelay('tab_details', {}, () => ({ tabs: tabsOf(herdr.getWorkspace(herdrWorkspaceId()), herdr.getPane(ownPaneId())) }), { timeout: 10_000 })).tabs;
 
 /**
  * `kronik status <message> <label>`: title this tab "<name>: <label>", post
@@ -141,9 +148,7 @@ export async function postStatus(message: string, label: string): Promise<void> 
     if (!agent) throw new Error("Kronik isn't set up for this workspace or tab, so nothing was posted");
     if (!agent.room) {
         throw new Error(
-            agent.fromEnv
-                ? `CONVERSE_ROOM isn't set, so there is no room to post to`
-                : `the account ${agent.account} has no room in its send policy`,
+            agent.fromEnv ? `CONVERSE_ROOM isn't set, so there is no room to post to` : `the account ${agent.account} has no room in its send policy`,
         );
     }
     // With only the agent's own daemon socket (CONVERSE_SOCKET), the CLI must

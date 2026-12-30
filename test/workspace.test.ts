@@ -54,7 +54,8 @@ test('a listed checkout stands for its subdirectories and its linked worktrees, 
     git(shop, 'worktree', 'add', '-q', join(root, 'elsewhere'));
     git(shop, 'worktree', 'add', '-q', join(shop, '.claude/worktrees/bender'));
     configure({ Webshop: ['~/src/shop'] });
-    for (const cwd of [shop, dir('src/shop/lib/deep'), join(root, 'elsewhere'), join(shop, '.claude/worktrees/bender')]) assert.deepEqual(check(cwd), PASSES, cwd);
+    for (const cwd of [shop, dir('src/shop/lib/deep'), join(root, 'elsewhere'), join(shop, '.claude/worktrees/bender')])
+        assert.deepEqual(check(cwd), PASSES, cwd);
 });
 
 test('outside a repo the directory itself is matched, and one no workspace lists says how to add it', () => {
@@ -79,14 +80,17 @@ test('the most specific directory wins, in either order', () => {
     // Only the workspace that is found is asked for its room.
     const file = join(dir('.config/kronik'), 'config.json');
     const [all, one] = [{ dirs: ['~/code'] }, { dirs: ['~/code/inner'], room: 'one@conference.example.org' }];
-    for (const workspaces of [{ All: all, One: one }, { One: one, All: all }]) {
+    for (const workspaces of [
+        { All: all, One: one },
+        { One: one, All: all },
+    ]) {
         writeFileSync(file, JSON.stringify({ workspaces }));
         assert.deepEqual(check(inner), PASSES);
         assert.match(check(outer).stderr, /"All" has no "room"/);
     }
 });
 
-test("a worktree goes by its repo, not by the workspace that lists where the worktree is", () => {
+test('a worktree goes by its repo, not by the workspace that lists where the worktree is', () => {
     const own = repo('own');
     git(own, 'worktree', 'add', '-q', join(dir('trees'), 'own'));
     const file = join(dir('.config/kronik'), 'config.json');
@@ -169,7 +173,10 @@ test('a directory inside a checkout is refused, since the checkout is what count
 test('a directory inside a checkout counts for the repos in it, and is no mistake beside the checkout', () => {
     repo('outer');
     const api = repo('outer/client/api');
-    writeFileSync(join(home, '.config/kronik/config.json'), JSON.stringify({ workspaces: { Client: { dirs: ['~/outer/client'], room: 'c@conference.example.org' }, Outer: { dirs: ['~/outer'] } } }));
+    writeFileSync(
+        join(home, '.config/kronik/config.json'),
+        JSON.stringify({ workspaces: { Client: { dirs: ['~/outer/client'], room: 'c@conference.example.org' }, Outer: { dirs: ['~/outer'] } } }),
+    );
     assert.deepEqual(check(api), PASSES);
     // Nor is it one of another workspace: this fails only for want of a room.
     assert.doesNotMatch(check(join(home, 'outer')).stderr, /"dirs"/);
@@ -178,7 +185,10 @@ test('a directory inside a checkout counts for the repos in it, and is no mistak
 });
 
 test("a mistake among a workspace's dirs leaves its others working", () => {
-    writeFileSync(join(home, '.config/kronik/config.json'), JSON.stringify({ workspaces: { Shop: { dirs: ['~/notes/shop', 'notes'], room: 's@conference.example.org' }, Other: { dirs: ['~/notes'] } } }));
+    writeFileSync(
+        join(home, '.config/kronik/config.json'),
+        JSON.stringify({ workspaces: { Shop: { dirs: ['~/notes/shop', 'notes'], room: 's@conference.example.org' }, Other: { dirs: ['~/notes'] } } }),
+    );
     const { status, stderr } = check(dir('notes/shop'));
     assert.equal(status, 0, stderr);
     assert.match(stderr, /"dirs" of workspace "Shop"/);

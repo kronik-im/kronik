@@ -46,7 +46,8 @@ const CONVERSE_SKILL = 'converse-cli';
 export const KRONIK_SKILLS = fileURLToPath(new URL('../skills', import.meta.url));
 
 /** Every user-level skills dir of a harness, Crush's too, where they are by default. */
-export const defaultSkillDirs = (home: string): string[] => [...Object.values(HARNESSES).map((h) => `${h.dir}/skills`), SHARED, '.config/crush/skills'].map((d) => join(home, d));
+export const defaultSkillDirs = (home: string): string[] =>
+    [...Object.values(HARNESSES).map((h) => `${h.dir}/skills`), SHARED, '.config/crush/skills'].map((d) => join(home, d));
 
 /** The directory a harness keeps its config in. */
 export const configDirOf = (harness: Harness): string => HARNESSES[harness].config(process.env) || join(homedir(), HARNESSES[harness].dir);
@@ -76,7 +77,8 @@ const wasLinked = (link: string, name: string) => isLink(link) && !existsSync(li
 export const inConversePackage = (path: string): boolean => path.endsWith('/@converse/cli/skill');
 
 /** Whether a link leads to the skill of another installed converse than the one at `target`. */
-const toOtherConverse = (link: string, target: string) => isLink(link) && existsSync(link) && inConversePackage(realpathSync(link)) && realpathSync(link) !== target;
+const toOtherConverse = (link: string, target: string) =>
+    isLink(link) && existsSync(link) && inConversePackage(realpathSync(link)) && realpathSync(link) !== target;
 
 /** A path that an agent may have written, without what a terminal would act on. */
 export const printable = (path: string): string => path.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
@@ -110,7 +112,12 @@ export function installSkills(): { lines: string[]; problems: string[]; ok: bool
     const lines: string[] = [];
     const problems = new Set<string>(); // Harnesses share dirs, so one can come up twice.
     const installed = Object.keys(HARNESSES).filter(isHarness).filter(harnessInstalled);
-    if (!installed.length) lines.push(`Found no ${Object.values(HARNESSES).map((h) => h.name).join(', ')} to give Kronik's skills to. Run this again once you have one.`);
+    if (!installed.length)
+        lines.push(
+            `Found no ${Object.values(HARNESSES)
+                .map((h) => h.name)
+                .join(', ')} to give Kronik's skills to. Run this again once you have one.`,
+        );
     const converse = cliSkill();
     const skills: Skill[] = OURS.map((name) => ({ name, target: join(KRONIK_SKILLS, name), whose: "this Kronik's" }));
     if (converse) skills.push({ name: CONVERSE_SKILL, target: converse.dir, whose: "converse's", any: true });
@@ -123,7 +130,9 @@ export function installSkills(): { lines: string[]; problems: string[]; ok: bool
             try {
                 // A link that setup made and that is out of date doesn't count.
                 const stale = (p: string) => wasLinked(p, name) || (any && target && toOtherConverse(p, target));
-                const there = skillDirs(harness).map((d) => join(d, name)).filter((p) => lstatSync(p, { throwIfNoEntry: false }) && !stale(p));
+                const there = skillDirs(harness)
+                    .map((d) => join(d, name))
+                    .filter((p) => lstatSync(p, { throwIfNoEntry: false }) && !stale(p));
                 if (there.some((p) => (any ? existsSync(join(p, 'SKILL.md')) : existsSync(p) && realpathSync(p) === target))) continue;
                 if (!target) {
                     unfound = true;
@@ -142,8 +151,14 @@ export function installSkills(): { lines: string[]; problems: string[]; ok: bool
                 problems.add(`couldn't link the ${name} skill for ${HARNESSES[harness].name}: ${messageOf(e)}`);
             }
         }
-        if (linked.length) lines.push(`Linked the ${new Intl.ListFormat('en-GB').format(linked)} skill${linked.length > 1 ? 's' : ''} into ${own}, for ${HARNESSES[harness].name}.`);
+        if (linked.length)
+            lines.push(
+                `Linked the ${new Intl.ListFormat('en-GB').format(linked)} skill${linked.length > 1 ? 's' : ''} into ${own}, for ${HARNESSES[harness].name}.`,
+            );
     }
-    if (unfound && converse) lines.push(`Found no ${CONVERSE_SKILL} skill to link: ${converse.cli} isn't in a @converse/cli package that has one. Agents can use \`converse --help\` instead.`);
+    if (unfound && converse)
+        lines.push(
+            `Found no ${CONVERSE_SKILL} skill to link: ${converse.cli} isn't in a @converse/cli package that has one. Agents can use \`converse --help\` instead.`,
+        );
     return { lines, problems: [...problems], ok: installed.length > 0 && !problems.size && !unfound };
 }

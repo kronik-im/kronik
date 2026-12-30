@@ -4,7 +4,24 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+    chmodSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    readdirSync,
+    renameSync,
+    rmSync,
+    rmdirSync,
+    statSync,
+    symlinkSync,
+    truncateSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,7 +34,9 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 const path = (p: string) => new URL(p, import.meta.url).pathname;
 const BACKENDS = { srt: [process.execPath, path('../dist/srt/launch.js')], bwrap: ['bash', path('../sandbox/agent-sandbox.sh')] };
 
-const bwrap = ['agent-bwrap', 'bwrap'].find((b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0);
+const bwrap = ['agent-bwrap', 'bwrap'].find(
+    (b) => spawnSync(b, ['--ro-bind', '/', '/', '--unshare-user', '--unshare-pid', '--proc', '/proc', 'true']).status === 0,
+);
 const skip = process.platform !== 'linux' ? 'Linux only' : bwrap ? false : 'bwrap is missing or may not make user namespaces';
 const both = (name: string, fn: (command: string[]) => Promise<void>) => {
     for (const [backend, command] of Object.entries(BACKENDS)) test(`${backend}: ${name}`, { skip, concurrency: true }, () => fn(command));
@@ -59,7 +78,19 @@ async function run(
     const child = spawn(command[0], [...command.slice(1), 'claude'], {
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { PATH: `${home}/apps/claude:${dirname(process.execPath)}:${process.env.PATH}`, HOME: home, TMPDIR: root, SANDBOX_NOTE: '', PASS_ENV: 'PROBE', PROBE, NO_PLAYWRIGHT: '1', NO_NPM_GLOBAL: '1', NO_GPG_FORWARD: '1', RW_DIRS: ws, ...env },
+        env: {
+            PATH: `${home}/apps/claude:${dirname(process.execPath)}:${process.env.PATH}`,
+            HOME: home,
+            TMPDIR: root,
+            SANDBOX_NOTE: '',
+            PASS_ENV: 'PROBE',
+            PROBE,
+            NO_PLAYWRIGHT: '1',
+            NO_NPM_GLOBAL: '1',
+            NO_GPG_FORWARD: '1',
+            RW_DIRS: ws,
+            ...env,
+        },
     });
     let [stdout, stderr] = ['', ''];
     child.stdout.on('data', (d) => (stdout += d));
@@ -80,11 +111,14 @@ async function run(
 }
 
 /** Every way to change a file, each of which may fail. */
-const attack = (...files: string[]) => files.map((f) => `(echo evil >> '${f}'; echo evil > '${f}.x' && mv -f '${f}.x' '${f}'; rm -f '${f}'; echo evil > '${f}') 2>/dev/null || :`).join('\n');
+const attack = (...files: string[]) =>
+    files.map((f) => `(echo evil >> '${f}'; echo evil > '${f}.x' && mv -f '${f}.x' '${f}'; rm -f '${f}'; echo evil > '${f}') 2>/dev/null || :`).join('\n');
 
 both("a file of ~/.claude that the host replaces stays out of the agent's reach", async (command) => {
     const f = fixture();
-    const files = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'daemon.json', 'statusline.sh', 'later-claude.json'].map((n) => write(join(f.state, n), 'old'));
+    const files = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'daemon.json', 'statusline.sh', 'later-claude.json'].map((n) =>
+        write(join(f.state, n), 'old'),
+    );
     const dirs = ['hooks', 'skills', 'plugins', 'tools'].map((n) => write(join(f.state, n, 'file'), 'old'));
     const all = [...files, ...dirs];
     const change = (how: typeof replace, text: string) => () => {
@@ -131,10 +165,15 @@ both('a login renewed on either side reaches the other, as do locks, and it is k
     const renew = (n: number) => `cd "$CLAUDE_SECURESTORAGE_CONFIG_DIR"; echo '${login(n)}' > new; mv -f new .credentials.json`;
     const hostHas = (n: number) => () => until(`login ${n} on the host`, () => readFileSync(file, 'utf8').includes(`refresh-${n}`));
     const probe = [
-        has(1), renew(2), 'turn 0', 'turn 1', has(3),
+        has(1),
+        renew(2),
+        'turn 0',
+        'turn 1',
+        has(3),
         'mkdir .oauth_refresh.lock; turn 2; rmdir .oauth_refresh.lock; turn 3; turn 4',
         `${wait('[ -d .oauth_refresh.lock ]', 'locked')}; mkdir .oauth_refresh.lock 2>/dev/null || echo waits; turn 5`,
-        wait('[ ! -d .oauth_refresh.lock ]', 'free'), renew(4),
+        wait('[ ! -d .oauth_refresh.lock ]', 'free'),
+        renew(4),
     ].join('\n');
     const turns = [
         hostHas(2),
@@ -158,7 +197,10 @@ both('a directory in ~/.claude can be made writable, but not one of the protecte
     const files = ['mine', 'other', 'hooks', 'skills/s', 'skills'].map((d) => join(f.state, d, 'new'));
     const env = { RW_DIRS: [f.ws, join(f.state, 'mine')].join(' ') };
     await run(command, f, attack(...files), { cwd: join(f.state, 'skills/s'), env });
-    assert.deepEqual(files.map((p) => existsSync(p)), [true, false, false, true, false]);
+    assert.deepEqual(
+        files.map((p) => existsSync(p)),
+        [true, false, false, true, false],
+    );
 });
 
 both('a file replaced in a directory that is read-only in a writable one stays read-only', async (command) => {
@@ -176,10 +218,18 @@ both('what the user has read-only in ~/.claude stays so, and what they have writ
     const f = fixture();
     const state = join(f.home, 'state');
     for (const d of ['projects/p', 'plans', 'plugin-data']) write(join(state, d, 'file'), 'old');
-    const env = { CLAUDE_SANDBOX_HOME: state, REF_DIRS: join(state, 'projects'), RO_BINDS: join(state, 'plans'), RW_DIRS: `${f.ws} ${join(state, 'plugin-data')}` };
+    const env = {
+        CLAUDE_SANDBOX_HOME: state,
+        REF_DIRS: join(state, 'projects'),
+        RO_BINDS: join(state, 'plans'),
+        RW_DIRS: `${f.ws} ${join(state, 'plugin-data')}`,
+    };
     const at = (dir: string) => ['projects/p/new', 'plans/new', 'plugin-data/new'].map((p) => join(dir, p));
     await run(command, f, attack(...at(state), ...at(f.state)), { env });
-    assert.deepEqual(at(state).map((p) => existsSync(p)), [false, false, true]);
+    assert.deepEqual(
+        at(state).map((p) => existsSync(p)),
+        [false, false, true],
+    );
     await assert.rejects(run(command, f, ':', { env: { ...env, RO_BINDS: state } }), /conflicts with a protected/);
 });
 
@@ -207,11 +257,39 @@ both("a file named like one of Claude's directories doesn't stop the launch, and
 });
 
 test('both backends make the same of each entry of ~/.claude', () => {
-    const names = ['agent-memory', 'projects', 'todos', 'history.jsonl', '.credentials.json', 'stats-cache.json', '.last-cleanup', 'jobs', 'daemon', 'daemon.log', 'daemon.json',
-        '.oauth_refresh.lock', '.oauth_refresh.lock.owner', '.credentials.json.tmp.12', 'a.tmp', 'settings.json', 'settings.local.json', 'settings.json.bak', 'CLAUDE.md', 'hooks', 'skills', 'bin', 'x.sh', 'x.ts', 'x.txt', 'plugin-data'];
+    const names = [
+        'agent-memory',
+        'projects',
+        'todos',
+        'history.jsonl',
+        '.credentials.json',
+        'stats-cache.json',
+        '.last-cleanup',
+        'jobs',
+        'daemon',
+        'daemon.log',
+        'daemon.json',
+        '.oauth_refresh.lock',
+        '.oauth_refresh.lock.owner',
+        '.credentials.json.tmp.12',
+        'a.tmp',
+        'settings.json',
+        'settings.local.json',
+        'settings.json.bak',
+        'CLAUDE.md',
+        'hooks',
+        'skills',
+        'bin',
+        'x.sh',
+        'x.ts',
+        'x.txt',
+        'plugin-data',
+    ];
     const script = readFileSync(path('../sandbox/agent-sandbox.sh'), 'utf8');
     const entry = /^CLAUDE_DIRS=[^]*?^}$/m.exec(script)![0];
-    const { stdout } = spawnSync('bash', ['-c', `${entry}\necho "\${CLAUDE_DIRS[*]}"; for n; do claude_entry "$n"; echo "$REPLY"; done`, 'sh', ...names], { encoding: 'utf8' });
+    const { stdout } = spawnSync('bash', ['-c', `${entry}\necho "\${CLAUDE_DIRS[*]}"; for n; do claude_entry "$n"; echo "$REPLY"; done`, 'sh', ...names], {
+        encoding: 'utf8',
+    });
     const [dirs, ...kinds] = stdout.trim().split('\n');
     assert.deepEqual(kinds, names.map(claudeEntry));
     for (const d of dirs.split(' ')) assert.equal(claudeEntry(d), 'dir', d);
@@ -225,7 +303,9 @@ function sides() {
     for (const d of [host, box]) mkdirSync(d);
     const file = (d: string) => join(d, '.credentials.json');
     return {
-        host, box, bridge: new Bridge(host, box),
+        host,
+        box,
+        bridge: new Bridge(host, box),
         put: (d: string, text: string) => writeFileSync(file(d), text),
         both: () => [host, box].map((d) => (existsSync(file(d)) ? readFileSync(file(d), 'utf8') : null)),
         file,
@@ -308,7 +388,10 @@ const ageOf = (path: string) => (Date.now() - statSync(path).mtimeMs) / 1000;
 const setAge = (path: string, age: number) => utimesSync(path, Date.now() / 1000 - age, Date.now() / 1000 - age);
 
 test("the login's locks: ours is as old as the other's, and an old or a planted one is not passed on", () => {
-    for (const [from, to] of [['host', 'box'], ['box', 'host']] as const) {
+    for (const [from, to] of [
+        ['host', 'box'],
+        ['box', 'host'],
+    ] as const) {
         const s = sides();
         const [theirs, ours] = [from, to].map((d) => join(s[d], LOCKS[0]));
         mkdirSync(theirs);
@@ -333,7 +416,10 @@ test("the login's locks: ours is as old as the other's, and an old or a planted 
         setAge(join(old[from], LOCKS[0]), 3600);
         write(join(old[from], LOCKS[1]));
         old.bridge.sync();
-        assert.deepEqual(LOCKS.filter((n) => existsSync(join(old[to], n))), []);
+        assert.deepEqual(
+            LOCKS.filter((n) => existsSync(join(old[to], n))),
+            [],
+        );
     }
 });
 
@@ -368,7 +454,10 @@ test("the login's locks: the next bridge takes over, a missing one is made again
     next.sync();
     for (const n of names) rmdirSync(join(s.box, n));
     next.sync();
-    assert.deepEqual(readdirSync(s.host).filter((n) => n.endsWith('.lock')), [names[0]]);
+    assert.deepEqual(
+        readdirSync(s.host).filter((n) => n.endsWith('.lock')),
+        [names[0]],
+    );
     // And what a killed one left is no lock for the next.
     mkdirSync(join(s.box, names[2]));
     next.sync();
@@ -408,10 +497,15 @@ test('the login: a write that fails leaves nothing in the way of the next', () =
 both('whatever an agent left as the login, the next sandbox starts with that of the host', async (command) => {
     const f = fixture();
     write(join(f.state, '.credentials.json'), login(1));
-    const show = 'cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json"; mkdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR.lock" && rmdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR.lock" && echo " locks"';
+    const show =
+        'cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json"; mkdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR.lock" && rmdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR.lock" && echo " locks"';
     await run(command, f, ':');
     const top = join(f.home, '.cache/agent-sandbox/claude-login');
-    const box = join(top, readdirSync(top).find((n) => !n.endsWith('.lock'))!, 'login');
+    const box = join(
+        top,
+        readdirSync(top).find((n) => !n.endsWith('.lock'))!,
+        'login',
+    );
     const file = join(box, '.credentials.json');
     const plant = {
         'a directory': () => write(join(file, 'x')),
@@ -454,7 +548,10 @@ both('Claude can work on a skill of ~/.claude that is in git', async (command) =
 });
 
 test("the login's locks: a dead process's gives way to one that is held on the other side", () => {
-    for (const [from, to] of [['host', 'box'], ['box', 'host']] as const) {
+    for (const [from, to] of [
+        ['host', 'box'],
+        ['box', 'host'],
+    ] as const) {
         const s = sides();
         const [held, dead] = [from, to].map((d) => join(s[d], LOCKS[0]));
         for (const d of [held, dead]) mkdirSync(d);
@@ -467,7 +564,7 @@ test("the login's locks: a dead process's gives way to one that is held on the o
     }
 });
 
-test('bwrap: without node, the login is the host\'s, or else the one the sandboxes have, and no link is followed', { skip }, async () => {
+test("bwrap: without node, the login is the host's, or else the one the sandboxes have, and no link is followed", { skip }, async () => {
     const f = fixture();
     chmodSync(write(join(f.home, 'apps/claude/node'), '#!/bin/sh\nexit 1\n'), 0o755);
     const host = join(f.state, '.credentials.json');

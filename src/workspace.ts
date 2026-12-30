@@ -12,7 +12,19 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as herdr from './herdr.js';
-import { addToWorkspace, configFile, entryOf, expandHome, readRecords, recordFile, removeRecord, workspaceSettings, writeState, type Config, type WorkspaceSettings } from './config.js';
+import {
+    addToWorkspace,
+    configFile,
+    entryOf,
+    expandHome,
+    readRecords,
+    recordFile,
+    removeRecord,
+    workspaceSettings,
+    writeState,
+    type Config,
+    type WorkspaceSettings,
+} from './config.js';
 import { isStrings } from './json.js';
 import { checkoutOf, under } from './paths.js';
 
@@ -146,7 +158,8 @@ function findDir(config: Config, project: string): { found: Listed | null; exact
     const listed = all.flatMap((d) => d.listed);
     const [found = null, ...others] = listed.filter(({ dir }) => under(project, [dir])).sort((a, b) => b.dir.length - a.dir.length);
     const other = others.find((o) => o.dir === found?.dir && o.key !== found.key);
-    if (found && other) throw new Error(`the workspaces "${found.key}" and "${other.key}" both list ${found.dir} in "dirs" in ${configFile()}; take it out of one`);
+    if (found && other)
+        throw new Error(`the workspaces "${found.key}" and "${other.key}" both list ${found.dir} in "dirs" in ${configFile()}; take it out of one`);
     // A checkout goes by its top, so a directory inside it, or a linked worktree, doesn't count for it.
     // Where the checkout is listed too, it is there for the repos in it.
     const exact = found?.dir === project;
@@ -154,7 +167,10 @@ function findDir(config: Config, project: string): { found: Listed | null; exact
     return {
         found,
         exact,
-        problems: [...all.flatMap((d) => d.malformed), ...inside.map(({ key, dir }) => ({ key, text: `${dirsIn(key)} has ${dir}, which is part of ${project}; list that instead` }))],
+        problems: [
+            ...all.flatMap((d) => d.malformed),
+            ...inside.map(({ key, dir }) => ({ key, text: `${dirsIn(key)} has ${dir}, which is part of ${project}; list that instead` })),
+        ],
     };
 }
 
@@ -178,7 +194,8 @@ export function keyHere(config: Config): { key: string; exact: boolean; problems
 /** As {@link keyHere}, for writing to that entry: throws too when another workspace might be the one meant. */
 export function sureKeyHere(config: Config): string {
     const { key, exact, problems } = keyHere(config);
-    if (problems.length && !exact) throw new Error(`"${key}" may not be the workspace meant here: ${problems.join('. Also, ')}. Fix that first, or name the workspace to set up`);
+    if (problems.length && !exact)
+        throw new Error(`"${key}" may not be the workspace meant here: ${problems.join('. Also, ')}. Fix that first, or name the workspace to set up`);
     return key;
 }
 
@@ -232,13 +249,18 @@ export function planDir(config: Config, key: string, cwd = process.cwd()): DirPl
     const dir = checkoutOf(real(cwd));
     if (!dir) {
         if (own.listed.length) return { add: null, problems: [] };
-        return { add: null, problems: [], hint: `"${key}" lists no directories yet. For agents in a plain terminal, run "kronik setup" with its name in its repo, or add "dirs" to its entry in ${configFile()}.` };
+        return {
+            add: null,
+            problems: [],
+            hint: `"${key}" lists no directories yet. For agents in a plain terminal, run "kronik setup" with its name in its repo, or add "dirs" to its entry in ${configFile()}.`,
+        };
     }
     const { found, problems } = findDir(config, dir);
     // Its own may have a directory in this repo: that is right once the repo is added.
     const texts = problems.filter((p) => p.key !== key).map((p) => p.text);
     if (found?.key === key) return { add: null, problems: texts };
-    if (found?.dir === dir) return { add: null, problems: [...texts, `${dir} was not added to "${key}", as the workspace "${found.key}" lists it in ${configFile()}`] };
+    if (found?.dir === dir)
+        return { add: null, problems: [...texts, `${dir} was not added to "${key}", as the workspace "${found.key}" lists it in ${configFile()}`] };
     return { add: dir, problems: texts };
 }
 

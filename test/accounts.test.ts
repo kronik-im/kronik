@@ -51,7 +51,21 @@ script(
     else fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { assignAccount, assignRunning, accountOfPane, freePanes, holdAccount, noteExited, pickAccount, reserveAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError, startInPane } = await import('../dist/accounts.js');
+const {
+    assignAccount,
+    assignRunning,
+    accountOfPane,
+    freePanes,
+    holdAccount,
+    noteExited,
+    pickAccount,
+    reserveAccount,
+    withLock,
+    GRACE_MS,
+    AccountBusyError,
+    NoAccountError,
+    startInPane,
+} = await import('../dist/accounts.js');
 const { accountNamed, allAgents, agentForPane, paneForAccount } = await import('../dist/agents.js');
 const { writeState, recordFile, readRecords } = await import('../dist/config.js');
 const { nameList, planNames } = await import('../dist/names.js');
@@ -61,7 +75,17 @@ const { userAccount } = await import('../dist/account-files.js');
 const setAccounts = (nicks: Record<string, string | null | undefined>) => {
     const list = Object.entries(nicks).map(([name, nick]) => {
         const config = join(root, `${name}.json`);
-        writeFileSync(config, JSON.stringify({ jid: `${name}@x.org`, nick, mode: 'bot', password: 'kept', policy: { rooms: [name.startsWith('other') ? 'other@c.x.org' : 'r@c.x.org'] } }), { mode: 0o600 });
+        writeFileSync(
+            config,
+            JSON.stringify({
+                jid: `${name}@x.org`,
+                nick,
+                mode: 'bot',
+                password: 'kept',
+                policy: { rooms: [name.startsWith('other') ? 'other@c.x.org' : 'r@c.x.org'] },
+            }),
+            { mode: 0o600 },
+        );
         return { name, config, jid: `${name}@x.org` };
     });
     writeFileSync(listed, JSON.stringify(list));
@@ -72,7 +96,10 @@ const setWorld = (tabs: (readonly [id: string, label: string, agent?: string | n
     writeFileSync(
         worldFile,
         JSON.stringify({
-            workspaces: [{ workspace_id: 'w1', label: 'Test' }, { workspace_id: 'w2', label: 'Other' }],
+            workspaces: [
+                { workspace_id: 'w1', label: 'Test' },
+                { workspace_id: 'w2', label: 'Other' },
+            ],
             tabs: tabs.map(([tab_id, label]) => ({ tab_id, label, workspace_id: tab_id.split(':')[0] })),
             panes: tabs.map(([tab_id, , agent]) => ({ pane_id: `${tab_id}p`, tab_id, workspace_id: tab_id.split(':')[0], agent: agent ?? null })),
             busy,
@@ -91,7 +118,10 @@ beforeEach(() => {
 const given = () => Object.fromEntries(readRecords<{ account: string }>('agents').map(([id, r]) => [id, r?.account]));
 
 test('an agent in a tab with any title gets an account, which no title changes', () => {
-    setWorld([['w1:t1', 'support', 'claude'], ['w2:t1', 'not set up', 'claude']]);
+    setWorld([
+        ['w1:t1', 'support', 'claude'],
+        ['w2:t1', 'not set up', 'claude'],
+    ]);
     assert.deepEqual(assignRunning(), []);
     assert.deepEqual(given(), { 'w1:t1p': 'test-tab-1' });
     for (const label of ['2. gizmo', 'gizmo: x', '', '7']) {
@@ -120,7 +150,10 @@ test('agents that start at the same time get different accounts', async () => {
     setWorld(Array.from({ length: n }, (_, i) => [`w1:t${i}`, 'x']));
     const run = (i: number) =>
         new Promise((resolve, reject) => {
-            const child = spawn(process.execPath, [kronik, 'account'], { env: { ...process.env, HERDR_PANE_ID: `w1:t${i}p` }, stdio: ['ignore', 'pipe', 'inherit'] });
+            const child = spawn(process.execPath, [kronik, 'account'], {
+                env: { ...process.env, HERDR_PANE_ID: `w1:t${i}p` },
+                stdio: ['ignore', 'pipe', 'inherit'],
+            });
             let out = '';
             child.stdout.on('data', (d) => (out += d));
             child.on('close', (code) => (code ? reject(new Error(`exit ${code}`)) : resolve(out.trim())));
@@ -133,13 +166,19 @@ test('agents that start at the same time get different accounts', async () => {
 test('the lock of a process that died is taken over, and a live one is waited for', () => {
     const dead = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
     writeFileSync(join(state, 'tabs.lock'), String(dead));
-    assert.equal(withLock(() => 'in', { wait: 2000 }), 'in');
+    assert.equal(
+        withLock(() => 'in', { wait: 2000 }),
+        'in',
+    );
     writeFileSync(join(state, 'tabs.lock'), String(process.ppid));
     assert.throws(() => withLock(() => 'in', { wait: 100 }), new RegExp(`pid ${process.ppid}\\) keeps`));
 });
 
 test('an account stays with its tab when the agent restarts, and is free once the tab closes', () => {
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+    ]);
     assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-tab-1');
     assert.equal(assignAccount('w1:t2p', { ws, accounts }), 'test-tab-2');
     assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-tab-1');
@@ -151,7 +190,11 @@ test('an account stays with its tab when the agent restarts, and is free once th
 test('with none free, the account of the tab longest without an agent is taken, never one in use', () => {
     const now = Date.now();
     const later = now + GRACE_MS + 10;
-    const world: Parameters<typeof setWorld>[0] = [['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']];
+    const world: Parameters<typeof setWorld>[0] = [
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+        ['w1:t3', 'c'],
+    ];
     setWorld(world);
     assignAccount('w1:t1p', { ws, accounts, now: now + 5 });
     assignAccount('w1:t2p', { ws, accounts, now });
@@ -159,7 +202,11 @@ test('with none free, the account of the tab longest without an agent is taken, 
     assert.equal(assignAccount('w1:t3p', { ws, accounts, now: later }), 'test-tab-2');
     assert.deepEqual(given(), { 'w1:t1p': 'test-tab-1', 'w1:t3p': 'test-tab-2' });
 
-    setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'b'], ['w1:t3', 'c', 'codex']]);
+    setWorld([
+        ['w1:t1', 'a', 'claude'],
+        ['w1:t2', 'b'],
+        ['w1:t3', 'c', 'codex'],
+    ]);
     assert.throws(() => assignAccount('w1:t2p', { ws, accounts, now: later * 2 }), /each of the 2 XMPP accounts of "Test" has a running agent/);
     // An agent its launcher hides from Herdr: its run goes on, and its pane is busy.
     setWorld(world, ['w1:t1p']);
@@ -168,7 +215,11 @@ test('with none free, the account of the tab longest without an agent is taken, 
 });
 
 test('the account of an agent that exited is free at once, and that of one that starts there again is kept', () => {
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+        ['w1:t3', 'c'],
+    ]);
     assignAccount('w1:t1p', { ws, accounts });
     assignAccount('w1:t2p', { ws, accounts });
     noteExited('w1:t2p');
@@ -184,7 +235,10 @@ test('the account of an agent that exited is free at once, and that of one that 
 });
 
 test('a tab that lost its account to another gets a new one, and a late release leaves a later start alone', () => {
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+    ]);
     const now = Date.now();
     assignAccount('w1:t1p', { ws, accounts, now });
     noteExited('w1:t1p', { startedAt: now - 1 });
@@ -206,18 +260,28 @@ test('a tab that lost its account to another gets a new one, and a late release 
 });
 
 test('the account of a tab that closed is free at once, though Herdr sent no event, and goes first', () => {
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+    ]);
     const now = Date.now();
     assignAccount('w1:t1p', { ws, accounts, now: 1 });
     assignAccount('w1:t2p', { ws, accounts, now });
-    setWorld([['w1:t1', 'a'], ['w1:t3', 'c']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t3', 'c'],
+    ]);
     assert.equal(assignAccount('w1:t3p', { ws, accounts, now }), 'test-tab-2', "not that of an open tab, though it's unused longer");
     assert.deepEqual(given(), { 'w1:t1p': 'test-tab-1', 'w1:t3p': 'test-tab-2' });
 });
 
 test('with none free, the error says when an agent is only starting', () => {
     const now = Date.now();
-    setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'gizmo: PR 2'], ['w1:t3', 'c']]);
+    setWorld([
+        ['w1:t1', 'a', 'claude'],
+        ['w1:t2', 'gizmo: PR 2'],
+        ['w1:t3', 'c'],
+    ]);
     assignAccount('w1:t1p', { ws, accounts, now });
     const held = reserveAccount({ ws, accounts });
     const refused = () => {
@@ -232,7 +296,11 @@ test('with none free, the error says when an agent is only starting', () => {
     held.give('w1:t2p');
     assert.equal(refused(), 'no XMPP account of "Test" is free: an agent just started in "gizmo: PR 2"; try again in two minutes');
     // Once Herdr shows it, waiting won't help, however recent its start.
-    setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'gizmo: PR 2', 'claude'], ['w1:t3', 'c']]);
+    setWorld([
+        ['w1:t1', 'a', 'claude'],
+        ['w1:t2', 'gizmo: PR 2', 'claude'],
+        ['w1:t3', 'c'],
+    ]);
     assert.match(refused(), /each of the 2 XMPP accounts of "Test" has a running agent/);
 });
 
@@ -259,7 +327,8 @@ test("kronik's own names keep the rules, and others must", () => {
         }
         return row[b.length];
     };
-    for (const [i, a] of names.entries()) for (const b of names.slice(i + 1)) assert.ok(distance(a, b) > 1 && !a.startsWith(b) && !b.startsWith(a), `${a} and ${b} are alike`);
+    for (const [i, a] of names.entries())
+        for (const b of names.slice(i + 1)) assert.ok(distance(a, b) > 1 && !a.startsWith(b) && !b.startsWith(a), `${a} and ${b} are alike`);
     for (const bad of ['a b', 'x@y', 'a/b', "it's", 'Bender', 'al', 'farTooLong', 'tab-1', 7]) {
         assert.throws(() => nameList({ names: ['gizmo', bad] }), /3 to 8 letters/, String(bad));
     }
@@ -269,19 +338,33 @@ test("kronik's own names keep the rules, and others must", () => {
 
 test("an account of the user's own in the agents' room is not an agent's", () => {
     accounts = setAccounts({ 'test-admin': 'admin', 'test-yoda': 'yoda', 'test-tab-2': 'gizmo', 'test-groot': 'groot' });
-    const mode = (i: number, mode: string) => writeFileSync(accounts[i].config, JSON.stringify({ ...JSON.parse(readFileSync(accounts[i].config, 'utf8')), mode }));
+    const mode = (i: number, mode: string) =>
+        writeFileSync(accounts[i].config, JSON.stringify({ ...JSON.parse(readFileSync(accounts[i].config, 'utf8')), mode }));
     mode(0, 'as_user');
     writeFileSync(accounts[3].config, 'not json');
     assert.deepEqual(agentAccounts(ws, accounts), ['test-tab-2', 'test-yoda']);
 
     // Nor is it ever given out, found by name, or taken for an agent's when it is the user's.
-    setWorld([['w1:t1', 'x', 'claude'], ['w1:t2', 'x', 'claude'], ['w1:t3', 'x', 'claude']]);
-    assert.deepEqual([1, 2].map((n) => assignAccount(`w1:t${n}p`, { ws, accounts })), ['test-tab-2', 'test-yoda']);
+    setWorld([
+        ['w1:t1', 'x', 'claude'],
+        ['w1:t2', 'x', 'claude'],
+        ['w1:t3', 'x', 'claude'],
+    ]);
+    assert.deepEqual(
+        [1, 2].map((n) => assignAccount(`w1:t${n}p`, { ws, accounts })),
+        ['test-tab-2', 'test-yoda'],
+    );
     assert.throws(() => assignAccount('w1:t3p', { ws, accounts }), NoAccountError);
-    assert.deepEqual(['yoda', 'gizmo'].map((name) => accountNamed(name, { ws, accounts })), ['test-yoda', 'test-tab-2']);
+    assert.deepEqual(
+        ['yoda', 'gizmo'].map((name) => accountNamed(name, { ws, accounts })),
+        ['test-yoda', 'test-tab-2'],
+    );
     // Any other may be the name in the config that can't be read.
     assert.throws(() => accountNamed('groot', { ws, accounts }), /test-groot is not valid JSON/);
-    assert.deepEqual(['admin', 'nobody'].map((name) => accountNamed(name, { ws, accounts: accounts.slice(0, 3) })), [null, null]);
+    assert.deepEqual(
+        ['admin', 'nobody'].map((name) => accountNamed(name, { ws, accounts: accounts.slice(0, 3) })),
+        [null, null],
+    );
     assert.equal(userAccount('test-admin', accounts, { workspaces: { Test: { room: 'r@c.x.org' } } }).name, 'test-admin');
     assert.throws(() => userAccount('test-yoda', accounts, { workspaces: { Test: { room: 'r@c.x.org' } } }), /is an agent's account/);
 });
@@ -301,25 +384,34 @@ test("a pane's agent gets no other name while its account's config can't be read
 });
 
 test("a workspace's agents are the accounts in its room, by nick, whatever the accounts are called", () => {
-    const config = { workspaces: { Test: { room: 'R@c.x.org ' }, Other: { room: 'other@c.x.org' }, None: {} }, names: ['bender', 'gizmo', 'kitt', 'yoda', 'groot', 'sagan'] };
+    const config = {
+        workspaces: { Test: { room: 'R@c.x.org ' }, Other: { room: 'other@c.x.org' }, None: {} },
+        names: ['bender', 'gizmo', 'kitt', 'yoda', 'groot', 'sagan'],
+    };
     accounts = setAccounts({ me: 'groot', yoda: 'yoda', 'test-old': 'kitt', 'other-one': 'kitt' });
     writeFileSync(accounts[0].config, JSON.stringify({ jid: 'Bender@x.org', mode: 'as_user', nick: 'groot', policy: { rooms: ['r@c.x.org'] } }));
     accounts[0].jid = 'Bender@x.org';
     const { agents, free } = planNames(config, accounts, (a) => ({ me: 'groot', yoda: 'yoda' })[a] ?? 'kitt');
-    assert.deepEqual(agents.map((a) => [a.workspace, a.account, a.name, a.shared]), [
-        ['Test', 'test-old', 'kitt', true],
-        ['Test', 'yoda', 'yoda', false],
-        ['Other', 'other-one', 'kitt', true],
-    ]);
+    assert.deepEqual(
+        agents.map((a) => [a.workspace, a.account, a.name, a.shared]),
+        [
+            ['Test', 'test-old', 'kitt', true],
+            ['Test', 'yoda', 'yoda', false],
+            ['Other', 'other-one', 'kitt', true],
+        ],
+    );
     // Not bender, whose JID a new account would get, nor a name anyone goes by.
     assert.deepEqual(free, ['gizmo', 'sagan']);
 });
 
-test('an account in the room whose mode or nick is not an agent\'s is none, and a workspace without a room says so', () => {
+test("an account in the room whose mode or nick is not an agent's is none, and a workspace without a room says so", () => {
     accounts = setAccounts({ one: 'tab-1', two: undefined, three: 'yoda' });
     writeFileSync(accounts[2].config, JSON.stringify({ nick: 'yoda', policy: { rooms: ['r@c.x.org'] } }));
     assert.deepEqual(agentAccounts(ws, accounts), []);
-    assert.deepEqual(accounts.map((a) => accountRole(ws, a.name, accounts)), ['unset', 'unset', 'unset']);
+    assert.deepEqual(
+        accounts.map((a) => accountRole(ws, a.name, accounts)),
+        ['unset', 'unset', 'unset'],
+    );
     setWorld([['w1:t1', 'x']]);
     assert.throws(() => assignAccount('w1:t1p', { ws: { label: 'Test', room: null }, accounts }), /"Test" has no "room" in .*config\.json/);
 });
@@ -345,14 +437,22 @@ test('an agent whose account loses its nick is reported, and gets no other', () 
     }
     writeState(recordFile('agents', 'w1:t1p'), record);
     writeFileSync(accounts[0].config, good);
-    assert.deepEqual(allAgents({ accounts }).map((a) => a.nick), ['bender']);
+    assert.deepEqual(
+        allAgents({ accounts }).map((a) => a.nick),
+        ['bender'],
+    );
 });
 
 test('kronik names lists the agents of each workspace', () => {
     accounts = setAccounts({ yoda: 'yoda', 'test-tab-1': 'bender', kitt: 'kitt', 'other-kitt': 'kitt' });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'r@c.x.org' }, Other: { room: 'other@c.x.org' }, New: { room: 'new@c.x.org' } } }));
+    writeFileSync(
+        join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
+        JSON.stringify({ workspaces: { Test: { room: 'r@c.x.org' }, Other: { room: 'other@c.x.org' }, New: { room: 'new@c.x.org' } } }),
+    );
     const out = execFileSync(process.execPath, [kronik, 'names'], { encoding: 'utf8' });
-    assert.equal(out, `Test  r@c.x.org
+    assert.equal(
+        out,
+        `Test  r@c.x.org
   bender    test-tab-1@x.org  (the converse account test-tab-1)
   kitt      kitt@x.org  (another account has that name too)
   yoda      yoda@x.org
@@ -362,12 +462,14 @@ Other  other@c.x.org
 
 New  new@c.x.org
   no agents
-`);
+`,
+    );
 });
 
 test('kronik rename and name use the agent name, whatever the title was', () => {
     setWorld([['w1:t1', '4. old', 'claude']]);
-    const run = (...args: string[]) => execFileSync(process.execPath, [kronik, ...args], { env: { ...process.env, HERDR_PANE_ID: 'w1:t1p' }, encoding: 'utf8' }).trim();
+    const run = (...args: string[]) =>
+        execFileSync(process.execPath, [kronik, ...args], { env: { ...process.env, HERDR_PANE_ID: 'w1:t1p' }, encoding: 'utf8' }).trim();
     assert.equal(run('name'), 'bender');
     assert.equal(run('rename', 'PR 7'), 'Renamed tab to "bender: PR 7"');
     assert.equal(run('rename', 'PR 8'), 'Renamed tab to "bender: PR 8"');
@@ -379,14 +481,26 @@ test('one account can be asked for, and is refused while an agent uses it', () =
     const only = 'test-tab-2';
     const now = Date.now();
     const later = now + 2 * GRACE_MS;
-    setWorld([['w1:t1', 'a', 'claude'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
+    setWorld([
+        ['w1:t1', 'a', 'claude'],
+        ['w1:t2', 'b'],
+        ['w1:t3', 'c'],
+    ]);
     assert.equal(assignAccount('w1:t2p', { ws, accounts, only, now }), only, 'not the lowest free one');
     assert.throws(() => assignAccount('w1:t3p', { ws, accounts, only, now }), AccountBusyError);
     assert.equal(assignAccount('w1:t3p', { ws, accounts, only, now: later }), only, 'the agent in tab 2 has gone');
     assert.equal(accountOfPane('w1:t2p', ws, accounts), null);
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c', 'claude']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+        ['w1:t3', 'c', 'claude'],
+    ]);
     assert.throws(() => assignAccount('w1:t2p', { ws, accounts, only, now: later * 2 }), AccountBusyError);
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b'], ['w1:t3', 'c']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+        ['w1:t3', 'c'],
+    ]);
     assert.equal(assignAccount('w1:t3p', { ws, accounts, only }), only);
     assert.throws(() => assignAccount('w1:t2p', { ws, accounts, only }), AccountBusyError, 'an agent is starting there');
     noteExited('w1:t3p');
@@ -395,7 +509,10 @@ test('one account can be asked for, and is refused while an agent uses it', () =
 
 test("a start in a pane a handoff launched keeps the handoff's time, so it can say that it failed", () => {
     const accounts = setAccounts({ 'test-tab-1': 'bender', 'test-tab-2': 'gizmo' });
-    setWorld([['w1:t1', 'a'], ['w1:t2', 'b']]);
+    setWorld([
+        ['w1:t1', 'a'],
+        ['w1:t2', 'b'],
+    ]);
     const startedAt = Date.now() - 5000;
     const only = assignAccount('w1:t1p', { ws, accounts, now: startedAt });
     writeState(recordFile('runs', only), { since: startedAt, pane: 'w1:t1p', tab: 'w1:t1' });

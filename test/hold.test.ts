@@ -104,7 +104,11 @@ test('messages are held and dropped when their file cannot be written', async (c
     const t = setUp({ [ROOM]: notJoined, [OTHER]: () => people('bender') }, { maxTries: 1 });
     const ids = ['1a', '1b', '1c'];
     await Promise.all(ids.map((id) => t.hold.add('unsaved', msg(id, 'bender', OTHER))));
-    assert.deepEqual(t.judged, ids.map((id) => `${id} here`), 'none waits for a next try');
+    assert.deepEqual(
+        t.judged,
+        ids.map((id) => `${id} here`),
+        'none waits for a next try',
+    );
     assert.equal(t.lookups.length, 1);
     await t.hold.add('unsaved', msg('2'));
     await until(() => !t.hold.has('unsaved', '2'));

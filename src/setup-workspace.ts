@@ -11,9 +11,35 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { LINUX_ONLY, OFF_EVERYWHERE, addToWorkspace, addWorkspace, checkWorkspaces, configFile, entryOf, launcherOf, loadConfig, workspacesOf, type Config } from './config.js';
+import {
+    LINUX_ONLY,
+    OFF_EVERYWHERE,
+    addToWorkspace,
+    addWorkspace,
+    checkWorkspaces,
+    configFile,
+    entryOf,
+    launcherOf,
+    loadConfig,
+    workspacesOf,
+    type Config,
+} from './config.js';
 import { notSetUp, planDir, sureKeyHere, workspaceConfig } from './workspace.js';
-import { BARE_JID, SetupUsageError, accountShape, completeAccount, completeSpec, domainOf, hasPassword, norm, readObject, save, specShape, userAccount, type AccountFile } from './account-files.js';
+import {
+    BARE_JID,
+    SetupUsageError,
+    accountShape,
+    completeAccount,
+    completeSpec,
+    domainOf,
+    hasPassword,
+    norm,
+    readObject,
+    save,
+    specShape,
+    userAccount,
+    type AccountFile,
+} from './account-files.js';
 import { planNames, takeName } from './names.js';
 import { paneOfAccount, unfinishedAccounts } from './accounts.js';
 import { accountSetting, finishAccounts, makersFor, markUnfinished } from './new-accounts.js';
@@ -104,10 +130,14 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
     if (Object.hasOwn(config.workspaces, key) && !has) checkRoom(key, ws, listed, planned);
     // An option is kept in the config, for the accounts made later.
     const kept: Record<string, string> = has ? {} : { room };
-    for (const [option, setting, value] of [['--as', 'owner_account', as], ['--invites-as', 'invite_account', invitesAs]] as const) {
+    for (const [option, setting, value] of [
+        ['--as', 'owner_account', as],
+        ['--invites-as', 'invite_account', invitesAs],
+    ] as const) {
         const has = accountSetting(config, key, setting);
         if (value === undefined || value === has) continue;
-        if (has !== undefined) throw new Error(`"${key}" has the "${setting}" "${has}" in ${configFile()}, not "${value}"; change it there, or leave out ${option}`);
+        if (has !== undefined)
+            throw new Error(`"${key}" has the "${setting}" "${has}" in ${configFile()}, not "${value}"; change it there, or leave out ${option}`);
         userAccount(value, listed, planned);
         kept[setting] = value;
     }
@@ -123,10 +153,14 @@ function plan({ workspace, room, agents: count, as, invitesAs, owner, domain, we
         const role = converse.accountRole(ws, a.name, listed);
         if (role) readObject(a.config, accountShape); // Or say what is wrong with it.
         if (users.includes(a.name) || role !== 'unset') continue;
-        notes.push(`no agent uses ${a.name}, though it is for ${room}; if it is meant for one, set "mode" to "bot" and "nick" to a name of 3 to 8 letters, a to z, in ${a.config}`);
+        notes.push(
+            `no agent uses ${a.name}, though it is for ${room}; if it is meant for one, set "mode" to "bot" and "nick" to a name of 3 to 8 letters, a to z, in ${a.config}`,
+        );
     }
     const { agents, free } = planNames(planned, listed, (name) => converse.accountConfig(name, listed)?.nick);
-    notes.push(...agents.filter((a) => a.shared).map((a) => `${a.account} shares the name "${a.name}" with another account, so messages may reach the wrong one`));
+    notes.push(
+        ...agents.filter((a) => a.shared).map((a) => `${a.account} shares the name "${a.name}" with another account, so messages may reach the wrong one`),
+    );
     const named = new Map(agents.map((a) => [a.account, a.name]));
     // All there are, also past --agents: a members-only room would shut them out.
     const names = converse.agentAccounts(ws, listed);
@@ -334,12 +368,15 @@ export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
     }
 
     if (unsure.length) {
-        problems.push(`found no password for ${unsure.join(', ')}, which is fine if your keyring is locked. One that isn't registered yet needs: converse accounts register --account <name>`);
+        problems.push(
+            `found no password for ${unsure.join(', ')}, which is fine if your keyring is locked. One that isn't registered yet needs: converse accounts register --account <name>`,
+        );
     }
 
     const { restarted, left } = restartDaemons(p.accounts, changed);
     if (restarted.length) lines.push(`Restarted the converse daemons of ${restarted.join(', ')}, to read their configs.`);
-    if (!lines.length && ok && !byHand.length && !unsure.length) lines.push(`${left.length ? 'Nothing to write' : 'Nothing to change'}: "${p.key}", its ${p.accounts.length} accounts and ${p.room} are set up.`);
+    if (!lines.length && ok && !byHand.length && !unsure.length)
+        lines.push(`${left.length ? 'Nothing to write' : 'Nothing to change'}: "${p.key}", its ${p.accounts.length} accounts and ${p.room} are set up.`);
     const there = p.accounts.filter((a) => a.raw && !a.added.length).length;
     if (there && lines.length && there < p.accounts.length) lines.push(`${there} of the ${p.accounts.length} account configs were there already.`);
 
@@ -349,7 +386,10 @@ export async function setupWorkspace(opts: SetupOptions): Promise<SetupReport> {
         lines.push(...left.map((n) => `  converse daemon stop --account ${n}`));
     }
     if (byHand.length) {
-        lines.push('', 'No agent gets these accounts until they are registered. Fix what is wrong and run this again, or register each by hand, with an invite if the server wants one, and then run this again:');
+        lines.push(
+            '',
+            'No agent gets these accounts until they are registered. Fix what is wrong and run this again, or register each by hand, with an invite if the server wants one, and then run this again:',
+        );
         lines.push(...byHand.map((n) => `  converse accounts register --account ${n}`));
     }
     return { lines, problems, ok };
@@ -360,16 +400,23 @@ export function sandboxLines(r: SandboxSetup): string[] {
     if (r.unsupported) {
         if (r.launcher) return [`${LINUX_ONLY}. The handed off agents of "${r.workspace}" start with its launcher, ${r.launcher}.`];
         if (!r.unsupported.wanted) return [`${LINUX_ONLY}, so the handed off agents of "${r.workspace}" start without one.`];
-        return [`${LINUX_ONLY}, and ${r.file} asks for it, so no agent handed off in "${r.workspace}" will start. Set "sandbox": false in its entry there to start them without one. ${OFF_EVERYWHERE}.`];
+        return [
+            `${LINUX_ONLY}, and ${r.file} asks for it, so no agent handed off in "${r.workspace}" will start. Set "sandbox": false in its entry there to start them without one. ${OFF_EVERYWHERE}.`,
+        ];
     }
-    if (r.off) return [`The sandbox of "${r.workspace}" is off, and stays off. To turn it on, remove "sandbox": false from its entry in ${r.file} and run this again.`];
+    if (r.off)
+        return [
+            `The sandbox of "${r.workspace}" is off, and stays off. To turn it on, remove "sandbox": false from its entry in ${r.file} and run this again.`,
+        ];
     const lines = [
         r.added
             ? `Gave "${r.workspace}" a sandbox block in ${r.file}: its handed off agents start with \`kronik sandbox\`. Add its directories and opt-ins there.`
             : `"${r.workspace}" has a sandbox block in ${r.file} already.`,
     ];
     if (r.skillDirs.length) {
-        lines.push(`Its skill_dirs are where your skill links lead. Check them, since agents can read all of each:\n${r.skillDirs.map((d) => `  ${d}`).join('\n')}`);
+        lines.push(
+            `Its skill_dirs are where your skill links lead. Check them, since agents can read all of each:\n${r.skillDirs.map((d) => `  ${d}`).join('\n')}`,
+        );
     }
     if (r.launcher) lines.push(`Its launcher, ${r.launcher}, still goes first: remove it from the entry to use the sandbox.`);
     return lines;

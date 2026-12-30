@@ -20,7 +20,20 @@ import { KRONIK_BIN, checkSandboxRuns, loadConfig, sandboxSettings, socketPath, 
 import { workspaceConfig, notSetUp } from './workspace.js';
 import { codeOf, messageOf } from './json.js';
 import { gitDirs, isFile, splitDirs, under } from './paths.js';
-import { accountNamed, agentForAccount, ownPaneAgent, forgetSplit, isFreeSplit, isVacated, noteSplit, noteSplitFailed, noteStarted, panesInUse, titleOf, type Agent } from './agents.js';
+import {
+    accountNamed,
+    agentForAccount,
+    ownPaneAgent,
+    forgetSplit,
+    isFreeSplit,
+    isVacated,
+    noteSplit,
+    noteSplitFailed,
+    noteStarted,
+    panesInUse,
+    titleOf,
+    type Agent,
+} from './agents.js';
 import { nextAccount, withAccount } from './new-accounts.js';
 import { NoAccountError, accountOfPane, assignAccount, hasUnseenAgent, noteExited, pickAccount, reserveAccount } from './accounts.js';
 import { beginRun, endRuns, recordDelegate } from './runs.js';
@@ -126,7 +139,13 @@ export function validate(opts: HandoffOptions): asserts opts is CheckedOptions {
         if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(resume)) {
             throw new UsageError(`"${resume}" is not a session id (a UUID in lowercase)`);
         }
-        const others = [['a reference', ref], ['--note', note], ['--run', skill !== undefined], ['--auto', auto], ['--breakout', opts.breakout]];
+        const others = [
+            ['a reference', ref],
+            ['--note', note],
+            ['--run', skill !== undefined],
+            ['--auto', auto],
+            ['--breakout', opts.breakout],
+        ];
         const other = others.find(([, given]) => given);
         if (other) throw new UsageError(`--resume doesn't go with ${other[0]}`);
         if (harness !== 'claude') throw new UsageError('--resume works only with claude');
@@ -177,13 +196,11 @@ export function buildPrompt({
     split,
 }: Omit<CheckedOptions, 'breakout'> & { sender: string; breakout?: string | null }): string {
     let hints = worktree
-        ? ' Your worktree may be left from an earlier task, so start any new branch' +
-          ' from an up to date default branch, not from the branch it is on.'
+        ? ' Your worktree may be left from an earlier task, so start any new branch' + ' from an up to date default branch, not from the branch it is on.'
         : '';
     if (breakout) {
         hints +=
-            ` Talk with ${sender} in the breakout room ${breakout}, which Kronik has put you both in,` +
-            ' and keep the workspace room for your status posts.';
+            ` Talk with ${sender} in the breakout room ${breakout}, which Kronik has put you both in,` + ' and keep the workspace room for your status posts.';
     }
     let p: string;
     if (ref) {
@@ -216,7 +233,15 @@ export function buildPrompt({
 }
 
 /** The argv that starts the agent. */
-export function agentCommand({ harness = 'claude', model, resume, prompt, worktreeName, worktreeDir, launcher }: Pick<CheckedOptions, 'harness' | 'model' | 'resume'> & {
+export function agentCommand({
+    harness = 'claude',
+    model,
+    resume,
+    prompt,
+    worktreeName,
+    worktreeDir,
+    launcher,
+}: Pick<CheckedOptions, 'harness' | 'model' | 'resume'> & {
     prompt: string;
     /** For Claude, which makes the worktree itself. */
     worktreeName?: string | null;
@@ -254,9 +279,9 @@ function isMainCheckout(dir: string): boolean {
  * its git dir elsewhere, is its own main checkout.
  */
 function mainCheckout(cwd: string): string {
-    const [top, gitDir, common] = run('git', [
-        '-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir',
-    ]).trim().split('\n');
+    const [top, gitDir, common] = run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'])
+        .trim()
+        .split('\n');
     return gitDir === common ? top : dirname(common);
 }
 
@@ -304,7 +329,14 @@ function worktreeAccount(dir: string, { ws, accounts }: Pick<Origin, 'ws' | 'acc
  */
 export function repoDir(
     repo: string,
-    { worktree, untrusted, panes, writable = [], readOnly = [], resume }: {
+    {
+        worktree,
+        untrusted,
+        panes,
+        writable = [],
+        readOnly = [],
+        resume,
+    }: {
         worktree: boolean;
         untrusted?: boolean;
         panes: readonly Pick<herdr.Pane, 'cwd'>[];
@@ -317,7 +349,15 @@ export function repoDir(
     if (untrusted) {
         const main = (resume && worktreeOf(dir)) || dir;
         // The nearest of `dirs` that holds p, as the length of its path.
-        const nearest = (p: string, dirs: readonly string[]) => Math.max(0, ...dirs.filter(isAbsolute).map(real).filter((d) => under(p, [d])).map((d) => d.length));
+        const nearest = (p: string, dirs: readonly string[]) =>
+            Math.max(
+                0,
+                ...dirs
+                    .filter(isAbsolute)
+                    .map(real)
+                    .filter((d) => under(p, [d]))
+                    .map((d) => d.length),
+            );
         const rw = nearest(main, writable);
         const inside = rw > 0 && rw < main.length && nearest(main, readOnly) <= rw;
         // Not real(p.cwd): an agent could have put a link in that place.
@@ -375,7 +415,9 @@ export function checkSession(id: string, dir: string, env: NodeJS.ProcessEnv = p
     const key = dir.replace(/[^A-Za-z0-9]/g, '-');
     if (kept.some((name) => name === key || (key.length > 200 && name.startsWith(`${key.slice(0, 200)}-`)))) return;
     if (kept.length) {
-        throw new UsageError(`Claude doesn't keep session ${id} for ${dir}, but under ${kept.join(', ')} in ${projects}: give the directory that stands for with --repo`);
+        throw new UsageError(
+            `Claude doesn't keep session ${id} for ${dir}, but under ${kept.join(', ')} in ${projects}: give the directory that stands for with --repo`,
+        );
     }
     throw new UsageError(
         `no session ${id} in ${projects}, where an agent started here keeps its sessions` +
@@ -443,9 +485,7 @@ export function findEmptyTab(tabs: readonly herdr.Tab[], panes: readonly herdr.P
  * it is unfocused, at a bare shell prompt. Never one the user opened.
  */
 export function findFreeSplit(tab: herdr.Tab, panes: readonly herdr.Pane[], free = isFreeSplit, idle = atPrompt): Spot | null {
-    const pane = panes.find(
-        (p) => p.tab_id === tab.tab_id && !p.agent && !p.focused && free(p.pane_id) && !hasUnseenAgent(p) && idle(p.pane_id),
-    );
+    const pane = panes.find((p) => p.tab_id === tab.tab_id && !p.agent && !p.focused && free(p.pane_id) && !hasUnseenAgent(p) && idle(p.pane_id));
     return pane ? { tab, pane: pane.pane_id } : null;
 }
 
@@ -465,9 +505,7 @@ function fromHere(): Origin {
     if (!ws) throw new Error(notSetUp(config, workspace));
     const accounts = converse.visibleAccounts();
     if (!accounts.length) {
-        throw new Error(
-            "no converse accounts can be read here: none are set up yet, or this agent has only its daemon's socket",
-        );
+        throw new Error("no converse accounts can be read here: none are set up yet, or this agent has only its daemon's socket");
     }
     const asker = process.env.HERDR_PANE_ID ? ownPaneAgent({ config, accounts }) : null;
     return { config, workspace, ws, accounts, asker, paneId: process.env.HERDR_PANE_ID, cwd: process.cwd() };
@@ -489,7 +527,9 @@ export function fromAgent(account: string): Origin {
     if (!asker) throw new Error(`no agent is running as ${account}`);
     // The asker may be sandboxed: what it starts must be too.
     if (!asker.ws.launcher) {
-        throw new Error(`workspace "${asker.ws.label}" has no sandbox or launcher in Kronik's config, so the relay won't start an agent, which would run unsandboxed`);
+        throw new Error(
+            `workspace "${asker.ws.label}" has no sandbox or launcher in Kronik's config, so the relay won't start an agent, which would run unsandboxed`,
+        );
     }
     const cwd = asker.pane.cwd;
     if (!cwd) throw new Error(`Herdr doesn't say which directory pane ${asker.pane.pane_id} is in`);
@@ -499,7 +539,9 @@ export function fromAgent(account: string): Origin {
     }
     // Another agent that can write around it may have put the link there.
     if (real(cwd) !== cwd) {
-        throw new UsageError(`the pane's directory, ${cwd}, is reached through a link to ${real(cwd)}, so Kronik won't start an agent there; cd to its real path in the pane first`);
+        throw new UsageError(
+            `the pane's directory, ${cwd}, is reached through a link to ${real(cwd)}, so Kronik won't start an agent there; cd to its real path in the pane first`,
+        );
     }
     return { config, workspace: asker.workspace, ws: asker.ws, accounts, asker, paneId: asker.pane.pane_id, cwd, untrusted: true };
 }
@@ -510,7 +552,10 @@ export function fromAgent(account: string): Origin {
  * the requested harness. A custom launcher may hide the agent from Herdr,
  * so without an expected harness a pane still busy at the deadline counts.
  */
-export async function agentStarted(paneId: string, { harness, min = 2500, max = 30_000, every = 500 }: { harness?: Harness; min?: number; max?: number; every?: number } = {}): Promise<boolean | null> {
+export async function agentStarted(
+    paneId: string,
+    { harness, min = 2500, max = 30_000, every = 500 }: { harness?: Harness; min?: number; max?: number; every?: number } = {},
+): Promise<boolean | null> {
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const end = performance.now() + max;
     // The shell needs a moment to start the command at all.
@@ -549,11 +594,18 @@ async function start(opts: CheckedOptions, { config, workspace, ws, accounts, as
     // An agent could rename a worktree and put a link in its place. Only
     // Kronik's sandbox checks for that as it starts (KRONIK_START_DIR).
     if (resume && untrusted && !bundled && !isMainCheckout(cwd)) {
-        throw new UsageError(`through Kronik's relay, a session can be resumed outside a repo's main checkout only with Kronik's own sandbox, not a launcher, and ${cwd} isn't a main checkout`);
+        throw new UsageError(
+            `through Kronik's relay, a session can be resumed outside a repo's main checkout only with Kronik's own sandbox, not a launcher, and ${cwd} isn't a main checkout`,
+        );
     }
     // A launcher of the user's may keep Claude's state anywhere.
     if (resume && (bundled || !ws.launcher)) {
-        checkSession(resume, cwd, bundled ? { ...sandboxSettings(config, ws.label)?.env, ...process.env } : { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, { sandboxed: bundled });
+        checkSession(
+            resume,
+            cwd,
+            bundled ? { ...sandboxSettings(config, ws.label)?.env, ...process.env } : { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR },
+            { sandboxed: bundled },
+        );
     }
     const only = resume ? worktreeAccount(cwd, { ws, accounts }) : null;
     // A pane keeps its account, so one that has another isn't used again here,
@@ -655,9 +707,7 @@ async function startAs(
     if (!cfg || !nick) throw new Error(`the converse account ${account} has no name for an agent any more`);
     const talk = opts.breakout && asker?.nick && cfg.room ? { room: cfg.room, asker: { account: asker.account, nick: asker.nick } } : null;
     if (opts.breakout && !talk) {
-        throw new UsageError(
-            asker?.nick ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from',
-        );
+        throw new UsageError(asker?.nick ? `--breakout needs a workspace room in ${account}'s converse config` : '--breakout needs an agent to hand off from');
     }
     const env = {
         CONVERSE_ACCOUNT: account,
@@ -785,7 +835,9 @@ async function startAs(
         // The user may have moved to the pane since, or moved it.
         const now = herdr.getPane(pane.pane_id);
         if (now.focused || (beside && now.tab_id !== beside.tab.tab_id)) {
-            throw new Error(`pane ${pane.pane_id} ${now.focused ? 'has the focus now' : "is no longer in the asker's tab"}, so this handoff didn't use it; try again`);
+            throw new Error(
+                `pane ${pane.pane_id} ${now.focused ? 'has the focus now' : "is no longer in the asker's tab"}, so this handoff didn't use it; try again`,
+            );
         }
         give(pane.pane_id);
         // Another handoff may have taken the pane since it was picked.
@@ -821,8 +873,13 @@ async function startAs(
         if (started === false) nothingRuns();
         else if (beside) forgetSplit(pane.pane_id);
         const reason = started === null ? `Herdr did not detect ${harness} before the timeout` : `${harness} exited during startup`;
-        const hint = opts.resume && ws.launcher && !usesBundledSandbox(ws) ? ` If it found no session ${opts.resume}, the launcher keeps Claude's state elsewhere than where that session ran.` : '';
-        throw new Error(`${reason} in ${beside ? `pane ${pane.pane_id} of tab "${tab.label}"` : `tab "${label}"`}.${hint} Its pane shows:\n${herdr.readPane(pane.pane_id)}`);
+        const hint =
+            opts.resume && ws.launcher && !usesBundledSandbox(ws)
+                ? ` If it found no session ${opts.resume}, the launcher keeps Claude's state elsewhere than where that session ran.`
+                : '';
+        throw new Error(
+            `${reason} in ${beside ? `pane ${pane.pane_id} of tab "${tab.label}"` : `tab "${label}"`}.${hint} Its pane shows:\n${herdr.readPane(pane.pane_id)}`,
+        );
     }
     // The agent has started: nothing after this may fail the handoff, or a
     // retry would start a second one.

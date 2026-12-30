@@ -41,7 +41,12 @@ test('an answer of Herdr without a field Kronik needs is an error that names the
 });
 
 test('a pane whose shell or processes Herdr leaves out is not idle', () => {
-    for (const process_info of [{ pane_id: 'p1' }, { shell_pid: 1 }, { foreground_processes: [{ name: 'x' }] }, { shell_pid: null, foreground_processes: [{ pid: 1 }] }]) {
+    for (const process_info of [
+        { pane_id: 'p1' },
+        { shell_pid: 1 },
+        { foreground_processes: [{ name: 'x' }] },
+        { shell_pid: null, foreground_processes: [{ pid: 1 }] },
+    ]) {
         herdrSays({ result: { process_info } });
         assert.equal(herdr.shellIdle('p1'), false, JSON.stringify(process_info));
     }
@@ -65,7 +70,10 @@ test('a config that is malformed at the top says so, and one bad entry leaves th
     assert.throws(() => load(null), /can't read .*config\.json: it is not an object/);
     assert.throws(() => load({ workspaces: ['Shop'] }), /"workspaces" must be an object/);
     const config = load({ workspaces: { Shop: 'x', Bad: { launcher: 7 }, Web: { room: 'Web@c.org' } } });
-    assert.deepEqual(workspacesOf(config).map((w) => w.room), [null, null, 'web@c.org']);
+    assert.deepEqual(
+        workspacesOf(config).map((w) => w.room),
+        [null, null, 'web@c.org'],
+    );
     const live = ['Shop', 'Bad', 'Web'].map((label, i) => ({ workspace_id: `w${i}`, label }));
     assert.equal(workspaceConfig(config, live[2], { live })?.room, 'web@c.org');
     // What the relay asks for all of them.
@@ -80,7 +88,10 @@ test('a malformed launcher stops a handoff, which would have no sandbox without 
     const config = { workspaces: { Bad: { room: 'b@c.org', launcher: 7, sandbox: {} } } };
     const ws = workspaceConfig(config, workspace, { live: [workspace] })!;
     herdrSays({ result: { tabs: [], panes: [] } });
-    await assert.rejects(handoff({ ref: 'PR 2', dryRun: true }, { config, workspace, ws, accounts: [], asker: null, cwd: dir }), /"launcher" of workspace "Bad" .* must be a string/);
+    await assert.rejects(
+        handoff({ ref: 'PR 2', dryRun: true }, { config, workspace, ws, accounts: [], asker: null, cwd: dir }),
+        /"launcher" of workspace "Bad" .* must be a string/,
+    );
 });
 
 test('an entry that is not an object is not written over', () => {
@@ -135,9 +146,13 @@ test('a line of converse watch gives its message, nothing when it has none, and 
     const line = (message: unknown) => JSON.stringify({ type: 'message', message });
     const message = { id: 'm1', nick: 'gizmo', body: null, reply_to: null, reactions: {} };
     assert.deepEqual(converse.watchedMessage(line(message)), message);
-    for (const none of ['', 'x', 'null', '[]', '{"type":"presence"}', line(null), line({ body: 'hi' }), line({ id: null })]) assert.equal(converse.watchedMessage(none), null, none);
+    for (const none of ['', 'x', 'null', '[]', '{"type":"presence"}', line(null), line({ body: 'hi' }), line({ id: null })])
+        assert.equal(converse.watchedMessage(none), null, none);
     assert.throws(() => converse.watchedMessage(line({ id: 7 })), /message has no "id"/);
-    assert.throws(() => converse.watchedMessage(line({ id: 'm1', body: 's3cret', nick: {} })), (e: Error) => /"nick" that isn't a string/.test(e.message) && !e.message.includes('s3cret'));
+    assert.throws(
+        () => converse.watchedMessage(line({ id: 'm1', body: 's3cret', nick: {} })),
+        (e: Error) => /"nick" that isn't a string/.test(e.message) && !e.message.includes('s3cret'),
+    );
 });
 
 test("the data of Herdr's event is checked, and may be missing", () => {
@@ -158,7 +173,10 @@ test('an account config that is malformed is unreadable, and its error does not 
     const accounts = [{ name: 'bender', config }];
     for (const content of ['"s3cret"', '{"password":"s3cret","policy":{"rooms":["a@c.org",7]}}', '{"password":"s3cret"']) {
         writeFileSync(config, content);
-        assert.throws(() => accountConfig('bender', accounts), (e: Error) => /converse config of bender/.test(e.message) && !e.message.includes('s3cret'));
+        assert.throws(
+            () => accountConfig('bender', accounts),
+            (e: Error) => /converse config of bender/.test(e.message) && !e.message.includes('s3cret'),
+        );
         assert.equal(accountRole({ room: 'a@c.org' }, 'bender', accounts), 'unreadable');
     }
 });

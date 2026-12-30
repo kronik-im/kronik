@@ -3,7 +3,20 @@
 // the policy; those the agent is told about return what to say.
 
 import { spawnSync } from 'node:child_process';
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+    accessSync,
+    chmodSync,
+    constants,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from 'node:fs';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { gitGuards, holdsHome, isDir, isFile, isLink, makeGuarded } from '../paths.js';
 import { workspaceKey } from './harness.js';
@@ -23,7 +36,8 @@ export function onPath(name: string, path = process.env.PATH ?? ''): string | nu
 }
 
 const isSocket = (p: string | undefined): p is string => Boolean(p) && (statSync(p!, { throwIfNoEntry: false })?.isSocket() ?? false);
-const run = (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], ...opts });
+const run = (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}) =>
+    spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], ...opts });
 const runDir = () => `/run/user/${process.getuid!()}`;
 
 /**
@@ -49,7 +63,7 @@ export function makeTmp(harness: string, { env, cache, warn }: Pick<Launch, 'env
             warn(`WARNING: no temporary directory for the sandbox in ${parent} (${messageOf(e)})`);
         }
     }
-    throw new Error('there is nowhere to put the sandbox\'s temporary directory; set TMPDIR');
+    throw new Error("there is nowhere to put the sandbox's temporary directory; set TMPDIR");
 }
 
 /**
@@ -67,7 +81,8 @@ export function protectGit(policy: Policy, dirs: readonly string[]): void {
         if (policy.modeOf(dir ?? path) !== 'rw') continue;
         // An agent could have made it, to have what it leads to mounted, or
         // could put hooks of its own in its place.
-        if (dir && isLink(path)) throw new Error(`${path} is a symlink, which can't be protected. Put the hooks themselves there, or name their directory in git's core.hooksPath`);
+        if (dir && isLink(path))
+            throw new Error(`${path} is a symlink, which can't be protected. Put the hooks themselves there, or name their directory in git's core.hooksPath`);
         makeGuarded({ path, dir });
         protect(path);
     }
@@ -94,7 +109,10 @@ function nodeDir({ env, home, workspace, warn }: Launch): string | null {
         // Anything but a version (lts/*, or a path) is left to the fallback.
         if (/^v\d+(\.\d+)*$/.test(want)) {
             const major = `${want.split('.')[0]}.`;
-            const newest = readdirSync(versions).filter((v) => v.startsWith(major)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1);
+            const newest = readdirSync(versions)
+                .filter((v) => v.startsWith(major))
+                .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+                .at(-1);
             for (const version of [want, newest]) if (version && existsSync(join(versions, version, 'bin/node'))) return join(versions, version, 'bin');
         }
     }
@@ -123,7 +141,10 @@ function grantNode(ctx: Launch): void {
  * counts only if it holds a Python.
  */
 function grantVenvTools(policy: Policy, bin: string): void {
-    const isPython = (root: string) => ['lib'].some((lib) => isDir(join(root, lib)) && readdirSync(join(root, lib)).some((d) => /^(python|pypy)/.test(d) && existsSync(join(root, lib, d, 'os.py'))));
+    const isPython = (root: string) =>
+        ['lib'].some(
+            (lib) => isDir(join(root, lib)) && readdirSync(join(root, lib)).some((d) => /^(python|pypy)/.test(d) && existsSync(join(root, lib, d, 'os.py'))),
+        );
     for (const entry of readdirSync(bin, { withFileTypes: true })) {
         if (!entry.isSymbolicLink()) continue;
         const target = isFile(join(bin, entry.name)) && realpathSync(join(bin, entry.name));
@@ -188,20 +209,37 @@ export function grantGui({ policy, env, warn }: Launch): boolean {
     const name = env.WAYLAND_DISPLAY;
     const socket = name ? resolve(env.XDG_RUNTIME_DIR || runDir(), name) : undefined;
     if (!isSocket(socket)) {
-        warn("note: ALLOW_GUI=1 but there is no Wayland display, the only kind the srt backend gives a sandbox, so GUI apps in it can't open a window. The bwrap backend also does X11.");
+        warn(
+            "note: ALLOW_GUI=1 but there is no Wayland display, the only kind the srt backend gives a sandbox, so GUI apps in it can't open a window. The bwrap backend also does X11.",
+        );
         return false;
     }
     const inside = join(runDir(), basename(socket));
     const real = policy.readable(socket) ?? socket;
     if (real !== inside) policy.links.set(inside, real);
-    Object.assign(policy.env, { XDG_RUNTIME_DIR: runDir(), WAYLAND_DISPLAY: basename(socket), XDG_SESSION_TYPE: 'wayland', ELECTRON_OZONE_PLATFORM_HINT: 'auto' });
+    Object.assign(policy.env, {
+        XDG_RUNTIME_DIR: runDir(),
+        WAYLAND_DISPLAY: basename(socket),
+        XDG_SESSION_TYPE: 'wayland',
+        ELECTRON_OZONE_PLATFORM_HINT: 'auto',
+    });
     // Chromium builds its own sandbox out of user namespaces.
     policy.nestedNamespaces = true;
-    for (const browser of ['brave-browser', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable']) {
+    for (const browser of [
+        'brave-browser',
+        'google-chrome',
+        'google-chrome-stable',
+        'chromium',
+        'chromium-browser',
+        'microsoft-edge',
+        'microsoft-edge-stable',
+    ]) {
         const file = onPath(browser, env.PATH);
         if (file) policy.readable(dirname(realpathSync(file)));
     }
-    warn('note: ALLOW_GUI=1 (wayland): browsers started inside the sandbox open real windows on your display, and their profiles live in the throwaway home, so they vanish on exit.');
+    warn(
+        'note: ALLOW_GUI=1 (wayland): browsers started inside the sandbox open real windows on your display, and their profiles live in the throwaway home, so they vanish on exit.',
+    );
     return true;
 }
 
@@ -211,7 +249,9 @@ export function warnOfOpenX({ env, warn }: Launch): void {
     const { stdout } = run('xhost', [], { timeout: 5000 });
     const lines = (stdout ?? '').toLowerCase().split('\n');
     if (lines.some((l) => l === `si:localuser:${(env.USER ?? '').toLowerCase()}` || l === 'local:' || l.startsWith('access control disabled'))) {
-        warn('WARNING: your X server lets in every program of yours, the sandboxed agent too: it can read your keystrokes and type into your X11 windows. sandbox/README.md says how to close that.');
+        warn(
+            'WARNING: your X server lets in every program of yours, the sandboxed agent too: it can read your keystrokes and type into your X11 windows. sandbox/README.md says how to close that.',
+        );
     }
 }
 
@@ -243,19 +283,25 @@ export function grantGpg({ policy, env, home, workspace, warn }: Launch): void {
         const signs = ['commit.gpgsign', 'tag.gpgsign'].map((s) => gitSetting(workspace, s, '--type=bool')).filter((s) => s.all === 'true');
         if (!signs.length) return;
         if (!signs.some((s) => s.user === 'true')) {
-            return warn("note: only this repo's git config asks for signed commits, and an agent can write that, so the gpg-agent isn't forwarded. GPG_FORWARD=1 forwards it.");
+            return warn(
+                "note: only this repo's git config asks for signed commits, and an agent can write that, so the gpg-agent isn't forwarded. GPG_FORWARD=1 forwards it.",
+            );
         }
     }
     const { user, all } = gitSetting(workspace, 'gpg.format');
     // Nor may the repo turn the user's ssh signing into gpg.
     const format = !forced && user && user !== 'openpgp' ? user : all;
     if (format && format !== 'openpgp') {
-        return warn(`note: commit signing uses gpg.format=${format}; the sandbox only forwards OpenPGP (gpg) signing, so signing may fail inside it (NO_GPG_FORWARD=1 to silence).`);
+        return warn(
+            `note: commit signing uses gpg.format=${format}; the sandbox only forwards OpenPGP (gpg) signing, so signing may fail inside it (NO_GPG_FORWARD=1 to silence).`,
+        );
     }
     const keyring = env.GNUPGHOME || join(home, '.gnupg');
     const socket = run('gpgconf', ['--list-dirs', 'agent-extra-socket']).stdout?.trim();
     if (!isDir(keyring) || !isSocket(socket)) {
-        return warn(`note: commit signing is configured but the keyring or the gpg-agent's restricted socket (${socket || 'agent-extra-socket'}) wasn't found; skipping forwarding (commits may fail to sign).`);
+        return warn(
+            `note: commit signing is configured but the keyring or the gpg-agent's restricted socket (${socket || 'agent-extra-socket'}) wasn't found; skipping forwarding (commits may fail to sign).`,
+        );
     }
     for (const name of ['pubring.kbx', 'pubring.gpg', 'pubring.db', 'trustdb.gpg', 'gpg.conf', 'common.conf']) {
         if (existsSync(join(keyring, name))) policy.copies.set(join(home, '.gnupg', name), readFileSync(join(keyring, name)));
@@ -267,7 +313,9 @@ export function grantGpg({ policy, env, home, workspace, warn }: Launch): void {
         const real = policy.readable(keyboxd) ?? keyboxd;
         if (real !== join(runDir(), 'gnupg/S.keyboxd')) policy.links.set(join(runDir(), 'gnupg/S.keyboxd'), real);
     }
-    warn("note: forwarding the host gpg-agent so the sandbox can sign commits; the secret key stays on the host and can't be exported (NO_GPG_FORWARD=1 disables this).");
+    warn(
+        "note: forwarding the host gpg-agent so the sandbox can sign commits; the secret key stays on the host and can't be exported (NO_GPG_FORWARD=1 disables this).",
+    );
 }
 
 /** The hosts of the workspace's ssh remotes, as known_hosts spells them. */
@@ -303,18 +351,28 @@ export function grantSsh({ policy, env, home, workspace, warn }: Launch): { ssh:
         const file = join(dir, 'known_hosts');
         // -F also finds hashed entries.
         const entries = (host: string) => (run('ssh-keygen', ['-F', host, '-f', file]).stdout ?? '').split('\n').filter((l) => l && !l.startsWith('#'));
-        const known = !existsSync(file) ? [] : env.SSH_KNOWN_HOSTS === 'all' ? [readFileSync(file, 'utf8')] : [...new Set(['github.com', ...hosts])].flatMap(entries);
+        const known = !existsSync(file)
+            ? []
+            : env.SSH_KNOWN_HOSTS === 'all'
+              ? [readFileSync(file, 'utf8')]
+              : [...new Set(['github.com', ...hosts])].flatMap(entries);
         if (known.length) policy.copies.set(file, `${known.join('\n')}\n`);
         const unknown = env.SSH_KNOWN_HOSTS === 'all' ? [] : [...hosts].filter((h) => !existsSync(file) || !entries(h).length);
-        if (unknown.length) warn(`note: no known_hosts entry for this repo's ssh remote (${unknown.join(' ')}), so ssh inside the sandbox will refuse to connect. Connect once from the host first (or SSH_KNOWN_HOSTS=all).`);
+        if (unknown.length)
+            warn(
+                `note: no known_hosts entry for this repo's ssh remote (${unknown.join(' ')}), so ssh inside the sandbox will refuse to connect. Connect once from the host first (or SSH_KNOWN_HOSTS=all).`,
+            );
     }
     const socket = env.SSH_AUTH_SOCK;
     const ssh = isSocket(socket);
     if (ssh) {
         policy.env.SSH_AUTH_SOCK = policy.readable(socket) ?? socket;
-        if (run('ssh-add', ['-l'], { env: { ...process.env, SSH_AUTH_SOCK: socket } }).status === 1) warn('note: forwarding the host ssh-agent, but it holds no keys. Run `ssh-add` on the host, or pushes over ssh will fail.');
+        if (run('ssh-add', ['-l'], { env: { ...process.env, SSH_AUTH_SOCK: socket } }).status === 1)
+            warn('note: forwarding the host ssh-agent, but it holds no keys. Run `ssh-add` on the host, or pushes over ssh will fail.');
     } else if (hosts.size && !realDir) {
-        warn("note: this repo has an ssh remote but no host ssh-agent is running ($SSH_AUTH_SOCK unset), so the sandbox can't push. Start one and `ssh-add` your key on the host.");
+        warn(
+            "note: this repo has an ssh remote but no host ssh-agent is running ($SSH_AUTH_SOCK unset), so the sandbox can't push. Start one and `ssh-add` your key on the host.",
+        );
     }
     return { ssh: ssh || realDir, gh: grantGh({ policy, env, home, warn }) };
 }
@@ -333,6 +391,9 @@ function grantGh({ policy, env, home, warn }: Omit<Launch, 'cache' | 'workspace'
         if (real && real !== dir) policy.links.set(dir, real);
         if (existsSync(join(dir, 'hosts.yml')) && readFileSync(join(dir, 'hosts.yml'), 'utf8').includes('oauth_token:')) return true;
     }
-    if (onPath('gh', env.PATH)) warn("note: gh has no token in its config (it may be in your keyring, which the sandbox can't reach), so the agent can't open PRs. Set GH_TOKEN, to a fine-grained token if you can.");
+    if (onPath('gh', env.PATH))
+        warn(
+            "note: gh has no token in its config (it may be in your keyring, which the sandbox can't reach), so the agent can't open PRs. Set GH_TOKEN, to a fine-grained token if you can.",
+        );
     return false;
 }

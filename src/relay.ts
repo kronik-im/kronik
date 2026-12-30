@@ -27,7 +27,20 @@ import { recordPresence, describe } from './status.js';
 import { breakoutsOf, closeBreakouts } from './breakout.js';
 import { composeLabel } from './naming.js';
 import { giveTitle, refreshShared } from './titles.js';
-import { RECONCILE_MS, parseRequest, listen, unlisten, isUnsure, socketAccounts, socketDirs, failure, type Answer, type Params, type RelayRequest, type Results } from './relay-socket.js';
+import {
+    RECONCILE_MS,
+    parseRequest,
+    listen,
+    unlisten,
+    isUnsure,
+    socketAccounts,
+    socketDirs,
+    failure,
+    type Answer,
+    type Params,
+    type RelayRequest,
+    type Results,
+} from './relay-socket.js';
 
 const TICK_MS = 5_000;
 const WATCH_RESTART_MS = 5_000;
@@ -175,7 +188,12 @@ const TAB_REQUESTS: { [M in keyof Results]: (agent: Asker, params: Params<M>) =>
 };
 
 /** The relay's answer to a tab request from the agent running as `account`. */
-export function answerTabRequest<M extends keyof Results>(account: string, method: M, params: Params<M>, paneFor: (account: string) => Asker | null = paneForAccount): Results[M] {
+export function answerTabRequest<M extends keyof Results>(
+    account: string,
+    method: M,
+    params: Params<M>,
+    paneFor: (account: string) => Asker | null = paneForAccount,
+): Results[M] {
     if (!Object.hasOwn(TAB_REQUESTS, method)) throw new Error(`"${method}" is not a tab request`);
     const agent = paneFor(account);
     if (!agent) throw new Error(`no pane has the account ${account}`);
@@ -448,9 +466,7 @@ export async function runRelay(): Promise<void> {
         try {
             const accounts = converse.listAccounts();
             // Chained, so that a slow sync can't undo a newer one.
-            syncing = syncing
-                .then(() => syncSockets(sockets, accounts, onRequest, { log }))
-                .catch((e) => log(`sockets: ${messageOf(e)}`));
+            syncing = syncing.then(() => syncSockets(sockets, accounts, onRequest, { log })).catch((e) => log(`sockets: ${messageOf(e)}`));
             for (const a of accounts) if (a.jid) jids.set(a.name, a.jid.toLowerCase());
             for (const { pane, tab, error, account } of assignRunning({ accounts })) {
                 if (account) unusable.push(account);

@@ -236,7 +236,12 @@ export async function installHooks(ask: ((text: string, question: string) => Pro
     }
     const problems = current.raw.disableAllHooks === true ? [`${current.file} has "disableAllHooks", so Kronik's hooks don't run`] : [];
     const change = complete(current.raw);
-    problems.push(...change.dead.map((d) => `a ${d.event} hook in ${current.file} leads nowhere, and was left because another entry names the same script. Fix its path or remove it: ${printable(d.command)}`));
+    problems.push(
+        ...change.dead.map(
+            (d) =>
+                `a ${d.event} hook in ${current.file} leads nowhere, and was left because another entry names the same script. Fix its path or remove it: ${printable(d.command)}`,
+        ),
+    );
     // They may well work: the user wrote them.
     const unsure = change.unsure.map((u) => `Can't tell whether the ${u.event} hook in ${current.file} finds ${u.script}, so check its path yourself.`);
     if (!change.moved.length && !Object.keys(change.missing).length) {
@@ -261,7 +266,15 @@ export async function installHooks(ask: ((text: string, question: string) => Pro
     try {
         createFlag(flag);
     } catch (e) {
-        return { lines: [`Kronik's hooks are in ${current.file}, but off.`, ...unsure], problems: [...problems, `couldn't turn the hooks on: ${messageOf(e)}. They run once ${flag} is there, as a file`], ok: false };
+        return {
+            lines: [`Kronik's hooks are in ${current.file}, but off.`, ...unsure],
+            problems: [...problems, `couldn't turn the hooks on: ${messageOf(e)}. They run once ${flag} is there, as a file`],
+            ok: false,
+        };
     }
-    return { lines: [`Kronik's hooks are in ${current.file} and on, for new sessions. To turn them off, delete ${flag}.`, ...unsure], problems, ok: !unsure.length && !problems.length };
+    return {
+        lines: [`Kronik's hooks are in ${current.file} and on, for new sessions. To turn them off, delete ${flag}.`, ...unsure],
+        problems,
+        ok: !unsure.length && !problems.length,
+    };
 }

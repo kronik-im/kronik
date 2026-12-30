@@ -18,9 +18,8 @@ process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 // Never run: with it, a handoff to the sandbox gets past the check for Linux.
 process.env.KRONIK_SANDBOX_SCRIPT = '/nonexistent';
 
-const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, MAX_OPEN, LINE_TIMEOUT_MS, LINGER_MS } = await import(
-    '../dist/relay-socket.js'
-);
+const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, MAX_OPEN, LINE_TIMEOUT_MS, LINGER_MS } =
+    await import('../dist/relay-socket.js');
 const { answerRequest, answerTabRequest, syncSockets } = await import('../dist/relay.js');
 const { handoff, agentStarted, fromAgent, UsageError } = await import('../dist/handoff.js');
 const { socketPath, writeState, recordFile, readRecords } = await import('../dist/config.js');
@@ -64,7 +63,13 @@ const account = (name: string, room: string, cfg = {}) => {
 
 test('the sockets are for every agent account of each configured workspace', () => {
     const config = { workspaces: { Kronik: { room: 'k@c.org' }, Webshop: { room: 's@c.org' } } };
-    const accounts = [account('one', 'k@c.org'), account('two', 'K@c.org'), account('three', 's@c.org'), account('four', 'other@c.org'), account('jc', 'k@c.org', { mode: 'as_user' })];
+    const accounts = [
+        account('one', 'k@c.org'),
+        account('two', 'K@c.org'),
+        account('three', 's@c.org'),
+        account('four', 'other@c.org'),
+        account('jc', 'k@c.org', { mode: 'as_user' }),
+    ];
     assert.deepEqual(socketAccounts(config, accounts), ['one', 'two', 'three']);
 });
 
@@ -246,7 +251,12 @@ test('the relay keeps a socket per configured account, and removes those of acco
     const sockets = new Map();
     const config = { workspaces: { Sync: { room: 'sync@c.org' } } };
     const onRequest = async (account: string): Promise<Answer> => ({ ok: true, result: { account } });
-    await syncSockets(sockets, ['sync-tab-1', 'sync-tab-2'].map((name) => account(name, 'sync@c.org')), onRequest, { config });
+    await syncSockets(
+        sockets,
+        ['sync-tab-1', 'sync-tab-2'].map((name) => account(name, 'sync@c.org')),
+        onRequest,
+        { config },
+    );
     try {
         assert.deepEqual([...sockets.keys()].sort(), ['sync-tab-1', 'sync-tab-2']);
         for (const old of ['old-tab-1', 'old-kitt']) assert.ok(!existsSync(join(run, old, 'sock')), old);
@@ -329,7 +339,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const bin = join(root, 'bin');
     mkdirSync(bin);
     mkdirSync(process.env.KRONIK_CONFIG_DIR!, { recursive: true });
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(
+        join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
+        JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }),
+    );
     const accounts = ['test-tab-1', 'test-tab-2'].map((name) => {
         const config = join(root, `${name}.json`);
         const nick = name === 'test-tab-2' ? 'gizmo' : 'bender';
@@ -349,10 +362,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
         `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
-    writeFileSync(
-        join(bin, 'converse'),
-        `#!/usr/bin/env node\nfor (const a of ${JSON.stringify(accounts)}) console.log(JSON.stringify(a));\n`,
-    );
+    writeFileSync(join(bin, 'converse'), `#!/usr/bin/env node\nfor (const a of ${JSON.stringify(accounts)}) console.log(JSON.stringify(a));\n`);
     chmodSync(join(bin, 'herdr'), 0o755);
     chmodSync(join(bin, 'converse'), 0o755);
     process.env.HERDR_BIN_PATH = join(bin, 'herdr');
@@ -364,7 +374,11 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     writeState(recordFile('agents', 'w1:p1'), { account: 'test-tab-1', at: 1 });
     const r = await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'));
     assert.equal(r.nick, 'gizmo');
-    assert.deepEqual(readRecords('agents').map(([id]) => id), ['w1:p1'], 'a dry run takes no account');
+    assert.deepEqual(
+        readRecords('agents').map(([id]) => id),
+        ['w1:p1'],
+        'a dry run takes no account',
+    );
     assert.match(r.output, new RegExp(`open tab "gizmo: PR 2" in ${repo} as test-tab-2`));
     assert.match(r.output, /started in this tab by bender,/);
     assert.match(r.output, /CONVERSE_ROOM=test@muc\.example\.org/);
@@ -376,12 +390,18 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.equal(split.tabId, 'w1:t1');
 
     // A GitHub issue, here and in another repo: the title has room for the number.
-    for (const [ref, what] of [['#17', 'GitHub issue #17'], ['some-owner/some-repo#17', 'GitHub issue #17 in some-owner/some-repo']]) {
+    for (const [ref, what] of [
+        ['#17', 'GitHub issue #17'],
+        ['some-owner/some-repo#17', 'GitHub issue #17 in some-owner/some-repo'],
+    ]) {
         const issue = await handoff({ ref, dryRun: true }, () => fromAgent('test-tab-1'));
         assert.match(issue.output, new RegExp(`open tab "gizmo: #17" in ${repo} as test-tab-2`));
         assert.ok(issue.output.includes(`to take ${what}. Read it on GitHub`), issue.output);
     }
-    await assert.rejects(handoff({ ref: '#17; ls', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+    await assert.rejects(
+        handoff({ ref: '#17; ls', dryRun: true }, () => fromAgent('test-tab-1')),
+        UsageError,
+    );
     // The same without the relay, from the asker's own tab.
     const local = spawnSync(process.execPath, [kronik, 'handoff', '--dry-run', 'owner/repo#17'], {
         cwd: repo,
@@ -399,17 +419,21 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const again = await handoff({ resume, repo, dryRun: true, worktree: true }, () => fromAgent('test-tab-1'));
     assert.match(again.output, resumed);
     assert.match(again.output, /resumed in this tab by bender, .*Your name is now gizmo and your XMPP account test-tab-2/);
-    const here = (...args: string[]) => spawnSync(process.execPath, [kronik, 'handoff', ...args], {
-        cwd: root,
-        encoding: 'utf8',
-        env: { ...process.env, KRONIK_SOCKET: '', HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1', HERDR_PANE_ID: 'w1:p1' },
-    });
+    const here = (...args: string[]) =>
+        spawnSync(process.execPath, [kronik, 'handoff', ...args], {
+            cwd: root,
+            encoding: 'utf8',
+            env: { ...process.env, KRONIK_SOCKET: '', HERDR_ENV: '1', HERDR_WORKSPACE_ID: 'w1', HERDR_PANE_ID: 'w1:p1' },
+        });
     const direct = here('--dry-run', '--resume', resume, '--repo', repo);
     assert.equal(direct.status, 0, direct.stderr);
     assert.match(direct.stdout, resumed);
     // Kronik's own sandbox: the session must be in the state it gives Claude.
     const claudeState = join(root, 'claude-state');
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }));
+    writeFileSync(
+        join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
+        JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', sandbox: { env: { CLAUDE_SANDBOX_HOME: claudeState } } } } }),
+    );
     const saved = { CLAUDE_SANDBOX_HOME: process.env.CLAUDE_SANDBOX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
     for (const name of Object.keys(saved)) delete process.env[name];
     const sandboxed = (dir = repo) => handoff({ resume, repo: dir, dryRun: true }, () => fromAgent('test-tab-1'));
@@ -449,7 +473,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     await assert.rejects(unread(busy));
     writeFileSync(accounts[0].config, good);
     // A launcher of the user's wouldn't notice a link put in its place.
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(
+        join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
+        JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }),
+    );
     await assert.rejects(sandboxed(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message));
     await assert.rejects(from(free), (e) => e instanceof UsageError && /only with Kronik's own sandbox/.test(e.message), 'without --repo');
     for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
@@ -457,14 +484,23 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     // Without a launcher, the new agent would run unsandboxed.
     writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org' } } }));
     assert.throws(() => fromAgent('test-tab-1'), /no sandbox or launcher.*unsandboxed/);
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(
+        join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
+        JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }),
+    );
 
     // The pane's directory as it is: no git runs there on the host.
     writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = /nonexistent\n\tbare = maybe\n');
     const wt = await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'));
     assert.match(wt.output, new RegExp(`in ${repo} as`));
-    await assert.rejects(handoff({ ref: 'PR 2', harness: 'codex', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
-    await assert.rejects(handoff({ ref: 'PR 2', run: '../../etc', dryRun: true }, () => fromAgent('test-tab-1')), UsageError);
+    await assert.rejects(
+        handoff({ ref: 'PR 2', harness: 'codex', dryRun: true }, () => fromAgent('test-tab-1')),
+        UsageError,
+    );
+    await assert.rejects(
+        handoff({ ref: 'PR 2', run: '../../etc', dryRun: true }, () => fromAgent('test-tab-1')),
+        UsageError,
+    );
 
     // --repo: another repo that a pane in the workspace is in, and no other.
     const other = join(root, 'other');
@@ -479,8 +515,14 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     const there = await handoff({ ref: 'PR 2', repo: other, dryRun: true }, () => fromAgent('test-tab-1'));
     assert.match(there.output, new RegExp(`open tab "gizmo: PR 2" in ${other} as test-tab-2`));
     assert.match(there.output, /--worktree gizmo/);
-    await assert.rejects(handoff({ ref: 'PR 2', repo: root, worktree: false, dryRun: true }, () => fromAgent('test-tab-1')), /is neither/);
-    await assert.rejects(handoff({ ref: 'PR 2', repo: 'other', dryRun: true }, () => fromAgent('test-tab-1')), /absolute path/);
+    await assert.rejects(
+        handoff({ ref: 'PR 2', repo: root, worktree: false, dryRun: true }, () => fromAgent('test-tab-1')),
+        /is neither/,
+    );
+    await assert.rejects(
+        handoff({ ref: 'PR 2', repo: 'other', dryRun: true }, () => fromAgent('test-tab-1')),
+        /absolute path/,
+    );
     herdr['pane list'].panes.pop();
     writeFileSync(
         join(bin, 'herdr'),
@@ -489,7 +531,8 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     );
 
     // Or one that no pane is in, inside the sandbox's rw_dirs.
-    const configured = (ws: object) => writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', ...ws } } }));
+    const configured = (ws: object) =>
+        writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', ...ws } } }));
     const toOther = () => handoff({ ref: 'PR 2', repo: other, dryRun: true }, () => fromAgent('test-tab-1'));
     configured({ sandbox: { rw_dirs: [root] } });
     const sibling = await toOther();
@@ -518,7 +561,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
         `#!/usr/bin/env node\nconst r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
-    await assert.rejects(handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1')), /isn't a repo's main checkout/);
+    await assert.rejects(
+        handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1')),
+        /isn't a repo's main checkout/,
+    );
     const flat = await handoff({ ref: 'PR 2', worktree: false, dryRun: true }, () => fromAgent('test-tab-1'));
     assert.match(flat.output, new RegExp(`in ${join(repo, 'sub')} as`));
 
@@ -544,7 +590,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     // A real handoff: the socket is on the agent's command line, not in the
     // new tab's environment, where the host shell would have it too.
     herdr['pane list'].panes[0].cwd = repo;
-    herdr['tab create'] = { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: 'gizmo: PR 2' }, root_pane: { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1' } };
+    herdr['tab create'] = {
+        tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: 'gizmo: PR 2' },
+        root_pane: { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1' },
+    };
     herdr['pane run'] = {};
     herdr['pane get'] = { pane: { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1', agent: 'claude' } };
     herdr['pane process-info'] = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 1 }, { pid: 2 }] } };
@@ -555,7 +604,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
             `const r = ${JSON.stringify(herdr)}[process.argv.slice(2, 4).join(' ')];\n` +
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
-    writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }));
+    writeFileSync(
+        join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
+        JSON.stringify({ workspaces: { Test: { room: 'test@muc.example.org', launcher: '/bin/launch' } } }),
+    );
     // What an earlier agent in tab 2 left: its delegates, and a post it never got.
     const { recordDelegate, delegatesOf, runSince } = await import('../dist/runs.js');
     const { enqueue, pending } = await import('../dist/queue.js');
@@ -578,12 +630,23 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.equal(delegatesOf('test-tab-2').size, 0);
     assert.deepEqual(pending('test-tab-2'), []);
     assert.deepEqual([...delegatesOf('test-tab-1')], ['test-tab-2']);
-    const argvs = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const argvs = readFileSync(calls, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
     const create = argvs.find((a) => a[0] === 'tab' && a[1] === 'create');
     const typed = argvs.find((a) => a[0] === 'pane' && a[1] === 'run')!;
     assert.ok(!create.includes('--env'), "the tab's shell outlives the agent, so it isn't told its account");
     assert.match(typed[3], /CONVERSE_ACCOUNT=test-tab-2/);
-    assert.deepEqual(readRecords<{ account: string }>('agents').map(([id, r]) => [id, r?.account]).sort(), [['w1:p1', 'test-tab-1'], ['w1:p2', 'test-tab-2']]);
+    assert.deepEqual(
+        readRecords<{ account: string }>('agents')
+            .map(([id, r]) => [id, r?.account])
+            .sort(),
+        [
+            ['w1:p1', 'test-tab-1'],
+            ['w1:p2', 'test-tab-2'],
+        ],
+    );
     assert.match(typed[3], /KRONIK_SOCKET=/);
     assert.ok(typed[3].includes(`in the breakout room ${breakout},`), 'the agent is told the name of the room that was opened');
 
@@ -596,7 +659,10 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
 
     // So does one that can't be launched, and the error is the launch's own.
     writeFileSync(join(bin, 'herdr'), fake.replace('"pane run":{},', ''));
-    await assert.rejects(handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')), /herdr pane exited 1/);
+    await assert.rejects(
+        handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')),
+        /herdr pane exited 1/,
+    );
     assert.equal(exited(), true);
 
     // And one refused before its launch in a tab that is reused.
@@ -614,11 +680,17 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
             `if (!r) process.exit(1);\nconsole.log(JSON.stringify({ result: r }));\n`,
     );
     assert.match((await handoff({ ref: 'PR 2', dryRun: true }, () => fromAgent('test-tab-1'))).output, /use tab "old"/);
-    await assert.rejects(handoff({ ref: 'PR 2', run: 'no-such-skill' }, () => fromAgent('test-tab-1')), /no skill named/);
+    await assert.rejects(
+        handoff({ ref: 'PR 2', run: 'no-such-skill' }, () => fromAgent('test-tab-1')),
+        /no skill named/,
+    );
     assert.equal(exited(), true);
 
     // But not one whose tab another agent took: the account is that one's.
-    await assert.rejects(handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')), /was taken while this handoff started/);
+    await assert.rejects(
+        handoff({ ref: 'PR 2' }, () => fromAgent('test-tab-1')),
+        /was taken while this handoff started/,
+    );
     assert.equal(exited(), undefined);
 });
 
@@ -723,7 +795,14 @@ test('kronik handoff with KRONIK_SOCKET goes through the relay and exits as it s
         r = await run(['handoff', '--resume', resume, '--repo', root], { KRONIK_SOCKET: path });
         assert.equal(r.status, 0, r.stderr);
         assert.deepEqual([got[3].params.resume, got[3].params.repo], [resume, root]);
-        for (const args of [['nope'], [resume, 'PR 2'], [resume, '--note', 'x'], [resume, '--run', 'x'], [resume, '--breakout'], [resume, '--harness', 'codex']]) {
+        for (const args of [
+            ['nope'],
+            [resume, 'PR 2'],
+            [resume, '--note', 'x'],
+            [resume, '--run', 'x'],
+            [resume, '--breakout'],
+            [resume, '--harness', 'codex'],
+        ]) {
             r = await run(['handoff', '--resume', ...args], { KRONIK_SOCKET: path });
             assert.equal(r.status, 2, args.join(' '));
             assert.doesNotMatch(r.stderr, /relay/);
@@ -781,8 +860,15 @@ test('the relay renames and reads only the asker tab', async () => {
     try {
         const r = await ask('k-tab-1', '{"method":"rename","params":{"label":"PR 7"}}');
         assert.deepEqual(r, { ok: true, result: { label: 'bender: PR 7' } });
-        const calls = readFileSync(herdrCalls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-        assert.deepEqual(calls.find((c) => c[1] === 'rename'), ['tab', 'rename', 'w1:t1', 'bender: PR 7'], 'the asker tab, with its name');
+        const calls = readFileSync(herdrCalls, 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => JSON.parse(l));
+        assert.deepEqual(
+            calls.find((c) => c[1] === 'rename'),
+            ['tab', 'rename', 'w1:t1', 'bender: PR 7'],
+            'the asker tab, with its name',
+        );
 
         assert.deepEqual(resultOf(await ask('k-tab-1', '{"method":"tab"}')), {
             tab: 'w1:t1',
@@ -865,7 +951,10 @@ test('with KRONIK_SOCKET, the agent commands need no Herdr and post as the envir
         r = await run(['status', 'Implementing PR 7', 'PR 7']);
         assert.equal(r.status, 0, r.stderr);
         assert.match(r.stdout, /Renamed tab to "4\. PR 7"/);
-        const calls = readFileSync(sent, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        const calls = readFileSync(sent, 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => JSON.parse(l));
         assert.deepEqual(calls[0], ['send', 'k@muc.example.org', 'Implementing PR 7']);
         assert.deepEqual(calls[1], ['presence', 'set', 'dnd', 'Implementing PR 7']);
         assert.deepEqual(got.at(-1), { method: 'presence', params: { show: 'dnd', text: 'Implementing PR 7' } });

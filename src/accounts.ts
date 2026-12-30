@@ -107,7 +107,7 @@ export function withLock<T>(fn: () => T, { wait = 15_000 } = {}): T {
     mkdirSync(stateDir(), { recursive: true });
     const lock = join(stateDir(), 'tabs.lock');
     const breaking = `${lock}.break`;
-    for (const end = Date.now() + wait; !claim(lock); ) {
+    for (const end = Date.now() + wait; !claim(lock);) {
         const pid = holder(lock);
         // One process at a time removes a dead one's lock, and looks again
         // first: another may have done so, and have the lock itself by now.
@@ -252,11 +252,17 @@ export function pickAccount(paneId: string | null, { ws, accounts, only, now = D
         return { account: only, from: record?.[0] ?? null };
     }
     if (every.length && !all.length) throw new NoAccountError(`no XMPP account of "${ws.label}" is registered yet; ${MAKES}`);
-    if (!all.length) throw new NoAccountError(`workspace "${ws.label}" has no agents' accounts in ${ws.room}; set it up with: kronik setup "${ws.label}" --room <jid> --agents <n>`);
+    if (!all.length)
+        throw new NoAccountError(
+            `workspace "${ws.label}" has no agents' accounts in ${ws.room}; set it up with: kronik setup "${ws.label}" --room <jid> --agents <n>`,
+        );
     const taken = records().filter(([, r]) => all.includes(r.account));
     const free = all.find((a) => !taken.some(([, r]) => r.account === a));
     if (free) return { account: free, from: null };
-    const by = Object.groupBy(taken.sort(([, a], [, b]) => a.at - b.at), accountUse(now));
+    const by = Object.groupBy(
+        taken.sort(([, a], [, b]) => a.at - b.at),
+        accountUse(now),
+    );
     const [from, record] = by.closed?.[0] ?? by.idle?.[0] ?? [null, null];
     if (record) return { account: record.account, from };
     const { starting } = by;

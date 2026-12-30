@@ -82,7 +82,8 @@ test('with only a socket, an unreadable config gives its own account from the en
         const listed = [{ name: 'ws-tab-3', config, jid: 'ws-tab-3@example.org' }];
         withEnv(SOCKET_ONLY, () => assert.equal(accountConfig('ws-tab-3', listed)?.room, 'ws@conference.example.org'));
         withEnv({ ...SOCKET_ONLY, CONVERSE_SOCKET: '' }, () => assert.throws(() => accountConfig('ws-tab-3', listed)));
-    }));
+    }),
+);
 
 test('with only a socket, a broken or missing config is still an error', () =>
     withDir((dir) => {
@@ -98,9 +99,7 @@ test('accounts that cannot be read are none with only a socket; other failures a
     withDir((dir) => {
         const denied = fakeConverse(dir, "echo 'converse: EACCES: permission denied, scandir' >&2; exit 1");
         withEnv({ ...SOCKET_ONLY, KRONIK_CONVERSE_BIN: denied }, () => assert.deepEqual(visibleAccounts(), []));
-        withEnv({ ...SOCKET_ONLY, CONVERSE_SOCKET: '', KRONIK_CONVERSE_BIN: denied }, () =>
-            assert.throws(() => visibleAccounts()),
-        );
+        withEnv({ ...SOCKET_ONLY, CONVERSE_SOCKET: '', KRONIK_CONVERSE_BIN: denied }, () => assert.throws(() => visibleAccounts()));
         withEnv({ ...SOCKET_ONLY, KRONIK_CONVERSE_BIN: 'false' }, () => assert.throws(() => visibleAccounts()));
         const notExecutable = join(dir, 'not-executable');
         writeFileSync(notExecutable, '');

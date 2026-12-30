@@ -148,7 +148,11 @@ function fail(msg: string, code = 1): never {
 /** The last of `kronik setup`, whatever the workspace: the user's harnesses, and whether new tabs find what agents need. */
 async function setupUser(): Promise<void> {
     const terminal = process.stdin.isTTY && process.stdout.isTTY;
-    const parts: Record<string, () => Report | Promise<Report>> = { skills: installSkills, hooks: () => installHooks(terminal ? ask : null), 'new tabs': checkNewTab };
+    const parts: Record<string, () => Report | Promise<Report>> = {
+        skills: installSkills,
+        hooks: () => installHooks(terminal ? ask : null),
+        'new tabs': checkNewTab,
+    };
     const good: string[] = [];
     for (const [name, check] of Object.entries(parts)) {
         const { lines = [], problems, hint, ok } = await check();

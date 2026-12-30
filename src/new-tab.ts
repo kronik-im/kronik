@@ -44,7 +44,10 @@ async function probe(open: Opener['open'], timeout: number): Promise<Found> {
         rmSync(dir, { recursive: true, force: true });
     };
     // Ctrl-C while it waits must not leave the tab open.
-    const signals = new Map<NodeJS.Signals, number>([['SIGINT', 130], ['SIGTERM', 143]]);
+    const signals = new Map<NodeJS.Signals, number>([
+        ['SIGINT', 130],
+        ['SIGTERM', 143],
+    ]);
     const stop = (signal: NodeJS.Signals) => {
         cleanUp();
         process.exit(signals.get(signal));
@@ -54,7 +57,7 @@ async function probe(open: Opener['open'], timeout: number): Promise<Found> {
         const out = join(dir, 'found.json');
         // The space keeps it out of the history of most shells.
         close = open(` ${[process.execPath, PROBE, out, ...Object.keys(PACKAGES)].map(shq).join(' ')}`, { cwd: process.cwd(), label: 'kronik setup' });
-        for (const end = performance.now() + timeout; performance.now() < end; ) {
+        for (const end = performance.now() + timeout; performance.now() < end;) {
             await new Promise((r) => setTimeout(r, 100));
             try {
                 return JSON.parse(readFileSync(out, 'utf8'));
@@ -83,7 +86,11 @@ export function tabProblems({ path, node, commands }: Found, kind: string, home 
     // First, since the npm that installs the commands comes with it.
     const badNode = !node.version || older(node.version, NEEDS);
     if (badNode) {
-        const has = node.version ? `has Node ${node.version.replace(/^v/, '')}` : node.file ? `finds ${node.file}, which doesn't run there (${node.error})` : 'finds no Node';
+        const has = node.version
+            ? `has Node ${node.version.replace(/^v/, '')}`
+            : node.file
+              ? `finds ${node.file}, which doesn't run there (${node.error})`
+              : 'finds no Node';
         problems.push(`a new ${kind} ${has}, and Kronik needs ${NEEDS} or later. Make such a version your default (with nvm: nvm alias default <version>)`);
     }
     const missing = Object.keys(commands).filter((c) => !commands[c].file);

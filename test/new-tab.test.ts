@@ -79,7 +79,11 @@ test('setup ends by saying that all is in order', () => {
 });
 
 test('the last line leaves out a part with a problem, and one that was not checked', () => {
-    const last = (...args: Parameters<typeof setup>) => setup(...args).stdout.trimEnd().split('\n').at(-1);
+    const last = (...args: Parameters<typeof setup>) =>
+        setup(...args)
+            .stdout.trimEnd()
+            .split('\n')
+            .at(-1);
     assert.equal(last({ node: NODE }, { claude: HOOKED }), 'Skills and hooks: all in order.');
     assert.equal(last({}, { claude: HOOKED, herdr: 'exit 1' }), 'Skills and hooks: all in order.');
     assert.equal(last(TAB, { claude: { ...HOOKED, disableAllHooks: true } }), 'Skills and new tabs: all in order.');
@@ -182,7 +186,10 @@ function silentHerdr(more = '') {
 /** The check in a process of its own, to send signals to. */
 function checkIn(env: NodeJS.ProcessEnv) {
     const module = new URL('../dist/new-tab.js', import.meta.url).href;
-    const child = spawn(process.execPath, ['--input-type=module', '-e', `await (await import(${JSON.stringify(module)})).checkNewTab()`], { env, stdio: 'ignore' });
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `await (await import(${JSON.stringify(module)})).checkNewTab()`], {
+        env,
+        stdio: 'ignore',
+    });
     return { child, exited: new Promise((r) => child.on('exit', r)) };
 }
 const leftovers = (dir: string) => readdirSync(dir).filter((f) => f.startsWith('kronik-tab-'));

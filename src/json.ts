@@ -19,7 +19,12 @@ export type Fields<R extends string, O extends string = never> = { [K in R]: str
  * `x`, once it's known to be an object with those fields. Its other fields stay.
  * Throws otherwise, naming the field but not its value, which may be private.
  */
-export function fields<R extends string, O extends string = never>(x: unknown, what: string, required: readonly R[], optional: readonly O[] = []): Fields<R, O> {
+export function fields<R extends string, O extends string = never>(
+    x: unknown,
+    what: string,
+    required: readonly R[],
+    optional: readonly O[] = [],
+): Fields<R, O> {
     checkFields(x, what, required, optional);
     return x;
 }

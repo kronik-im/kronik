@@ -23,7 +23,23 @@ import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { codeOf, isObject, messageOf, type JsonObject } from '../json.js';
 import { idAt, isDir, makeDirsIn, under } from '../paths.js';
-import { containerOf, containersOf, execOf, imageOf, networkOf, pathStatOf, reasonIn, volumeOf as asVolume, type Ask, type Container, type Exec, type Image, type ListedContainer, type Network, type Volume } from './daemon.js';
+import {
+    containerOf,
+    containersOf,
+    execOf,
+    imageOf,
+    networkOf,
+    pathStatOf,
+    reasonIn,
+    volumeOf as asVolume,
+    type Ask,
+    type Container,
+    type Exec,
+    type Image,
+    type ListedContainer,
+    type Network,
+    type Volume,
+} from './daemon.js';
 import { refuse } from './refusal.js';
 
 export const OWNER = 'im.kronik.agent';
@@ -133,7 +149,8 @@ type Rules = Record<string, Rule>;
 /** An object that passed its rules. */
 type Checked<R extends Rules> = { [K in keyof R]?: Exclude<Awaited<ReturnType<R[K]>>, undefined> };
 
-const isEmpty = (v: unknown): boolean => v === undefined || v === null || v === false || v === 0 || v === '' || (typeof v === 'object' && Object.keys(v).length === 0);
+const isEmpty = (v: unknown): boolean =>
+    v === undefined || v === null || v === false || v === 0 || v === '' || (typeof v === 'object' && Object.keys(v).length === 0);
 const string = (v: unknown, what: string): string => (typeof v === 'string' ? v : refuse(`${what} must be a string`, 400));
 
 const any: Rule = (v) => v;
@@ -144,7 +161,10 @@ const ignored = () => undefined;
 const none = (v: unknown, what: string): undefined => (isEmpty(v) ? undefined : refuse(`${what} isn't allowed`));
 /** For a field whose empty value isn't its default. */
 const unset = (v: unknown, what: string): undefined => (v === undefined || v === null ? undefined : refuse(`${what} isn't allowed`));
-const oneOf = (...allowed: string[]): Rule => (v, what) => (isEmpty(v) || allowed.some((a) => a === v) ? v : refuse(`${what} "${v}" isn't allowed, only ${allowed.join(', ')}`));
+const oneOf =
+    (...allowed: string[]): Rule =>
+    (v, what) =>
+        isEmpty(v) || allowed.some((a) => a === v) ? v : refuse(`${what} "${v}" isn't allowed, only ${allowed.join(', ')}`);
 
 /** Check an object that may have these fields only. */
 async function pick<R extends Rules>(rules: R, value: JsonObject, what: string, req: Req): Promise<Checked<R>> {
@@ -182,12 +202,14 @@ const NAME = /^[a-zA-Z0-9][\w.-]*$/;
 const container = async (ref: unknown, req: Req): Promise<string> => (await req.own.container(ref)).Id;
 
 /** A namespace: one of these, or that of a container of the agent's. */
-const namespace = (...allowed: string[]): Rule => async (value, what, req) => {
-    if (isEmpty(value) || allowed.some((a) => a === value)) return value;
-    const ref = /^container:(.+)$/s.exec(string(value, what))?.[1];
-    if (!ref) refuse(`${what} "${value}" isn't allowed`);
-    return `container:${await container(ref, req)}`;
-};
+const namespace =
+    (...allowed: string[]): Rule =>
+    async (value, what, req) => {
+        if (isEmpty(value) || allowed.some((a) => a === value)) return value;
+        const ref = /^container:(.+)$/s.exec(string(value, what))?.[1];
+        if (!ref) refuse(`${what} "${value}" isn't allowed`);
+        return `container:${await container(ref, req)}`;
+    };
 
 /**
  * A container's processes reach the files of those they share a PID namespace
@@ -198,7 +220,10 @@ async function pidMode(value: unknown, what: string, req: Req): Promise<unknown>
     const passed = await namespace()(value, what, req);
     if (isEmpty(passed)) return passed;
     const found = await req.own.container(string(passed, what).slice('container:'.length));
-    if (!found.HostConfig.CapDrop.some((c) => /^(CAP_)?(MKNOD|ALL)$/i.test(c))) refuse(`${what}: the container ${string(value, what).slice('container:'.length)} is from before Kronik kept containers from making device files; create it again`);
+    if (!found.HostConfig.CapDrop.some((c) => /^(CAP_)?(MKNOD|ALL)$/i.test(c)))
+        refuse(
+            `${what}: the container ${string(value, what).slice('container:'.length)} is from before Kronik kept containers from making device files; create it again`,
+        );
     await boundVolumes(req, found);
     return passed;
 }
@@ -254,7 +279,19 @@ const volumeOptions = fields({
     DriverConfig: fields({ Name: oneOf('local'), Options: none }),
 });
 
-const bindMount = ({ volume, subpath, target, readOnly, labels }: { volume: string; subpath: string; target: string; readOnly: boolean; labels?: JsonObject }): Mount => ({
+const bindMount = ({
+    volume,
+    subpath,
+    target,
+    readOnly,
+    labels,
+}: {
+    volume: string;
+    subpath: string;
+    target: string;
+    readOnly: boolean;
+    labels?: JsonObject;
+}): Mount => ({
     Type: 'volume',
     Source: volume,
     Target: target,
@@ -336,7 +373,19 @@ async function volumesFrom(value: unknown, what: string, req: Req): Promise<stri
 }
 
 const RESOURCES = anyOf(
-    'CpuShares', 'Memory', 'NanoCpus', 'BlkioWeight', 'CpuPeriod', 'CpuQuota', 'CpusetCpus', 'CpusetMems', 'MemoryReservation', 'MemorySwap', 'MemorySwappiness', 'PidsLimit', 'Ulimits',
+    'CpuShares',
+    'Memory',
+    'NanoCpus',
+    'BlkioWeight',
+    'CpuPeriod',
+    'CpuQuota',
+    'CpusetCpus',
+    'CpusetMems',
+    'MemoryReservation',
+    'MemorySwap',
+    'MemorySwappiness',
+    'PidsLimit',
+    'Ulimits',
 );
 
 const updateFields = {
@@ -374,7 +423,20 @@ const hostFields = {
     ReadonlyPaths: unset,
     ContainerIDFile: ignored, // The client writes it.
     ...anyOf(
-        'PortBindings', 'PublishAllPorts', 'AutoRemove', 'CapDrop', 'Dns', 'DnsOptions', 'DnsSearch', 'ExtraHosts', 'GroupAdd', 'ReadonlyRootfs', 'Tmpfs', 'ShmSize', 'ConsoleSize', 'Init',
+        'PortBindings',
+        'PublishAllPorts',
+        'AutoRemove',
+        'CapDrop',
+        'Dns',
+        'DnsOptions',
+        'DnsSearch',
+        'ExtraHosts',
+        'GroupAdd',
+        'ReadonlyRootfs',
+        'Tmpfs',
+        'ShmSize',
+        'ConsoleSize',
+        'Init',
     ),
 };
 
@@ -400,7 +462,9 @@ async function hostConfig(value: unknown, what: string, req: Req) {
     const twice = Object.keys(out.Tmpfs ?? {}).find((t) => out.Mounts.some((m) => m.Target === resolve(t)));
     if (twice) refuse(`${what} has both a tmpfs and another mount at ${twice}; leave one out`, 400);
     if (restartsItself(out) && req.isGuarded(out.Mounts)) {
-        req.warnings.push(`kronik: the restart policy "${out.RestartPolicy?.Name}" is left out, as a container with a writable bind near a git repo may only start through Kronik. Start it again yourself when it stops`);
+        req.warnings.push(
+            `kronik: the restart policy "${out.RestartPolicy?.Name}" is left out, as a container with a writable bind near a git repo may only start through Kronik. Start it again yourself when it stops`,
+        );
         out.RestartPolicy = { Name: 'no' };
     }
     return out;
@@ -409,7 +473,28 @@ async function hostConfig(value: unknown, what: string, req: Req) {
 /** All but its HostConfig, for which there is hostConfig(). */
 const containerFields = {
     ...anyOf(
-        'Hostname', 'Domainname', 'User', 'AttachStdin', 'AttachStdout', 'AttachStderr', 'ExposedPorts', 'Tty', 'OpenStdin', 'StdinOnce', 'Env', 'Cmd', 'Healthcheck', 'ArgsEscaped', 'Image', 'WorkingDir', 'Entrypoint', 'NetworkDisabled', 'MacAddress', 'StopSignal', 'StopTimeout', 'Shell',
+        'Hostname',
+        'Domainname',
+        'User',
+        'AttachStdin',
+        'AttachStdout',
+        'AttachStderr',
+        'ExposedPorts',
+        'Tty',
+        'OpenStdin',
+        'StdinOnce',
+        'Env',
+        'Cmd',
+        'Healthcheck',
+        'ArgsEscaped',
+        'Image',
+        'WorkingDir',
+        'Entrypoint',
+        'NetworkDisabled',
+        'MacAddress',
+        'StopSignal',
+        'StopTimeout',
+        'Shell',
     ),
     OnBuild: ignored,
     Volumes: (value: unknown, what: string) => {
@@ -459,10 +544,18 @@ async function startContainer(req: Req<Container>): Promise<Passed | void> {
  * the check is made with the container stopped, and nothing else can start it.
  */
 async function startGuarded(req: Req<Container>): Promise<Passed> {
-    const { query, own, found: { Id, HostConfig }, daemon, checkTargets, restart } = req;
+    const {
+        query,
+        own,
+        found: { Id, HostConfig },
+        daemon,
+        checkTargets,
+        restart,
+    } = req;
     if (restartsItself(HostConfig)) refuse('Docker may start this container by itself, without the checks for its writable bind; create it again');
     if (restart) {
-        if (HostConfig.AutoRemove) refuse('a container with a writable bind near a git repo is stopped to restart it, which would remove this one (--rm); run it again instead');
+        if (HostConfig.AutoRemove)
+            refuse('a container with a writable bind near a git repo is stopped to restart it, which would remove this one (--rm); run it again instead');
         const stopped = await daemon('POST', `/containers/${Id}/stop${query.size ? `?${query}` : ''}`);
         if (![204, 304].includes(stopped.status)) return { answer: stopped };
     }
@@ -485,7 +578,8 @@ const checkBinds = (req: Req<Container>): Promise<void> => boundVolumes(req, req
 
 /** The daemon itself unpacks what is copied in, device files too, whatever the container may do. */
 async function copyInto(req: Req<Container>): Promise<Passed> {
-    if (bindsWritable(req.found)) refuse("copying into a container that has a writable bind isn't allowed; write the file in the bound directory, or send it through `docker exec -i`");
+    if (bindsWritable(req.found))
+        refuse("copying into a container that has a writable bind isn't allowed; write the file in the bound directory, or send it through `docker exec -i`");
     await checkBinds(req);
     return { stream: 'application/x-tar' };
 }
@@ -579,7 +673,8 @@ const CLASSIC_BUILDS = "BuildKit isn't allowed, as what it is asked for can't be
 
 // Not `pull`, which would replace the images a Dockerfile builds from. The
 // daemon also does that by itself for one it only has for another platform.
-const BUILD_PARAMS = 'dockerfile t q nocache rm forcerm buildargs labels target platform shmsize memory memswap cpushares cpusetcpus cpusetmems cpuperiod cpuquota ulimits networkmode extrahosts cachefrom version buildid';
+const BUILD_PARAMS =
+    'dockerfile t q nocache rm forcerm buildargs labels target platform shmsize memory memswap cpushares cpusetcpus cpusetmems cpuperiod cpuquota ulimits networkmode extrahosts cachefrom version buildid';
 
 // "METHOD /path": the query parameters it takes, and what else to check or
 // change. In a path, {container}, {network}, {volume}, {exec} and {image} must
@@ -616,26 +711,35 @@ export const ENDPOINTS = endpoints({
     'POST /containers/{container}/resize': ['h w'],
     'POST /containers/{container}/rename': ['name'],
     'POST /containers/{container}/update': ['', async (req) => ({ body: await bodyOf(updateFields, req) })],
-    'POST /containers/{container}/attach': ['stream stdin stdout stderr logs detachKeys', async (req) => {
-        // One that isn't is checked when it starts, where clients show the reason.
-        if (req.found.State.Running) await checkBinds(req);
-        return { upgrade: true };
-    }],
+    'POST /containers/{container}/attach': [
+        'stream stdin stdout stderr logs detachKeys',
+        async (req) => {
+            // One that isn't is checked when it starts, where clients show the reason.
+            if (req.found.State.Running) await checkBinds(req);
+            return { upgrade: true };
+        },
+    ],
     'HEAD /containers/{container}/archive': ['path', checkBinds],
     'GET /containers/{container}/archive': ['path', checkBinds],
     'PUT /containers/{container}/archive': ['path noOverwriteDirNonDir copyUIDGID', copyInto],
     'DELETE /containers/{container}': ['v force'],
 
-    'POST /containers/{container}/exec': ['', async (req) => {
-        await checkBinds(req);
-        return { body: await bodyOf(execFields, req) };
-    }],
+    'POST /containers/{container}/exec': [
+        '',
+        async (req) => {
+            await checkBinds(req);
+            return { body: await bodyOf(execFields, req) };
+        },
+    ],
     'GET /exec/{exec}/json': [],
     'POST /exec/{exec}/resize': ['h w'],
-    'POST /exec/{exec}/start': ['', async (req) => {
-        await boundVolumes(req, await req.own.container(req.found.ContainerID));
-        return { upgrade: true, body: await bodyOf(anyOf('Detach', 'Tty', 'ConsoleSize'), req) };
-    }],
+    'POST /exec/{exec}/start': [
+        '',
+        async (req) => {
+            await boundVolumes(req, await req.own.container(req.found.ContainerID));
+            return { upgrade: true, body: await bodyOf(anyOf('Detach', 'Tty', 'ConsoleSize'), req) };
+        },
+    ],
 
     'GET /networks': ['filters', ownOnly],
     'POST /networks/create': [
@@ -647,7 +751,10 @@ export const ENDPOINTS = endpoints({
     ],
     'GET /networks/{network}': ['verbose scope'],
     'DELETE /networks/{network}': ['', removeNetwork],
-    'POST /networks/{network}/connect': ['', async (req) => ({ body: await bodyOf({ Container: (ref) => container(ref, req), EndpointConfig: endpoint }, req) })],
+    'POST /networks/{network}/connect': [
+        '',
+        async (req) => ({ body: await bodyOf({ Container: (ref) => container(ref, req), EndpointConfig: endpoint }, req) }),
+    ],
     'POST /networks/{network}/disconnect': ['', async (req) => ({ body: await bodyOf({ Container: (ref) => container(ref, req), Force: any }, req) })],
 
     'GET /volumes': ['filters', ownOnly],
@@ -693,12 +800,20 @@ function queryFor(params: string[], given: URLSearchParams): URLSearchParams {
 function parsePath(path: string): { prefix: string; path: string } {
     const [, minor, rest] = /^(?:\/v1\.(\d{1,3}))?(\/.*)$/s.exec(path) ?? refuse("the path isn't one of the Docker API's");
     // The daemon would clean these up into another path.
-    if (/[^\w.:@/-]/.test(rest) || rest.split('/').slice(1).some((part) => ['', '.', '..'].includes(part))) refuse(`the path ${path} isn't allowed`);
+    if (
+        /[^\w.:@/-]/.test(rest) ||
+        rest
+            .split('/')
+            .slice(1)
+            .some((part) => ['', '.', '..'].includes(part))
+    )
+        refuse(`the path ${path} isn't allowed`);
     const [, reason] = REASONS.find(([pattern]) => pattern.test(rest)) ?? [];
     if (reason) refuse(reason);
     if (minor === undefined) {
         if (!['/_ping', '/version'].includes(rest)) refuse('a request must name the API version, as in /v1.45/info');
-    } else if (Number(minor) < MIN_API || Number(minor) > MAX_API) refuse(`API version 1.${minor} isn't allowed, only 1.${MIN_API} (Docker 26) to 1.${MAX_API}`, 400);
+    } else if (Number(minor) < MIN_API || Number(minor) > MAX_API)
+        refuse(`API version 1.${minor} isn't allowed, only 1.${MIN_API} (Docker 26) to 1.${MAX_API}`, 400);
     return { prefix: minor === undefined ? '' : `/v1.${minor}`, path: rest };
 }
 
@@ -768,7 +883,13 @@ const mountPoints = (): string[] =>
 
 /** Directories without those inside another: an agent could swap a directory in one it can write. */
 export function outermost(dirs: string[]): string[] {
-    return [...new Set(dirs)].filter((d, _, all) => !under(d, all.filter((other) => other !== d)));
+    return [...new Set(dirs)].filter(
+        (d, _, all) =>
+            !under(
+                d,
+                all.filter((other) => other !== d),
+            ),
+    );
 }
 
 /** A directory, by its real path, and what idAt() said of it when the agent started. */
@@ -815,7 +936,12 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
 
     // By inode too: while a container has the volume of a directory that was
     // deleted, one made anew at that path gets a volume of its own.
-    const volumeOf = (dir: string, writable: boolean) => (writable ? WRITABLE_VOLUME : BIND_VOLUME) + createHash('sha256').update(`${dir}\0${known.find((r) => r.path === dir)?.id?.split(':')[1]}`).digest('hex').slice(0, 24);
+    const volumeOf = (dir: string, writable: boolean) =>
+        (writable ? WRITABLE_VOLUME : BIND_VOLUME) +
+        createHash('sha256')
+            .update(`${dir}\0${known.find((r) => r.path === dir)?.id?.split(':')[1]}`)
+            .digest('hex')
+            .slice(0, 24);
 
     /**
      * The directories writable binds go through, each as { dir, device, volume,
@@ -830,16 +956,24 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
     const writables = outermost(roots.filter((r) => r.writable).map((r) => r.path)).map((dir) => {
         const base = roots.find((r) => r.path === dir)?.base;
         const device = base && !fixed.some((p) => under(p, [base.path])) ? base.path : dir;
-        return { dir, device, volume: volumeOf(device, true), hole: fixed.find((p) => under(p, [dir])), guarded: device !== dir || guards.some((g) => under(g, [device])) };
+        return {
+            dir,
+            device,
+            volume: volumeOf(device, true),
+            hole: fixed.find((p) => under(p, [dir])),
+            guarded: device !== dir || guards.some((g) => under(g, [device])),
+        };
     });
     const bindable = writables.filter((w) => !w.hole);
 
     /** Of those among `mounts` that are writable binds: { mount, from, path }, with the directory of `writables` and the path on the host, neither when the agent can't bind that now. */
     const writableBinds = <M extends Mount>(mounts: M[]) =>
-        mounts.filter((m) => m.ReadOnly !== true && m.Source?.startsWith(WRITABLE_VOLUME)).map((mount) => {
-            const from = bindable.find((w) => w.volume === mount.Source);
-            return from ? { mount, from, path: join(from.device, mount.VolumeOptions?.Subpath ?? '') } : { mount };
-        });
+        mounts
+            .filter((m) => m.ReadOnly !== true && m.Source?.startsWith(WRITABLE_VOLUME))
+            .map((mount) => {
+                const from = bindable.find((w) => w.volume === mount.Source);
+                return from ? { mount, from, path: join(from.device, mount.VolumeOptions?.Subpath ?? '') } : { mount };
+            });
 
     /**
      * What to mount inside the writable binds among `mounts`, so that git's hooks
@@ -851,7 +985,11 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
     function pins(mounts: Mount[], volumes: string[]): Mount[] {
         const out: Mount[] = [];
         const targets = [...mounts.map((m) => m.Target), ...volumes.map((v) => resolve(v))];
-        for (const { mount: { Target }, from, path: bound } of writableBinds(mounts)) {
+        for (const {
+            mount: { Target },
+            from,
+            path: bound,
+        } of writableBinds(mounts)) {
             if (!from) continue;
             // What is mounted there already hides what is below it.
             const others = targets.filter((t) => t !== Target && under(t, [Target]));
@@ -874,12 +1012,17 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
         const given = mounts.filter((m) => !isPin(m));
         for (const { from, path } of writableBinds(given)) {
             if (!from) refuse(`the container has a writable bind from a directory this agent can't write now; ${again}`);
-            if (followInside(path, binds) !== path || !canWrite(path)) refuse(`${path}, which the container binds, is gone, leads elsewhere now, or is read-only for this agent; ${again}`);
+            if (followInside(path, binds) !== path || !canWrite(path))
+                refuse(`${path}, which the container binds, is gone, leads elsewhere now, or is read-only for this agent; ${again}`);
         }
         const key = (m: Mount) => JSON.stringify([m.Source, m.Target, m.ReadOnly === true, m.VolumeOptions?.Subpath]);
         const there = new Set(mounts.filter(isPin).map(key));
         const own = new Set(mounts.map((m) => m.Target));
-        const volumes = [...Object.keys(Config.Volumes), ...Object.keys(HostConfig.Tmpfs), ...Mounts.flatMap((m) => m.Destination || []).filter((t) => !own.has(t))];
+        const volumes = [
+            ...Object.keys(Config.Volumes),
+            ...Object.keys(HostConfig.Tmpfs),
+            ...Mounts.flatMap((m) => m.Destination || []).filter((t) => !own.has(t)),
+        ];
         const wanted = pins(given, volumes);
         if (!wanted.every((m) => there.has(key(m)))) refuse(`the container would leave git's hooks writable; ${again}`);
         // The image may have got a volume just as the container was made.
@@ -907,7 +1050,9 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
             ...Object.keys(HostConfig.Tmpfs),
             ...Object.keys(Config.Volumes),
             '/dev/shm', // Which can be another container's.
-        ].filter(Boolean).map((t) => resolve(t));
+        ]
+            .filter(Boolean)
+            .map((t) => resolve(t));
         const system = targets.find((t) => under(t, ['/proc', '/sys']));
         if (system) refuse(`nothing can be mounted at ${system} in a container with a writable bind of a git repo`);
         const seen = new Map<string, boolean>(); // Whether each is there.
@@ -927,7 +1072,10 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
         if (status === 404) return false;
         const stat = status === 200 ? pathStatOf(headers) : null;
         if (!stat) return refuse(`the daemon didn't say what ${at} is in the container (${status})`, 502);
-        if (stat.isLink) refuse(`${at} is a link in this container, so nothing can be mounted at ${target} together with a writable bind of a git repo; mount it where the link leads`);
+        if (stat.isLink)
+            refuse(
+                `${at} is a link in this container, so nothing can be mounted at ${target} together with a writable bind of a git repo; mount it where the link leads`,
+            );
         return true;
     }
 
@@ -1034,7 +1182,10 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
             async newTag(tag) {
                 if (!isImage(tag)) refuse(`"${tag}" can't name an image`, 400);
                 const there = await find(`${prefix}/images/${tag}/json`, imageOf);
-                if (there && there.Config.Labels[BUILDER] !== account) refuse(`there is an image ${tag} already that this agent didn't build. It can be run, but not replaced; use another name (with compose, another project: -p)`);
+                if (there && there.Config.Labels[BUILDER] !== account)
+                    refuse(
+                        `there is an image ${tag} already that this agent didn't build. It can be run, but not replaced; use another name (with compose, another project: -p)`,
+                    );
             },
         };
         return own;
@@ -1048,7 +1199,12 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
      * for the rest inside that itself, refusing what leads out of it. With
      * `create`, a directory that isn't there is made, as Docker would.
      */
-    async function bindVolume(prefix: string, given: string, make: Req['make'], { writable, create }: BindOptions): Promise<{ volume: string; subpath: string }> {
+    async function bindVolume(
+        prefix: string,
+        given: string,
+        make: Req['make'],
+        { writable, create }: BindOptions,
+    ): Promise<{ volume: string; subpath: string }> {
         const source = resolve(given);
         const gone = binds.find((d) => under(source, [d]) && moved(d));
         if (gone) refuse(`${gone} has moved since this agent started`);
@@ -1058,11 +1214,20 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
         if (missing) real = join(missing.dir, ...missing.names);
         // The same for a link that leads out, or the answer would say what is there.
         if (!real && under(source, dirs)) refuse(`${given} doesn't exist, or leads out of this agent's directories`);
-        if (!real) refuse(`${given} isn't in one of this agent's directories (${dirs.join(', ')}). The user can allow it, by adding it to ref_dirs (read-only) or rw_dirs (writable) in the sandbox block of Kronik's config and starting the agent again`);
+        if (!real)
+            refuse(
+                `${given} isn't in one of this agent's directories (${dirs.join(', ')}). The user can allow it, by adding it to ref_dirs (read-only) or rw_dirs (writable) in the sandbox block of Kronik's config and starting the agent again`,
+            );
         if (missing && !canWrite(real)) refuse(`${given} doesn't exist, and this agent can't make it, as it can't write there`);
-        if (writable && !canWrite(real)) refuse(`${given} is read-only for this agent, so it can only be bound read-only (:ro, or read_only: true). The user can make a directory writable by adding it to rw_dirs in the sandbox block of Kronik's config`);
+        if (writable && !canWrite(real))
+            refuse(
+                `${given} is read-only for this agent, so it can only be bound read-only (:ro, or read_only: true). The user can make a directory writable by adding it to rw_dirs in the sandbox block of Kronik's config`,
+            );
         const from = writable ? writables.find((w) => under(real, [w.dir])) : undefined;
-        if (from?.hole) refuse(`${real} can't be bound writable: ${from.hole}, which is in ${from.dir} as well, is read-only for this agent, and a container could get at it. Bind it :ro, or ask the user to name directories in rw_dirs that don't hold ${from.hole}`);
+        if (from?.hole)
+            refuse(
+                `${real} can't be bound writable: ${from.hole}, which is in ${from.dir} as well, is read-only for this agent, and a container could get at it. Bind it :ro, or ask the user to name directories in rw_dirs that don't hold ${from.hole}`,
+            );
         const root = from ? from.device : binds.find((d) => under(real, [d]));
         if (root === undefined || moved(root)) refuse(`${root ?? real} has moved since this agent started`);
         // The volume has the root's own filesystem only, so the bind would be empty there.
@@ -1080,7 +1245,8 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
             }
             const { made } = await makeVolume(prefix, { Name, DriverOpts, Labels: { [`${RESERVED}bind`]: root } });
             // Someone could have made another by that name.
-            const same = made.Driver === 'local' && Object.keys(made.Options).length === 3 && Object.entries(DriverOpts).every(([k, v]) => made.Options[k] === v);
+            const same =
+                made.Driver === 'local' && Object.keys(made.Options).length === 3 && Object.entries(DriverOpts).every(([k, v]) => made.Options[k] === v);
             if (!same) refuse(`the volume ${Name} isn't the one Kronik makes for ${root}; remove it`);
         });
         return { volume: Name, subpath: relative(root, real) };
@@ -1090,7 +1256,8 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
     async function boundHere(prefix: string, name: string): Promise<void> {
         const dir = (await find(`${prefix}/volumes/${name}`, asVolume))?.Options.device;
         const from = name.startsWith(WRITABLE_VOLUME) ? bindable.map((w) => w.device) : binds;
-        if (typeof dir !== 'string' || !from.includes(dir) || moved(dir)) refuse(`the container binds from ${dir}, which isn't a directory this agent binds from now; create it again`);
+        if (typeof dir !== 'string' || !from.includes(dir) || moved(dir))
+            refuse(`the container binds from ${dir}, which isn't a directory this agent binds from now; create it again`);
     }
 
     return async function check(method, url, json) {
@@ -1108,7 +1275,19 @@ export function createPolicy({ account, roots, readOnly = [], guards = [], ask }
             const query = queryFor(route.params, new URLSearchParams(at < 0 ? '' : url.slice(at + 1)));
             const make: Req['make'] = [];
             const req: Req = {
-                account, query, json, own, found, make, warnings: [], pins, needsPins, isGuarded, inherited: [], stillWritable, inTurn,
+                account,
+                query,
+                json,
+                own,
+                found,
+                make,
+                warnings: [],
+                pins,
+                needsPins,
+                isGuarded,
+                inherited: [],
+                stillWritable,
+                inTurn,
                 bindVolume: (source, how) => bindVolume(prefix, source, make, how),
                 boundHere: (name) => boundHere(prefix, name),
                 checkTargets: (c) => checkTargets(prefix, c),

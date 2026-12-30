@@ -65,8 +65,7 @@ function envFor(account: string | null): NodeJS.ProcessEnv {
     delete e.CONVERSE_SOCKET;
     return e;
 }
-const call = (account: string | null, ...args: string[]) =>
-    run(bin(), account ? [...args, '--account', account] : args, { env: envFor(account) });
+const call = (account: string | null, ...args: string[]) => run(bin(), account ? [...args, '--account', account] : args, { env: envFor(account) });
 
 const callAsync = (account: string, args: string[], opts?: RunOptions) => runAsync(bin(), [...args, '--account', account], { env: envFor(account), ...opts });
 
@@ -101,8 +100,7 @@ const ownAccountFromEnv = (account: string): AccountConfig | null =>
 // A file read that failed has the code; a converse that ran and failed has an
 // exit status and says why. A converse that couldn't be started has neither.
 const DENIED = ['EACCES', 'EPERM'];
-const hidden = (e: unknown) =>
-    DENIED.includes(codeOf(e) ?? '') || (e instanceof CommandError && DENIED.some((c) => e.message.includes(`${c}:`)));
+const hidden = (e: unknown) => DENIED.includes(codeOf(e) ?? '') || (e instanceof CommandError && DENIED.some((c) => e.message.includes(`${c}:`)));
 
 /** {@link listAccounts}, or none when an agent with only its socket can't read them. */
 export function visibleAccounts(): Account[] {
@@ -167,7 +165,10 @@ export function accountRole(ws: { room: string | null }, name: string, accounts:
 
 /** The names of a workspace's agent accounts among `accounts`, in the order they are given out. */
 export const agentAccounts = (ws: { room: string | null }, accounts: readonly Account[]): string[] =>
-    accounts.map((a) => a.name).filter((name) => accountRole(ws, name, accounts) === 'agent').sort();
+    accounts
+        .map((a) => a.name)
+        .filter((name) => accountRole(ws, name, accounts) === 'agent')
+        .sort();
 
 export const send = (account: string | null, to: string, text: string) => call(account, 'send', to, text);
 
@@ -223,7 +224,8 @@ export const createInvite = async (account: string, username: string): Promise<s
     fields(JSON.parse(await callAsync(account, ['invites', 'create', username, '--json'])), "converse's invite", ['token']).token;
 
 /** Register a configured account. Its password is made up, and kept in the keyring, unless it has one. */
-export const registerAccount = (account: string, token: string) => callAsync(account, ['accounts', 'register', '--token', token, '--json'], { timeout: 60_000 });
+export const registerAccount = (account: string, token: string) =>
+    callAsync(account, ['accounts', 'register', '--token', token, '--json'], { timeout: 60_000 });
 
 function roomResult(out: string): RoomResult {
     const r = objectIn(out, "converse's answer about the room");
@@ -274,7 +276,9 @@ export function checkClient(): void {
     try {
         clientPath(cliPath());
     } catch {
-        throw new Error(`${cliPath()} isn't in converse's own package, so it may be a wrapper; set KRONIK_CONVERSE_BIN to the path of the converse command that it runs`);
+        throw new Error(
+            `${cliPath()} isn't in converse's own package, so it may be a wrapper; set KRONIK_CONVERSE_BIN to the path of the converse command that it runs`,
+        );
     }
 }
 
@@ -393,7 +397,11 @@ export const createRoom = (account: string, room: string, { nick, members = [] }
     roomResult(
         call(
             account,
-            'rooms', 'create', room, '--nick', nick,
+            'rooms',
+            'create',
+            room,
+            '--nick',
+            nick,
             ...BREAKOUT_SETTINGS.flatMap((s) => ['--set', s]),
             ...members.flatMap((jid) => ['--member', jid]),
             '--json',

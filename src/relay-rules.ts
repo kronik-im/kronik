@@ -81,9 +81,7 @@ function addressed(msg: Message, ctx: RelayContext): 'breakout' | 'named' | 'rep
  * else may have had it since it was last seen, and the message doesn't say.
  */
 export const senderGone = (msg: Message, ctx: RelayContext): boolean =>
-    candidate(msg, ctx) === 'room' &&
-    !ctx.occupants?.has(senderNick(msg)) &&
-    Boolean(addressed(msg, ctx) || ctx.delegates?.size);
+    candidate(msg, ctx) === 'room' && !ctx.occupants?.has(senderNick(msg)) && Boolean(addressed(msg, ctx) || ctx.delegates?.size);
 
 // Whose messages may be relayed: a member's, and the user's.
 const trusted = (occupant: Occupant, ctx: RelayContext) =>

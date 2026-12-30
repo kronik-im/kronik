@@ -61,11 +61,17 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
     };
     const save = (account: string, items: Item[]) => {
         held.set(account, items);
-        writeState(file(account), items.map((i) => i.msg));
+        writeState(
+            file(account),
+            items.map((i) => i.msg),
+        );
     };
     const remove = (account: string, item: Item) => {
         try {
-            save(account, itemsOf(account).filter((i) => i !== item));
+            save(
+                account,
+                itemsOf(account).filter((i) => i !== item),
+            );
         } catch (e) {
             // Gone from memory all the same. After a restart, `judge` skips it.
             log(`${account}: failed to save that ${item.msg.id} is no longer held: ${messageOf(e)}`);

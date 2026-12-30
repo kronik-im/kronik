@@ -63,13 +63,26 @@ test("the output fits in what Claude Code passes on, whatever the session's sour
 test("it gives the skill's path, this tab's context and the rules that can't wait", () => {
     const { out } = start('startup');
     assert.ok(out.split('\n').includes(SKILL));
-    for (const part of ['account gizmo', 'webshop@conference.example.org', 'me@example.org', '"gizmo: PROJ-180"', 'Your name is gizmo', 'kronik status', '--reply-to']) {
+    for (const part of [
+        'account gizmo',
+        'webshop@conference.example.org',
+        'me@example.org',
+        '"gizmo: PROJ-180"',
+        'Your name is gizmo',
+        'kronik status',
+        '--reply-to',
+    ]) {
         assert.ok(out.includes(part), part);
     }
 });
 
 test('only a session that starts afresh is shown as looking for work', () => {
-    for (const [source, fresh] of [['startup', true], ['clear', true], ['resume', false], ['compact', false]] as [string, boolean][]) {
+    for (const [source, fresh] of [
+        ['startup', true],
+        ['clear', true],
+        ['resume', false],
+        ['compact', false],
+    ] as [string, boolean][]) {
         assert.equal(start(source).calls.includes('fresh'), fresh, source);
     }
 });

@@ -3,7 +3,21 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+    chmodSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    readlinkSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
@@ -28,7 +42,8 @@ const no = async () => false;
 /** Make a new home, with these harness dirs, this process's own. */
 function newHome(...dirs: string[]) {
     const home = mkdtempSync(join(root, 'home-'));
-    for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'KRONIK_STATE_DIR', 'KRONIK_CONVERSE_BIN']) delete process.env[name];
+    for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'KRONIK_STATE_DIR', 'KRONIK_CONVERSE_BIN'])
+        delete process.env[name];
     Object.assign(process.env, { HOME: home, PATH: join(home, 'bin') });
     for (const d of dirs) mkdirSync(join(home, d), { recursive: true });
     return {
@@ -240,7 +255,12 @@ test('the command added runs the hook, and does nothing where the script is gone
     write(join(bin, 'kronik'), '#!/bin/sh\n[ "$1" = tab ] && echo old\nexit 0\n');
     chmodSync(join(bin, 'kronik'), 0o755);
     symlinkSync(process.execPath, join(bin, 'node'));
-    const run = (c: string) => spawnSync('/bin/sh', ['-c', c], { encoding: 'utf8', input: '{"tool_input":{"command":"converse send x hi"}}', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: h.home, HERDR_ENV: '1' } });
+    const run = (c: string) =>
+        spawnSync('/bin/sh', ['-c', c], {
+            encoding: 'utf8',
+            input: '{"tool_input":{"command":"converse send x hi"}}',
+            env: { PATH: `${bin}:/usr/bin:/bin`, HOME: h.home, HERDR_ENV: '1' },
+        });
     assert.match(run(command).stdout, /without renaming your Herdr tab/);
     const gone = run(command.replace('agent-hooks', 'gone'));
     assert.deepEqual([gone.status, gone.stdout, gone.stderr], [0, '', '']);
@@ -283,14 +303,42 @@ test('only hooks whose scripts are surely there are said to be in order', async 
     symlinkSync(HOOKS, h.at('my dir/agent-hooks'));
     symlinkSync(HOOKS, h.at('agent-hooks'));
     const run = async (command: string | ((script: string) => object)) => {
-        const group = (s: string) => [{ hooks: [typeof command === 'function' ? { type: 'command', ...command(s) } : { type: 'command', command: `${command.replace('SCRIPT', `agent-hooks/${s}`)}` }] }];
+        const group = (s: string) => [
+            {
+                hooks: [
+                    typeof command === 'function'
+                        ? { type: 'command', ...command(s) }
+                        : { type: 'command', command: `${command.replace('SCRIPT', `agent-hooks/${s}`)}` },
+                ],
+            },
+        ];
         write(h.settings, JSON.stringify({ hooks: { SessionStart: group('session-start.mjs'), PostToolUse: group('tab-reminder.mjs') } }));
         return installHooks(assert.fail);
     };
-    for (const good of ['node ~/SCRIPT', 'node "$HOME/SCRIPT"', `${process.execPath} $HOME/SCRIPT`, `node '${h.at('my dir')}/SCRIPT'`, `node '${h.home}/SCRIPT'`, `f='${h.at('my dir')}/SCRIPT'; [ ! -f "$f" ] || node "$f"`, `node "${h.at('my dir')}/SCRIPT"`, 'f=~/SCRIPT; [ ! -f $f ] || node $f', (s: string) => ({ command: 'node', args: [h.at('agent-hooks', s)] })]) {
+    for (const good of [
+        'node ~/SCRIPT',
+        'node "$HOME/SCRIPT"',
+        `${process.execPath} $HOME/SCRIPT`,
+        `node '${h.at('my dir')}/SCRIPT'`,
+        `node '${h.home}/SCRIPT'`,
+        `f='${h.at('my dir')}/SCRIPT'; [ ! -f "$f" ] || node "$f"`,
+        `node "${h.at('my dir')}/SCRIPT"`,
+        'f=~/SCRIPT; [ ! -f $f ] || node $f',
+        (s: string) => ({ command: 'node', args: [h.at('agent-hooks', s)] }),
+    ]) {
         assert.deepEqual(await run(good), NONE, String(good));
     }
-    for (const bad of ['node /gone/SCRIPT', 'node "~/SCRIPT"', 'mine.sh; node ~/SCRIPT', `node ${h.at('my dir')}/SCRIPT`, `f='${h.at('my dir')}/SCRIPT'; [ ! -f $f ] || node $f`, '/gone/bin/node ~/SCRIPT', 'cat ~/SCRIPT', (s: string) => ({ command: 'cat', args: [h.at('agent-hooks', s)] }), (s: string) => ({ command: 'node', args: [`/gone/agent-hooks/${s}`] })]) {
+    for (const bad of [
+        'node /gone/SCRIPT',
+        'node "~/SCRIPT"',
+        'mine.sh; node ~/SCRIPT',
+        `node ${h.at('my dir')}/SCRIPT`,
+        `f='${h.at('my dir')}/SCRIPT'; [ ! -f $f ] || node $f`,
+        '/gone/bin/node ~/SCRIPT',
+        'cat ~/SCRIPT',
+        (s: string) => ({ command: 'cat', args: [h.at('agent-hooks', s)] }),
+        (s: string) => ({ command: 'node', args: [`/gone/agent-hooks/${s}`] }),
+    ]) {
         const { lines, problems, ok } = await run(bad);
         assert.deepEqual([problems, ok], [[], false], String(bad));
         assert.match(lines.join('\n'), /Can't tell whether the SessionStart hook .* finds session-start\.mjs[^]*PostToolUse/);
@@ -303,7 +351,10 @@ test('only hooks whose scripts are surely there are said to be in order', async 
 test("a hook setup can't read is mentioned too when the other one is missing", async () => {
     for (const answer of [yes, no, null]) {
         const h = newHome('.claude');
-        write(h.settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'mine.sh; node ~/agent-hooks/session-start.mjs' }] }] } }));
+        write(
+            h.settings,
+            JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'mine.sh; node ~/agent-hooks/session-start.mjs' }] }] } }),
+        );
         const { lines, ok } = await installHooks(answer);
         assert.match(lines.at(-1)!, /Can't tell whether the SessionStart hook/);
         assert.equal(ok, false);
@@ -379,7 +430,12 @@ test('hooks that are gone are repaired, one for each matcher, so that none runs 
     const h = newHome('.claude');
     const gone = '/gone/agent-hooks/session-start.mjs';
     const quoted = `f='/it'\\''s gone/agent-hooks/session-start.mjs'; [ ! -f "$f" ] || node "$f"`;
-    const groups = [hookOf(gone, { matcher: 'startup' }), { matcher: 'resume', hooks: [{ type: 'command', command: quoted }] }, hookOf('~' + gone, { matcher: 'startup' }), hookOf('$HOME' + gone, { matcher: 'clear' })];
+    const groups = [
+        hookOf(gone, { matcher: 'startup' }),
+        { matcher: 'resume', hooks: [{ type: 'command', command: quoted }] },
+        hookOf('~' + gone, { matcher: 'startup' }),
+        hookOf('$HOME' + gone, { matcher: 'clear' }),
+    ];
     write(h.settings, JSON.stringify({ hooks: { SessionStart: groups } }));
     await installHooks(yes);
     const after = h.read().hooks.SessionStart;
@@ -430,7 +486,14 @@ test("a link into a removed worktree of Kronik's is repaired, and a target is pr
 });
 
 test('only a yes is a yes, and the end of the input is a no', async () => {
-    for (const [typed, answer] of [['y\n', true], [' YES \n', true], ['n\n', false], ['\n', false], ['yeah\n', false], ['', false]]) {
+    for (const [typed, answer] of [
+        ['y\n', true],
+        [' YES \n', true],
+        ['n\n', false],
+        ['\n', false],
+        ['yeah\n', false],
+        ['', false],
+    ]) {
         const [input, output] = [new PassThrough(), new PassThrough()];
         input.end(typed);
         assert.equal(await ask('The change', 'Do it?', { input, output }), answer, JSON.stringify(typed));

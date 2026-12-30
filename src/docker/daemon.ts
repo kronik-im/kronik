@@ -53,7 +53,14 @@ const container = object({
         AutoRemove: optional(boolean),
         CapDrop: list(string),
         // As they were asked for; the container's own Mounts are what came of them.
-        Mounts: list(object({ Source: optional(string), Target: string, ReadOnly: optional(boolean), VolumeOptions: object({ Subpath: optional(string), Labels: map }) })),
+        Mounts: list(
+            object({
+                Source: optional(string),
+                Target: string,
+                ReadOnly: optional(boolean),
+                VolumeOptions: object({ Subpath: optional(string), Labels: map }),
+            }),
+        ),
         NetworkMode: optional(string),
         PidMode: optional(string),
         RestartPolicy: object({ Name: optional(string) }),
@@ -86,7 +93,8 @@ export type Exec = ReturnType<typeof exec>;
 
 export const containerOf = (body: unknown): Container => container(body, 'the container');
 /** Unlike the others, a list has to be there: without one, nothing would seem to be in use. */
-export const containersOf = (body: unknown): ListedContainer[] => (Array.isArray(body) ? listed(body, 'the containers') : refuse("the daemon didn't list the containers", 502));
+export const containersOf = (body: unknown): ListedContainer[] =>
+    Array.isArray(body) ? listed(body, 'the containers') : refuse("the daemon didn't list the containers", 502);
 export const networkOf = (body: unknown): Network => network(body, 'the network');
 export const volumeOf = (body: unknown): Volume => volume(body, 'the volume');
 export const imageOf = (body: unknown): Image => image(body, 'the image');
@@ -105,4 +113,5 @@ export function pathStatOf(headers: IncomingHttpHeaders): { isLink: boolean } | 
 }
 
 /** Why the daemon didn't do something, in its own words if it gave any. */
-export const reasonIn = ({ status, body }: Pick<DaemonAnswer, 'status' | 'body'>): string => (isObject(body) && typeof body.message === 'string' ? body.message : `the daemon answered ${status}`);
+export const reasonIn = ({ status, body }: Pick<DaemonAnswer, 'status' | 'body'>): string =>
+    isObject(body) && typeof body.message === 'string' ? body.message : `the daemon answered ${status}`;

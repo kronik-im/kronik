@@ -15,14 +15,18 @@ export type EventData = Fields<never, 'tab_id' | 'pane_id' | 'previous_pane_id' 
 
 const workspaceOf = (x: unknown): Workspace => fields(x, "Herdr's workspace", ['workspace_id', 'label']);
 const tabOf = (x: unknown): Tab => fields(x, "Herdr's tab", ['tab_id', 'workspace_id', 'label']);
-const paneOf = (x: unknown): Pane =>
-    fields(x, "Herdr's pane", ['pane_id', 'tab_id', 'workspace_id'], ['agent', 'agent_status', 'cwd', 'foreground_cwd']);
+const paneOf = (x: unknown): Pane => fields(x, "Herdr's pane", ['pane_id', 'tab_id', 'workspace_id'], ['agent', 'agent_status', 'cwd', 'foreground_cwd']);
 
 /** The data of an event, from the JSON that Herdr gives a hook. */
 export function eventData(json: string): EventData {
     const event: unknown = JSON.parse(json);
     if (!isObject(event)) throw new Error("Herdr's event is not an object");
-    const data: Omit<EventData, 'pane'> & { pane?: unknown } = fields(event.data ?? {}, "Herdr's event", [], ['tab_id', 'pane_id', 'previous_pane_id', 'agent_status']);
+    const data: Omit<EventData, 'pane'> & { pane?: unknown } = fields(
+        event.data ?? {},
+        "Herdr's event",
+        [],
+        ['tab_id', 'pane_id', 'previous_pane_id', 'agent_status'],
+    );
     return { ...data, pane: data.pane ? paneOf(data.pane) : null };
 }
 
@@ -59,10 +63,14 @@ export function ownWorkspaceId(): string | null {
 }
 
 export const listTabs = (workspaceId?: string): Tab[] =>
-    listOf(call('tab', 'list').tabs, "Herdr's tabs").map(tabOf).filter((t) => !workspaceId || t.workspace_id === workspaceId);
+    listOf(call('tab', 'list').tabs, "Herdr's tabs")
+        .map(tabOf)
+        .filter((t) => !workspaceId || t.workspace_id === workspaceId);
 
 export const listPanes = (workspaceId?: string): Pane[] =>
-    listOf(call('pane', 'list').panes, "Herdr's panes").map(paneOf).filter((p) => !workspaceId || p.workspace_id === workspaceId);
+    listOf(call('pane', 'list').panes, "Herdr's panes")
+        .map(paneOf)
+        .filter((p) => !workspaceId || p.workspace_id === workspaceId);
 
 export const renameTab = (id: string, label: string): void => {
     run(bin(), ['tab', 'rename', id, label]);
@@ -159,7 +167,10 @@ export function stoppedJobs(
 ): boolean | null {
     const out = ps();
     if (out.error || out.status !== 0) return null;
-    const rows = out.stdout.trim().split('\n').map((l) => l.trim().split(/\s+/));
+    const rows = out.stdout
+        .trim()
+        .split('\n')
+        .map((l) => l.trim().split(/\s+/));
     if (!rows.some(([p]) => p === String(pid))) return null;
     return rows.some(([, ppid, stat]) => ppid === String(pid) && stat?.startsWith('T'));
 }

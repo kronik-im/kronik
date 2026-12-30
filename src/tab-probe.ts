@@ -14,7 +14,16 @@ function look(name: string): Look {
     if (!file) return { file };
     const r = spawnSync(file, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 });
     if (r.status === 0) return { file, version: r.stdout.trim() };
-    return { file, error: r.error?.message ?? (r.stderr.trim().split('\n').find((l) => /error/i.test(l)) ?? `exited ${r.status ?? r.signal}`) };
+    return {
+        file,
+        error:
+            r.error?.message ??
+            r.stderr
+                .trim()
+                .split('\n')
+                .find((l) => /error/i.test(l)) ??
+            `exited ${r.status ?? r.signal}`,
+    };
 }
 
 const found: Found = { path: PATH, node: look('node'), commands: Object.fromEntries(names.map((n) => [n, look(n)])) };

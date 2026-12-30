@@ -35,7 +35,21 @@ import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import type { Root } from './docker/policy.js';
 import type { ProxySpec } from './docker/proxy.js';
-import { loadConfig, sandboxSettings, configDir, stateDir, sharedDirName, socketPath, checkSandboxRuns, SANDBOX_ALLOW, SANDBOX_BACKENDS, type Config, type SandboxBackend, type SandboxSettings, type WorkspaceSettings } from './config.js';
+import {
+    loadConfig,
+    sandboxSettings,
+    configDir,
+    stateDir,
+    sharedDirName,
+    socketPath,
+    checkSandboxRuns,
+    SANDBOX_ALLOW,
+    SANDBOX_BACKENDS,
+    type Config,
+    type SandboxBackend,
+    type SandboxSettings,
+    type WorkspaceSettings,
+} from './config.js';
 import { workspaceConfig, notSetUp } from './workspace.js';
 
 // How each backend is started. Both take the same arguments and settings.
@@ -121,7 +135,8 @@ type NamedAgent = PaneAgent & { nick: string };
  */
 async function paneAgent(paneId: string, config: Config, ws: WorkspaceSettings, worktree: WorktreeOption | null): Promise<NamedAgent> {
     try {
-        const assign = (accounts: readonly converse.Account[]) => agentForPane(paneId, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
+        const assign = (accounts: readonly converse.Account[]) =>
+            agentForPane(paneId, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
         const { result: agent } = await withAccount(assign, { config, ws, accounts: converse.visibleAccounts() });
         if (agent?.nick) return { ...agent, nick: agent.nick };
         if (agent) throw new Error(`this pane's XMPP account, ${agent.account}, has no "nick" in its converse config`);
@@ -182,7 +197,6 @@ class Grants {
         if (!process.execPath.startsWith('/usr/')) this.readOnly(process.execPath);
     }
 }
-
 
 async function grantConverse(g: Grants, agent: PaneAgent): Promise<void> {
     const { account, room, owner, ws, restrictedDir } = agent;
@@ -280,7 +294,9 @@ function grantShared(g: Grants, agent: NamedAgent): void {
 // opt in. Outside a repo, the starting directory is the project.
 function grantMemory(g: Grants, workspace: string): string {
     const project = projectOf(workspace);
-    const name = basename(project).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80);
+    const name = basename(project)
+        .replace(/[^a-zA-Z0-9._-]/g, '-')
+        .slice(0, 80);
     const key = `${name}-${createHash('sha256').update(project).digest('hex')}`;
     const state = stateDir();
     mkdirSync(state, { recursive: true, mode: 0o700 });
@@ -324,7 +340,8 @@ const join2 = (sep: string, ...parts: (string | undefined)[]): string => nonEmpt
 const joinDirs = (dirs: readonly string[]): string => (dirs.some((d) => /\s/.test(d)) ? dirs.map((d) => `${d}\n`).join('') : dirs.join(' '));
 
 /** Whether agent-sandbox.sh takes an argument right after the harness as the workspace. */
-const namesDir = (a: string | undefined, cwd: string): boolean => !!a && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)));
+const namesDir = (a: string | undefined, cwd: string): boolean =>
+    !!a && !a.startsWith('-') && (a.includes('/') || a === '.' || a === '..' || isDir(resolve(cwd, a)));
 
 /** The dir agent-sandbox.sh will take as the workspace. */
 const workspaceDir = (args: readonly string[], cwd: string): string => (namesDir(args[1], cwd) ? resolve(cwd, args[1]) : cwd);
@@ -441,11 +458,15 @@ function settingsFrom(sb: SandboxSettings | null, env: NodeJS.ProcessEnv, dir: s
  */
 function bindRoots(known: readonly string[], readOnly: readonly string[], writable: readonly string[]): Root[] {
     const roots = new Map<string, Root>();
-    const add = (path: string, id: string | null, write: boolean) => id && !holdsHome(path) && roots.set(path, { path, id, ...((write || roots.get(path)?.writable) && { writable: true }) });
+    const add = (path: string, id: string | null, write: boolean) =>
+        id && !holdsHome(path) && roots.set(path, { path, id, ...((write || roots.get(path)?.writable) && { writable: true }) });
     for (const path of known) if (!idAt(path)) throw movedError(path);
     add(known[0], idAt(known[0]), true);
     const links: [link: string, write: boolean][] = [];
-    for (const [dirs, write] of [[readOnly, false], [writable, true]] as const) {
+    for (const [dirs, write] of [
+        [readOnly, false],
+        [writable, true],
+    ] as const) {
         for (const dir of dirs) {
             const id = idAt(dir);
             if (id) add(dir, id, write);
@@ -503,7 +524,9 @@ interface ReadOnlyOptions {
 /** What the sandbox has read-only wherever it is, as createPolicy()'s `readOnly`. */
 function readOnlyPaths({ roots, harness, backend, state, env }: ReadOnlyOptions): string[] {
     // A directory asked for both ways is writable, but not one of RO_BINDS.
-    const dirs = nonEmpty([env.PROJECT_ROOT, ...splitDirs(env.REF_DIRS)]).map(real).filter((path) => !roots.some((r) => r.writable && r.path === path));
+    const dirs = nonEmpty([env.PROJECT_ROOT, ...splitDirs(env.REF_DIRS)])
+        .map(real)
+        .filter((path) => !roots.some((r) => r.writable && r.path === path));
     const always = nonEmpty([
         ...(env.RO_BINDS ?? '').split(':'),
         ...(state ? [state, ...claudeConfig(state)] : []),
@@ -583,7 +606,22 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     // Never left over from the caller's shell: each comes from this pane's
     // account, or isn't set. And no way to Herdr or Docker's daemon, which the
     // relay and the Docker proxy make unneeded.
-    for (const name of ['CONVERSE_SOCKET', 'CONVERSE_ACCOUNT', 'CONVERSE_ROOM', 'CONVERSE_OWNER', 'CONVERSE_LOG', 'SANDBOX_SHARED', 'SANDBOX_SHARED_OWN', 'KRONIK_SHARED_MEMORY', 'ALLOW_HERDR', 'KRONIK_START_DIR', 'SANDBOX_PINNED', 'SANDBOX_WORKTREE', 'ALLOW_DOCKER', 'DOCKER_SOCK']) {
+    for (const name of [
+        'CONVERSE_SOCKET',
+        'CONVERSE_ACCOUNT',
+        'CONVERSE_ROOM',
+        'CONVERSE_OWNER',
+        'CONVERSE_LOG',
+        'SANDBOX_SHARED',
+        'SANDBOX_SHARED_OWN',
+        'KRONIK_SHARED_MEMORY',
+        'ALLOW_HERDR',
+        'KRONIK_START_DIR',
+        'SANDBOX_PINNED',
+        'SANDBOX_WORKTREE',
+        'ALLOW_DOCKER',
+        'DOCKER_SOCK',
+    ]) {
         delete out[name];
     }
     Object.assign(out, g.env);
@@ -607,11 +645,24 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     let docker: ProxySpec | null = null;
     if (upstream) {
         const roots = bindRoots([workspace, ...known], nonEmpty([out.PROJECT_ROOT, ...ro, ...splitDirs(out.REF_DIRS)]), splitDirs(out.RW_DIRS));
-        docker = { account: agent.account, upstream, roots, readOnly: readOnlyPaths({ roots, harness: args[0], backend, state, env: out }), guards: bindGuards(roots) };
+        docker = {
+            account: agent.account,
+            upstream,
+            roots,
+            readOnly: readOnlyPaths({ roots, harness: args[0], backend, state, env: out }),
+            guards: bindGuards(roots),
+        };
     }
     if (upstream && (start || (dir === process.cwd() ? dir : workspace)) !== workspace) throw movedError(dir);
     // On the process Herdr finds in the pane: the srt backend's is Node.
     if (out.NO_HERDR_HINT !== '1' && ['claude', 'codex', 'opencode'].includes(args[0])) out.HERDR_AGENT = args[0];
     else delete out.HERDR_AGENT;
-    return { file: command[0], argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)], env: out, warnings: g.warnings, docker, notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null };
+    return {
+        file: command[0],
+        argv: [...command, ...memoryArgs(args, explicitWorkspace, memory, g)],
+        env: out,
+        warnings: g.warnings,
+        docker,
+        notice: worktree ? `starting as ${agent.nick}, in the worktree ${name}` : null,
+    };
 }

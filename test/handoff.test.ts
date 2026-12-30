@@ -33,11 +33,15 @@ test('the prompt names the breakout room, when there is one', () => {
 
 test('the agent command fits each harness and launcher', () => {
     assert.deepEqual(agentCommand({ prompt: 'go', worktreeName: 'tab-3', model: 'sonnet' }), [
-        'claude', '--worktree', 'tab-3', '--model', 'sonnet', '--', 'go',
+        'claude',
+        '--worktree',
+        'tab-3',
+        '--model',
+        'sonnet',
+        '--',
+        'go',
     ]);
-    assert.deepEqual(agentCommand({ harness: 'opencode', prompt: 'go', worktreeName: 'tab-3', worktreeDir: '/r/w' }), [
-        'opencode', '/r/w', '--prompt', 'go',
-    ]);
+    assert.deepEqual(agentCommand({ harness: 'opencode', prompt: 'go', worktreeName: 'tab-3', worktreeDir: '/r/w' }), ['opencode', '/r/w', '--prompt', 'go']);
     assert.deepEqual(agentCommand({ harness: 'codex', prompt: 'go', launcher: ['/bin/l'] }), ['/bin/l', 'codex', '--', '--', 'go']);
     assert.equal(shq("it's"), `'it'\\''s'`);
 });
@@ -59,8 +63,28 @@ test('bad refs and options are refused', () => {
 });
 
 const BAD_ISSUES = [
-    '#', '#0', '#0x1', '#17; ls', '#17 ', ' #17', '#17\n', '#-1', '##17', '#12345678901', 'repo#17', 'owner/#17', '/repo#17',
-    '../x#17', 'x/..#17', 'x/.#17', 'a/b/c#17', '-o/repo#17', 'owner/repo', 'owner/re po#17', 'owner/$(ls)#17', 'PR #17',
+    '#',
+    '#0',
+    '#0x1',
+    '#17; ls',
+    '#17 ',
+    ' #17',
+    '#17\n',
+    '#-1',
+    '##17',
+    '#12345678901',
+    'repo#17',
+    'owner/#17',
+    '/repo#17',
+    '../x#17',
+    'x/..#17',
+    'x/.#17',
+    'a/b/c#17',
+    '-o/repo#17',
+    'owner/repo',
+    'owner/re po#17',
+    'owner/$(ls)#17',
+    'PR #17',
 ];
 
 test('GitHub issues are taken as references, malformed ones and --run with one are not', () => {
@@ -69,7 +93,11 @@ test('GitHub issues are taken as references, malformed ones and --run with one a
         assert.throws(() => validate({ ref, run: 'pr-followup' }), /--run needs a "PR <n>" reference/);
     }
     for (const ref of BAD_ISSUES) {
-        assert.throws(() => validate({ ref }), (e) => e instanceof UsageError && /PROJ-180.*PR 415.*#17 or owner\/repo#17/.test(e.message), JSON.stringify(ref));
+        assert.throws(
+            () => validate({ ref }),
+            (e) => e instanceof UsageError && /PROJ-180.*PR 415.*#17 or owner\/repo#17/.test(e.message),
+            JSON.stringify(ref),
+        );
     }
 });
 
@@ -80,11 +108,18 @@ test('the queue delivers everything pending in one prompt, oldest first', async 
     await new Promise((r) => setTimeout(r, 2));
     enqueue('a-tab-1', 'x2', 'second');
     const got: string[] = [];
-    assert.equal(flush('a-tab-1', (t) => got.push(t)), 2);
+    assert.equal(
+        flush('a-tab-1', (t) => got.push(t)),
+        2,
+    );
     assert.deepEqual(got, ['first\nsecond']);
     assert.equal(pending('a-tab-1').length, 0);
     enqueue('a-tab-1', 'x3', 'kept');
-    assert.throws(() => flush('a-tab-1', () => { throw new Error('pane gone'); }));
+    assert.throws(() =>
+        flush('a-tab-1', () => {
+            throw new Error('pane gone');
+        }),
+    );
     assert.equal(pending('a-tab-1').length, 1);
 });
 
@@ -98,9 +133,24 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
     const idle = () => true;
     const vacated = (pane: string) => pane !== 'pt3';
     assert.equal(findEmptyTab(tabs, panes, vacated, idle)?.tab.tab_id, 't2');
-    assert.equal(findEmptyTab(tabs, panes, () => false, idle), null, "a bare number is the user's title like any other");
-    assert.equal(findEmptyTab(tabs, panes, vacated, () => false), null);
-    assert.equal(findEmptyTab(tabs, panes.map((p) => ({ ...p, focused: true })), vacated, idle), null);
+    assert.equal(
+        findEmptyTab(tabs, panes, () => false, idle),
+        null,
+        "a bare number is the user's title like any other",
+    );
+    assert.equal(
+        findEmptyTab(tabs, panes, vacated, () => false),
+        null,
+    );
+    assert.equal(
+        findEmptyTab(
+            tabs,
+            panes.map((p) => ({ ...p, focused: true })),
+            vacated,
+            idle,
+        ),
+        null,
+    );
 });
 
 test('a tab is vacated only when the agent Kronik started there exits, until its title changes', async () => {
@@ -129,12 +179,17 @@ test('a tab is vacated only when the agent Kronik started there exits, until its
 
 test('stoppedJobs: a stopped child, none, or unknown', async () => {
     const { stoppedJobs } = await import('../dist/herdr.js');
-    const ps = (stdout: string, status = 0) => () => ({ stdout, status });
+    const ps =
+        (stdout: string, status = 0) =>
+        () => ({ stdout, status });
     assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  11 10 Sl\n')), false, 'a running child, such as gitstatusd');
     assert.equal(stoppedJobs(10, ps('  10  1 Ss\n  12 10 T\n')), true);
     assert.equal(stoppedJobs(10, ps('  11  1 Ss\n')), null, 'the shell is in another PID namespace');
     assert.equal(stoppedJobs(10, ps('', 1)), null);
-    assert.equal(stoppedJobs(10, () => ({ error: new Error('ENOENT'), status: null, stdout: '' })), null);
+    assert.equal(
+        stoppedJobs(10, () => ({ error: new Error('ENOENT'), status: null, stdout: '' })),
+        null,
+    );
 });
 
 test('--repo must be an absolute path with no control characters', () => {
@@ -199,7 +254,9 @@ test('repoDir: here, the main checkout of the repo given', () => {
     assert.throws(() => repoDir(tmpdir(), { worktree: true, panes: [] }), /isn't in a git checkout.*not a git repository/);
     assert.throws(() => repoDir(join(repo, 'nope'), { worktree: false, panes: [] }), /no such directory/);
     // A linked worktree maps to the checkout it was made from; a submodule is its own.
-    execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'x'], { env: { ...process.env, GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@x' } });
+    execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'x'], {
+        env: { ...process.env, GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@x' },
+    });
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', join(repo, 'wt')]);
     assert.equal(repoDir(join(repo, 'wt'), { worktree: true, panes: [] }), repo);
     const sub = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-sub-')));
@@ -216,10 +273,21 @@ test('--resume takes a UUID, only for claude, and few other options', () => {
     const bad = ['', 'latest', SESSION.slice(1), `${SESSION}0`, `${SESSION}\n`, `${SESSION}; ls`, `$(ls)${SESSION}`, SESSION.toUpperCase(), '--help'];
     for (const resume of bad) assert.throws(() => validate({ resume }), UsageError, JSON.stringify(resume));
     for (const other of [
-        { ref: 'PR 2' }, { note: 'x' }, { ref: 'PR 2', run: 'review' }, { run: 'review' }, { auto: true }, { breakout: true },
-        { harness: 'codex' }, { harness: 'opencode' }, { harness: 'other' },
+        { ref: 'PR 2' },
+        { note: 'x' },
+        { ref: 'PR 2', run: 'review' },
+        { run: 'review' },
+        { auto: true },
+        { breakout: true },
+        { harness: 'codex' },
+        { harness: 'opencode' },
+        { harness: 'other' },
     ]) {
-        assert.throws(() => validate({ resume: SESSION, ...other }), (e) => e instanceof UsageError && /--resume/.test(e.message), JSON.stringify(other));
+        assert.throws(
+            () => validate({ resume: SESSION, ...other }),
+            (e) => e instanceof UsageError && /--resume/.test(e.message),
+            JSON.stringify(other),
+        );
     }
 });
 
@@ -229,14 +297,25 @@ test('a resumed session is told who it is now', () => {
     assert.match(prompt, /Your name is now bender and your XMPP account k-tab-1,/);
     assert.match(prompt, /Rename your tab and announce yourself/);
     assert.deepEqual(agentCommand({ resume: SESSION, prompt: 'go', model: 'opus', launcher: ['/bin/l'] }), [
-        '/bin/l', 'claude', '--', '--resume', SESSION, '--model', 'opus', '--', 'go',
+        '/bin/l',
+        'claude',
+        '--',
+        '--resume',
+        SESSION,
+        '--model',
+        'opus',
+        '--',
+        'go',
     ]);
 });
 
 test('checkSession: the session must be kept for that directory', () => {
     const state = mkdtempSync(join(tmpdir(), 'kronik-claude-'));
     const env = { CLAUDE_SANDBOX_HOME: state, CLAUDE_CONFIG_DIR: '/nonexistent' };
-    assert.throws(() => checkSession(SESSION, '/src/a', env), (e) => e instanceof UsageError && e.message.includes(`no session ${SESSION} in ${state}/projects`));
+    assert.throws(
+        () => checkSession(SESSION, '/src/a', env),
+        (e) => e instanceof UsageError && e.message.includes(`no session ${SESSION} in ${state}/projects`),
+    );
     const keep = (name: string) => {
         mkdirSync(join(state, 'projects', name), { recursive: true });
         writeFileSync(join(state, 'projects', name, `${SESSION}.jsonl`), '');

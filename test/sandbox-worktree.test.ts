@@ -38,17 +38,31 @@ function world({ agents = [] }: { agents?: string[] } = {}) {
         return { name, config: at(`${name}.json`), jid: `${name}@example.org` };
     });
     const tabs = ['w1:t1', 'w1:t2', 'w1:t3'].map((tab_id) => ({ tab_id, workspace_id: 'w1', label: 'x' }));
-    const panes = tabs.flatMap(({ tab_id }) => ['a', 'b'].map((p) => ({
-        pane_id: `${tab_id}${p}`, tab_id, workspace_id: 'w1', agent: agents.includes(`${tab_id}${p}`) ? 'claude' : null,
-    })));
-    script(at('herdr'), `const w = ${JSON.stringify({ workspaces: [{ workspace_id: 'w1', label: 'Test' }], tabs, panes })};
+    const panes = tabs.flatMap(({ tab_id }) =>
+        ['a', 'b'].map((p) => ({
+            pane_id: `${tab_id}${p}`,
+            tab_id,
+            workspace_id: 'w1',
+            agent: agents.includes(`${tab_id}${p}`) ? 'claude' : null,
+        })),
+    );
+    script(
+        at('herdr'),
+        `const w = ${JSON.stringify({ workspaces: [{ workspace_id: 'w1', label: 'Test' }], tabs, panes })};
         const [noun, verb, id] = process.argv.slice(2);
         const r = verb === 'list' ? { [noun + 's']: w[noun + 's'] }
             : verb === 'get' ? { [noun]: w[noun + 's'].find((x) => x[noun + '_id'] === id) }
             : { process_info: { shell_pid: 1, foreground_processes: [{ pid: 1 }] } };
-        console.log(JSON.stringify({ result: r }));`);
-    script(at('converse'), `if (process.argv[2] === 'accounts') for (const a of ${JSON.stringify(accounts)}) console.log(JSON.stringify(a)); else process.exit(1);`);
-    const standIn = script(at('stand-in'), `require('fs').writeFileSync(${JSON.stringify(at('record'))}, JSON.stringify({ argv: process.argv.slice(2), account: process.env.CONVERSE_ACCOUNT, shared: process.env.SANDBOX_SHARED_OWN, worktree: process.env.SANDBOX_WORKTREE }));`);
+        console.log(JSON.stringify({ result: r }));`,
+    );
+    script(
+        at('converse'),
+        `if (process.argv[2] === 'accounts') for (const a of ${JSON.stringify(accounts)}) console.log(JSON.stringify(a)); else process.exit(1);`,
+    );
+    const standIn = script(
+        at('stand-in'),
+        `require('fs').writeFileSync(${JSON.stringify(at('record'))}, JSON.stringify({ argv: process.argv.slice(2), account: process.env.CONVERSE_ACCOUNT, shared: process.env.SANDBOX_SHARED_OWN, worktree: process.env.SANDBOX_WORKTREE }));`,
+    );
     const repo = at('repo');
     git('init', '-q', repo);
     git('-C', repo, 'commit', '-q', '--allow-empty', '-m', 'x');
@@ -58,9 +72,19 @@ function world({ agents = [] }: { agents?: string[] } = {}) {
             cwd,
             encoding: 'utf8',
             env: {
-                PATH: process.env.PATH, HOME: at('home'), KRONIK_SANDBOX_SCRIPT: standIn, HERDR_ENV: '1', HERDR_BIN_PATH: at('herdr'),
-                HERDR_TAB_ID: tab, HERDR_PANE_ID: `${tab}a`, KRONIK_CONVERSE_BIN: at('converse'), KRONIK_CONFIG_DIR: at('config'),
-                KRONIK_STATE_DIR: at('state'), KRONIK_RUNTIME_DIR: at('run'), XDG_STATE_HOME: at('xdg'), ...env,
+                PATH: process.env.PATH,
+                HOME: at('home'),
+                KRONIK_SANDBOX_SCRIPT: standIn,
+                HERDR_ENV: '1',
+                HERDR_BIN_PATH: at('herdr'),
+                HERDR_TAB_ID: tab,
+                HERDR_PANE_ID: `${tab}a`,
+                KRONIK_CONVERSE_BIN: at('converse'),
+                KRONIK_CONFIG_DIR: at('config'),
+                KRONIK_STATE_DIR: at('state'),
+                KRONIK_RUNTIME_DIR: at('run'),
+                XDG_STATE_HOME: at('xdg'),
+                ...env,
             },
         });
         const got = existsSync(at('record')) ? JSON.parse(readFileSync(at('record'), 'utf8')) : null;
@@ -162,7 +186,7 @@ test('an agent that runs in another tab is refused, and the tab stays as it was'
     assert.equal(w.run('w1:t1', ['claude']).name, 'bender');
 });
 
-test("nor can one be taken that is starting, before Herdr shows it, in a tab that had its name for long", () => {
+test('nor can one be taken that is starting, before Herdr shows it, in a tab that had its name for long', () => {
     const w = world();
     w.setTab('w1:t2', 'test-tab-2', 3_600_000);
     assert.equal(w.run('w1:t2', ['claude', '-w']).name, 'gizmo');
@@ -217,7 +241,22 @@ test('what cannot work is refused before the tab gets an agent', () => {
 
 test('worktree.sh makes the worktree once, and runs the command in it', () => {
     const w = world();
-    const sh = (name: string) => spawnSync('sh', ['-c', readFileSync(new URL('../sandbox/worktree.sh', import.meta.url), 'utf8'), 'sh', name, 'sh', '-c', 'pwd; git branch --show-current; ls; echo "$1"', 'sh', 'a b'], { cwd: w.repo, encoding: 'utf8' });
+    const sh = (name: string) =>
+        spawnSync(
+            'sh',
+            [
+                '-c',
+                readFileSync(new URL('../sandbox/worktree.sh', import.meta.url), 'utf8'),
+                'sh',
+                name,
+                'sh',
+                '-c',
+                'pwd; git branch --show-current; ls; echo "$1"',
+                'sh',
+                'a b',
+            ],
+            { cwd: w.repo, encoding: 'utf8' },
+        );
     assert.equal(sh('bender').stdout, `${w.worktree('bender')}\nworktree-bender\na b\n`);
     writeFileSync(join(w.worktree('bender'), 'left'), '');
     assert.equal(sh('bender').stdout, `${w.worktree('bender')}\nworktree-bender\nleft\na b\n`);

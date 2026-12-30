@@ -5,7 +5,18 @@ import * as converse from './converse.js';
 import { loadConfig, readState, writeState, recordFile, readRecords, removeRecord, type Config, type WorkspaceSettings } from './config.js';
 import { workspaceConfig } from './workspace.js';
 import { agentName } from './naming.js';
-import { accountOfPane, assignAccount, freePanes, hasAccount, hasUnseenAgent, holdAccount, movedWithAgent, paneOfAccount, panesWithAccounts, startInPane } from './accounts.js';
+import {
+    accountOfPane,
+    assignAccount,
+    freePanes,
+    hasAccount,
+    hasUnseenAgent,
+    holdAccount,
+    movedWithAgent,
+    paneOfAccount,
+    panesWithAccounts,
+    startInPane,
+} from './accounts.js';
 import { repoOf } from './paths.js';
 import type { Run } from './runs.js';
 
@@ -90,7 +101,18 @@ export function agentForPane(paneId: string, { config = loadConfig(), accounts, 
     }
     const cfg = account ? converse.accountConfig(account, accounts) : null;
     if (!account || !cfg) return null;
-    return { tab, workspace, ws, nick: nameOf(account, cfg), account, room: cfg.room, owner: cfg.owner, restrictedDir: cfg.restrictedDir ?? null, fromEnv: Boolean(cfg.fromEnv), pane };
+    return {
+        tab,
+        workspace,
+        ws,
+        nick: nameOf(account, cfg),
+        account,
+        room: cfg.room,
+        owner: cfg.owner,
+        restrictedDir: cfg.restrictedDir ?? null,
+        fromEnv: Boolean(cfg.fromEnv),
+        pane,
+    };
 }
 
 /**
@@ -210,7 +232,11 @@ export function titleOf(paneId: string, nick: string | null | undefined): string
  * null too when the account's config can't be read. Sandboxed agents see all
  * of this, so add nothing they shouldn't learn of another tab.
  */
-export function tabsOf(workspace: herdr.Workspace, asker: Pick<herdr.Pane, 'pane_id' | 'tab_id'>, { config = loadConfig(), accounts }: LookupOptions = {}): TabDetails[] {
+export function tabsOf(
+    workspace: herdr.Workspace,
+    asker: Pick<herdr.Pane, 'pane_id' | 'tab_id'>,
+    { config = loadConfig(), accounts }: LookupOptions = {},
+): TabDetails[] {
     const ws = workspaceConfig(config, workspace);
     const known = accounts ?? (ws ? converse.visibleAccounts() : []);
     const panes = herdr.listPanes(workspace.workspace_id);
@@ -235,7 +261,10 @@ export function tabsOf(workspace: herdr.Workspace, asker: Pick<herdr.Pane, 'pane
         tab: tab.tab_id,
         label: tab.label,
         own: tab.tab_id === asker.tab_id,
-        agents: panes.filter((p) => p.tab_id === tab.tab_id).map(agentOf).filter((a) => a !== null),
+        agents: panes
+            .filter((p) => p.tab_id === tab.tab_id)
+            .map(agentOf)
+            .filter((a) => a !== null),
     }));
 }
 

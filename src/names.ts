@@ -26,7 +26,9 @@ ishmael quixote aslan
 turing curie hopper kepler galileo euler gauss fermi bohr faraday
 feynman hawking sagan hubble planck euclid hypatia noether mendel lovelace
 zorp bleep snork wibble
-`.trim().split(/\s+/);
+`
+    .trim()
+    .split(/\s+/);
 
 /** An agent's account in a configured workspace. */
 export interface NamedAccount {

@@ -84,7 +84,9 @@ export function completeAccount(raw: AccountFile, want: WantedAccount): { config
         } else if (key === 'nick') {
             // The one planned is another only if this one won't do.
             if (has.trim() !== value) {
-                conflicts.push(`"nick" is ${JSON.stringify(has)}, which is taken or isn't 3 to 8 letters, a to z; change it there to one that's free, such as ${JSON.stringify(value)}`);
+                conflicts.push(
+                    `"nick" is ${JSON.stringify(has)}, which is taken or isn't 3 to 8 letters, a to z; change it there to one that's free, such as ${JSON.stringify(value)}`,
+                );
             }
         } else if (norm(has) !== norm(value)) {
             conflicts.push(`"${key}" is ${JSON.stringify(has)}, not ${JSON.stringify(value)}`);
@@ -192,7 +194,10 @@ export function userAccount(name: string | undefined, accounts: readonly Account
     if (name !== undefined) {
         const account = accounts.find((a) => a.name === name);
         if (!account) throw new Error(`there is no converse account "${name}"; set it up in ${example}`);
-        if (isAgents(account)) throw new SetupUsageError(`"${name}" is an agent's account; name your own there: with kronik setup's --as or --invites-as, or as the workspace's "owner_account" or "invite_account" in ${configFile()}`);
+        if (isAgents(account))
+            throw new SetupUsageError(
+                `"${name}" is an agent's account; name your own there: with kronik setup's --as or --invites-as, or as the workspace's "owner_account" or "invite_account" in ${configFile()}`,
+            );
         return account;
     }
     // Agents' accounts beside it leave converse without a default. One of a
@@ -200,7 +205,10 @@ export function userAccount(name: string | undefined, accounts: readonly Account
     const own = accounts.filter((a) => !isAgents(a) && readObject(a.config, accountShape)?.mode === 'as_user');
     if (!own.length) throw new Error(`your own converse account isn't set up, and it's to own the room; set it up in ${example}`);
     const account = own.find((a) => a.default) ?? (own.length === 1 ? own[0] : null);
-    if (!account) throw new SetupUsageError(`which converse account is yours? Name it with --as: ${own.map((a) => a.name).join(', ')}. That is an option of kronik setup, which keeps it as the workspace's "owner_account" in ${configFile()}`);
+    if (!account)
+        throw new SetupUsageError(
+            `which converse account is yours? Name it with --as: ${own.map((a) => a.name).join(', ')}. That is an option of kronik setup, which keeps it as the workspace's "owner_account" in ${configFile()}`,
+        );
     return account;
 }
 

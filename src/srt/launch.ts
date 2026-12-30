@@ -92,7 +92,7 @@ function noteFor({ env, workspace, tmp, ssh, gh, gui, stateNote }: NoteOptions):
         ? ` ssh authenticates through a forwarded agent socket, so git push works, but you cannot read or copy the key itself.${gh ? ' gh is logged in, so gh pr create works.' : ' gh is not logged in, so leave opening PRs to the human operator.'}`
         : ' Your ~/.ssh is not mounted and no ssh agent is reachable, so you cannot push over an ssh remote or open a PR; commit locally and leave pushing to the human operator.';
     const browser = gui
-        ? " A real browser CAN run inside this sandbox and its window appears on the human operator's screen, so headed browser testing is available to you. The display is Wayland and no X server is reachable; if an older browser dies with \"Missing X server or $DISPLAY\", relaunch it with --ozone-platform=wayland. The browser profile lives in the throwaway home, so it has none of the operator's logins and is discarded on exit; D-Bus errors at startup are expected and harmless. To drive a browser over CDP, start it yourself with --remote-debugging-port=9222 and connect to http://127.0.0.1:9222."
+        ? ' A real browser CAN run inside this sandbox and its window appears on the human operator\'s screen, so headed browser testing is available to you. The display is Wayland and no X server is reachable; if an older browser dies with "Missing X server or $DISPLAY", relaunch it with --ozone-platform=wayland. The browser profile lives in the throwaway home, so it has none of the operator\'s logins and is discarded on exit; D-Bus errors at startup are expected and harmless. To drive a browser over CDP, start it yourself with --remote-debugging-port=9222 and connect to http://127.0.0.1:9222.'
         : ' There is no display, so a browser can only run headless, and Chromium only with its own sandbox off (--no-sandbox, as Playwright runs it). A browser window must be opened on the host by the human operator.';
     const note =
         env.SANDBOX_NOTE ??
@@ -168,7 +168,10 @@ function writeStart({ policy, workspace, tmp }: Launch & { tmp: string }, argv: 
     for (const [path, target] of [...policy.links].sort(([a], [b]) => a.length - b.length)) {
         if (policy.hasHosts(path)) continue;
         const below = policy.needed.has(path) && policy.grantBelow(path);
-        if (below) throw new Error(`${target} can't take the place of ${path} in the sandbox, as ${below} is mounted inside it. Keep what links to that in ${target} itself`);
+        if (below)
+            throw new Error(
+                `${target} can't take the place of ${path} in the sandbox, as ${below} is mounted inside it. Keep what links to that in ${target} itself`,
+            );
         lines.push(`[ -e ${quote(path)} ] || [ -L ${quote(path)} ] || { mkdir -p ${quote(join(path, '..'))} && ln -s ${quote(target)} ${quote(path)}; }`);
     }
     lines.push(`rm -rf ${quote(dir)}`, 'umask "$mask"', 'unset HERDR_AGENT mask', `cd ${quote(workspace)} || exit 1`, `exec ${argv.map(quote).join(' ')}`);
@@ -192,7 +195,9 @@ async function loadSrt(env: NodeJS.ProcessEnv): Promise<typeof SandboxManager> {
         const { version } = JSON.parse(readFileSync(join(file, '../../package.json'), 'utf8'));
         if (version === want) return (await import(pathToFileURL(file).href)).SandboxManager;
     }
-    throw new Error(`${name} ${want} isn't installed. Run \`npm install\` in Kronik's checkout, or \`npm install -g kronik\`. Or set "backend": "bwrap" in the sandbox block of Kronik's config`);
+    throw new Error(
+        `${name} ${want} isn't installed. Run \`npm install\` in Kronik's checkout, or \`npm install -g kronik\`. Or set "backend": "bwrap" in the sandbox block of Kronik's config`,
+    );
 }
 
 async function wrap(SRT: typeof SandboxManager, { policy, env }: Launch, command: string): Promise<string> {
@@ -260,7 +265,10 @@ export async function launch(argv: readonly string[], env: NodeJS.ProcessEnv): P
     if (harness === undefined || !isHarness(harness)) throw Object.assign(new Error(`unsupported agent: ${harness}\n${USAGE}`), { exit: 2 });
     if (!sandboxRuns()) throw new Error(LINUX_ONLY);
     const refused = ONLY_BWRAP.filter((name) => env[name] && env[name] !== '0');
-    if (refused.length) throw new Error(`the srt backend doesn't support ${refused.join(', ')}. Unset ${refused.length > 1 ? 'them' : 'it'}, or set "backend": "bwrap" in the sandbox block of Kronik's config`);
+    if (refused.length)
+        throw new Error(
+            `the srt backend doesn't support ${refused.join(', ')}. Unset ${refused.length > 1 ? 'them' : 'it'}, or set "backend": "bwrap" in the sandbox block of Kronik's config`,
+        );
     const SRT = await loadSrt(env);
 
     const home = homedir();

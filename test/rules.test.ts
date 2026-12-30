@@ -33,12 +33,14 @@ const ctx: RelayContext = {
     nick: 'tab-1',
     room: ROOM,
     owner: 'jc@example.org',
-    occupants: new Map([
-        { nick: 'tab-3', jid: 'w-tab-3@example.org', affiliation: 'member' },
-        { nick: 'tab-5', jid: 'w-tab-5@example.org', affiliation: 'member' },
-        { nick: 'jc', jid: 'jc@example.org', affiliation: 'owner' },
-        { nick: 'guest', jid: 'guest@elsewhere.org', affiliation: 'none' },
-    ].map((o) => [o.nick, o])),
+    occupants: new Map(
+        [
+            { nick: 'tab-3', jid: 'w-tab-3@example.org', affiliation: 'member' },
+            { nick: 'tab-5', jid: 'w-tab-5@example.org', affiliation: 'member' },
+            { nick: 'jc', jid: 'jc@example.org', affiliation: 'owner' },
+            { nick: 'guest', jid: 'guest@elsewhere.org', affiliation: 'none' },
+        ].map((o) => [o.nick, o]),
+    ),
     ownIds: new Set(['mine-1']),
     delegates: new Set(['w-tab-5@example.org']),
 };

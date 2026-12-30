@@ -1,6 +1,19 @@
 // Questions about paths that decide what a sandbox mounts.
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
+import {
+    closeSync,
+    constants,
+    existsSync,
+    fstatSync,
+    lstatSync,
+    mkdirSync,
+    openSync,
+    readSync,
+    readlinkSync,
+    realpathSync,
+    statSync,
+    type Stats,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { codeOf } from './json.js';
