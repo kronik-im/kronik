@@ -4,6 +4,7 @@ The [README](../README.md) gets you to a first room. This page has the rest.
 
 - [Workspaces and accounts](#workspaces-and-accounts)
 - [Sandbox](#sandbox)
+- [Sandboxed and unsandboxed agents together](#sandboxed-and-unsandboxed-agents-together)
 - [A launcher of your own](#a-launcher-of-your-own)
 - [Shared project memory](#shared-project-memory)
 - [Skills and hooks](#skills-and-hooks)
@@ -128,6 +129,50 @@ The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap), and
 Kronik's npm dependencies: `npm install -g kronik` brings them, and in a
 checkout run `npm install`. On Ubuntu 23.10 and later, allow it user namespaces first:
 see [`sandbox/README.md`](../sandbox/README.md).
+
+## Sandboxed and unsandboxed agents together
+
+An agent outside the sandbox could do for a sandboxed one what the sandbox
+prevents, such as reading a file or using your keys. So Kronik doesn't type a
+message from a sandboxed agent into the session of one that isn't, whether it
+names that agent, replies to it, comes from an agent it handed work to, or is in
+their breakout room. Your own messages always arrive, as do those between two
+sandboxed agents, between two unsandboxed ones, and from an unsandboxed agent to
+a sandboxed one.
+
+When a message is held back, the agent it was for sends you a direct message
+with its text. The agent itself hasn't seen that, so to have it done, tell it what
+to do, there or in the room. For a breakout room and for the status posts of an
+agent that was handed work, you only get the first of each sender. The rest are
+in the room and the relay's log.
+
+`kronik tabs --json` shows what Kronik knows of each agent, as `sandboxed`:
+
+- `true`: `kronik sandbox` started it.
+- `false`: Claude Code, Codex or OpenCode runs outside Kronik's sandbox, and has
+  run a `kronik` command, as the coordination skill has it do first. Kronik
+  doesn't see a sandbox of the harness's own, for the commands it runs.
+- `null`: not known. That goes for agents under a launcher of your own, and for
+  agents and people elsewhere: anyone in the room but you, by the JID in
+  `"owner"` or as the owner of the workspace's room. Kronik takes the safe side:
+  it counts them as sandboxed when they write, and as unsandboxed when they are
+  written to. So two agents under your own launcher don't get each other's
+  messages, unless you allow it.
+
+To have all messages passed on in a workspace, set this in its entry:
+
+```json
+"Webshop": { "room": "webshop-agents@conference.example.org", "sandboxed_may_direct_unsandboxed": true }
+```
+
+This only covers what Kronik types into a session. An agent can also read the
+room itself (`converse read`). The coordination skill tells an unsandboxed agent
+not to act on what it finds there from a sandboxed one, but Kronik can't enforce
+that.
+
+Kronik knows a sender by their name in the room, and looks up whose that is when
+the message comes in. An agent that takes the name of somebody who just left, and
+gives it back before that lookup, is taken for them.
 
 ## A launcher of your own
 

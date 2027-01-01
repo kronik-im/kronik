@@ -15,6 +15,7 @@ process.env.KRONIK_RUNTIME_DIR = join(root, 'run');
 const { listen, unlisten } = await import('../dist/relay-socket.js');
 const { answerRequest } = await import('../dist/relay.js');
 const { writeState, recordFile } = await import('../dist/config.js');
+const { startOf } = await import('../dist/processes.js');
 const { accountConfig } = await import('../dist/converse.js');
 const { repoOf } = await import('../dist/paths.js');
 
@@ -96,10 +97,10 @@ writeFileSync(join(process.env.KRONIK_CONFIG_DIR!, 'config.json'), JSON.stringif
 writeState(recordFile('labels', 'w1:p6'), 'gizmo: PR 41');
 writeState(recordFile('labels', 'w1:p3'), 'zorp: PR 1'); // Of an agent that was there before.
 const agents = {
-    bender: { name: 'bender', account: 'test-tab-1', own: true, title: null, state: 'working', repo: shop },
-    marvin: { name: 'marvin', account: 'test-tab-2', own: false, title: null, state: 'idle', repo: wiki },
-    gort: { name: 'gort', account: 'test-tab-3', own: false, title: null, state: null, repo: null },
-    gizmo: { name: 'gizmo', account: 'test-tab-4', own: false, title: 'gizmo: PR 41', state: 'done', repo: shop },
+    bender: { name: 'bender', account: 'test-tab-1', own: true, title: null, state: 'working', sandboxed: null, repo: shop },
+    marvin: { name: 'marvin', account: 'test-tab-2', own: false, title: null, state: 'idle', sandboxed: null, repo: wiki },
+    gort: { name: 'gort', account: 'test-tab-3', own: false, title: null, state: null, sandboxed: null, repo: null },
+    gizmo: { name: 'gizmo', account: 'test-tab-4', own: false, title: 'gizmo: PR 41', state: 'done', sandboxed: null, repo: shop },
 };
 const tabsWith = ({ bender, marvin, gort, gizmo }: Record<string, object>) => [
     { tab: 'w1:t1', label: 'bender: PR 39', own: true, agents: [bender, gizmo] },
@@ -176,16 +177,16 @@ test('an agent that is starting, or that Herdr cannot see, has the state unknown
     const busy = { process_info: { shell_pid: 1, foreground_processes: [{ pid: 2 }] } };
     try {
         writeState(runs, { since: Date.now(), pane: 'w1:p4', tab: 'w1:t3' });
-        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'just launched');
+        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', sandboxed: null, repo: shop }, 'just launched');
         writeState(runs, { since: 1, pane: 'w1:p4', tab: 'w1:t3' });
         assert.deepEqual(await gort(), agents.gort, 'back at the prompt');
         herdrSays({ ...herdr, 'pane process-info': busy });
-        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'hidden by its launcher');
+        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', sandboxed: null, repo: shop }, 'hidden by its launcher');
         rmSync(join(process.env.KRONIK_STATE_DIR!, runs));
         // Started by hand with kronik sandbox, which became the process that is the agent.
         const record = recordFile('agents', 'w1:p4');
-        writeState(record, { account: 'test-tab-3', at: 1, pid: process.pid });
-        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', repo: shop }, 'started by hand, and hidden');
+        writeState(record, { account: 'test-tab-3', at: 1, pid: process.pid, pidStart: startOf(process.pid) });
+        assert.deepEqual(await gort(), { ...agents.gort, state: 'unknown', sandboxed: true, repo: shop }, 'started by hand, and hidden');
         writeState(record, { account: 'test-tab-3', at: 1, pid: deadPid });
         assert.deepEqual(await gort(), agents.gort, 'the user runs something where an agent exited');
     } finally {

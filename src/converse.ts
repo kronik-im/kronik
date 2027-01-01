@@ -172,6 +172,9 @@ export const agentAccounts = (ws: { room: string | null }, accounts: readonly Ac
 
 export const send = (account: string | null, to: string, text: string) => call(account, 'send', to, text);
 
+/** As {@link send}, without blocking meanwhile. */
+export const sendAsync = (account: string, to: string, text: string) => callAsync(account, ['send', to, text]);
+
 // Without text the daemon keeps the status message it has; '' clears it.
 export const setPresence = (account: string | null, show: string, text?: string) =>
     call(account, 'presence', 'set', show, ...(text === undefined ? [] : [text]));

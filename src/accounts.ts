@@ -1,7 +1,9 @@
 // Which XMPP account the agent in each Herdr pane has: one record per pane,
 // agents/<pane id>.json: { account, at, exited, pid }, with `at` when an agent
-// last started or exited there, in ms, `exited` true if it was an exit, and
-// `pid` the process `kronik sandbox` became, if that started it. Herdr keeps a
+// last started or exited there, in ms, `exited` true if it was an exit,
+// `pid` the process `kronik sandbox` became, if that started it, and
+// `unsandboxedPid` that of an agent in no sandbox (see sandboxedIn), each with
+// its start (see startOf), as pids are used again. Herdr keeps a
 // pane's id across its own restarts, and uses none twice. A pane moved to
 // another workspace gets a new one, but Herdr still finds it by the old one.
 //
@@ -21,6 +23,7 @@ import { loadConfig, noRoom, stateDir, readState, writeState, recordFile, readRe
 import { workspaceConfig } from './workspace.js';
 import { codeOf } from './json.js';
 import { runOf } from './runs.js';
+import { harnessAbove, processes, startOf, type Process } from './processes.js';
 
 /** What is kept of a pane's account. */
 interface PaneRecord {
@@ -29,6 +32,9 @@ interface PaneRecord {
     at: number;
     exited?: boolean;
     pid?: number;
+    pidStart?: string;
+    unsandboxedPid?: number;
+    unsandboxedStart?: string;
 }
 type Entry = [paneId: string, record: PaneRecord];
 
@@ -137,8 +143,16 @@ const MAKES = 'start the agent with `kronik sandbox` or `kronik handoff`, which 
 const isReservation = (id: string) => id.startsWith('reserved-');
 const recordOf = (paneId: string) => readState<PaneRecord | null>(recordFile(AGENTS, paneId), null);
 const records = () => readRecords<PaneRecord>(AGENTS).filter((e): e is Entry => typeof e[1]?.account === 'string');
-const write = (paneId: string, { account, at, exited, pid }: PaneRecord) =>
-    writeState(recordFile(AGENTS, paneId), { account, at, ...(exited && { exited }), ...(pid && { pid }) });
+const write = (paneId: string, { account, at, exited, ...agent }: PaneRecord) =>
+    writeState(recordFile(AGENTS, paneId), { account, at, ...(exited && { exited }), ...agent });
+
+/** What a record says of processes that still run. */
+function liveIn(r: PaneRecord | null): Pick<PaneRecord, 'pid' | 'pidStart' | 'unsandboxedPid' | 'unsandboxedStart'> {
+    const { pidStart, unsandboxedPid, unsandboxedStart } = r ?? {};
+    const pid = livePid(r);
+    const outside = unsandboxedPid && startOf(unsandboxedPid) === unsandboxedStart;
+    return { ...(pid && { pid, pidStart }), ...(outside && { unsandboxedPid, unsandboxedStart }) };
+}
 
 /** What is kept of an account that isn't finished (see new-accounts.js). */
 export interface UnfinishedMark {
@@ -225,7 +239,7 @@ export function hasUnseenAgent(pane: Pick<herdr.Pane, 'pane_id' | 'agent'>, { no
 }
 
 /** The pid of a record, if that process still runs. */
-const livePid = (r: PaneRecord | null) => (r?.pid && processAlive(r.pid) ? r.pid : undefined);
+const livePid = (r: PaneRecord | null) => (r?.pid && processAlive(r.pid) && (!r.pidStart || startOf(r.pid) === r.pidStart) ? r.pid : undefined);
 
 /**
  * The account to give a pane: its own, else the first free one, else that of
@@ -298,7 +312,7 @@ export function startInPane(paneId: string, { ws, accounts, only, pid, now = Dat
         // frees the account at once if the agent fails to start (see noteExited).
         const run = runOf(account);
         const launched = last?.account === account && !last.exited && now - last.at < GRACE_MS && run?.pane === paneId;
-        if (launched) write(paneId, { account, at: last.at, pid });
+        if (launched) write(paneId, { ...recordOf(paneId), account, at: last.at });
         return account;
     });
 }
@@ -308,7 +322,9 @@ function assign(paneId: string, { ws, accounts, only, pid, now }: PickOptions & 
     const { account, from } = pickAccount(paneId, { ws, accounts, only, now });
     const was = recordOf(paneId);
     if (from) removeRecord(AGENTS, from);
-    write(paneId, { account, at: now, pid: pid ?? (was?.account === account ? livePid(was) : undefined) });
+    // One in no sandbox may itself have started `pid`, and go on after it.
+    const live = liveIn(was?.account === account ? was : null);
+    write(paneId, { account, at: now, ...live, ...(pid && { pid, pidStart: startOf(pid) ?? undefined }) });
     return account;
 }
 
@@ -355,9 +371,49 @@ export function holdAccount(paneId: string, account: string, { now = Date.now() 
     return withLock(() => {
         const r = recordOf(paneId);
         if (r?.account !== account) return false;
-        write(paneId, { account, at: now, pid: livePid(r) });
+        write(paneId, { account, at: now, ...liveIn(r) });
         return true;
     });
+}
+
+/**
+ * Note the process of the agent in a pane, if it runs this very command and so
+ * is in no sandbox. That takes writing Kronik's state, which a sandboxed agent
+ * can't do, and whoever can might as well type into any agent's session. A
+ * command that the user or a launcher runs there notes nothing.
+ */
+export function noteUnsandboxed(paneId: string, account: string, shell: number | null): void {
+    const unsandboxedPid = shell === null ? null : harnessAbove(process.pid, shell, processes());
+    const unsandboxedStart = unsandboxedPid && startOf(unsandboxedPid);
+    if (!unsandboxedPid || !unsandboxedStart) return;
+    const was = recordOf(paneId);
+    if (was?.unsandboxedPid === unsandboxedPid && was.unsandboxedStart === unsandboxedStart) return;
+    withLock(() => {
+        const r = recordOf(paneId);
+        if (r?.account === account) write(paneId, { ...r, unsandboxedPid, unsandboxedStart });
+    });
+}
+
+/** Whether an agent is sandboxed, or null when Kronik doesn't know. */
+export type Sandboxed = boolean | null;
+
+/**
+ * Whether the agent in a pane is sandboxed, or null when that isn't known: it
+ * runs under a launcher of the user's, say, has run no `kronik` command yet, or
+ * is suspended, so that another may run in front of it. With `at`, in ms,
+ * whether the one that ran there then was: one from before this agent may have
+ * been sandboxed. Throws when the processes can't be listed.
+ */
+export function sandboxedIn(paneId: string, { at, all = processes() }: { at?: number; all?: ReadonlyMap<number, Process> } = {}): Sandboxed {
+    const r = recordOf(paneId);
+    if (!r || r.exited) return null;
+    const known = (pid?: number, start?: string) => (pid && start && startOf(pid) === start ? all.get(pid) : undefined);
+    const inside = known(r.pid, r.pidStart);
+    const outside = known(r.unsandboxedPid, r.unsandboxedStart);
+    // With both, one started the other, unless the one outside is suspended.
+    if (inside) return inside.stopped || (outside && !outside.stopped) ? null : true;
+    if (!outside || outside.stopped) return null;
+    return at === undefined || at >= outside.since ? false : null;
 }
 
 /**

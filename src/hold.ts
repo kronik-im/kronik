@@ -25,8 +25,12 @@ export type Occupants = ReadonlyMap<string, Occupant>;
 interface HoldOptions {
     /** The room's occupants, by nick. Rejects while the daemon isn't in the room. */
     lookup: (account: string, room: string) => Promise<Occupants>;
-    /** Relays the message, or not. If it throws, the message is held and judged again later. */
-    judge: (account: string, msg: Message, occupants: Occupants) => void;
+    /**
+     * Relays the message, or not. If it throws, the message is held and judged again later.
+     * `fresh` is whether the occupants were asked for after it came. Without that, someone
+     * else may have had its sender's name before: it can return 'stale' to have them asked again.
+     */
+    judge: (account: string, msg: Message, occupants: Occupants, fresh: boolean) => unknown;
     /** The message was given up on. */
     drop: (account: string, msg: Message) => void;
     /** Whether the account still has an agent. */
@@ -100,7 +104,10 @@ export function createHold({ lookup, judge, drop, active, log, retryMs = RETRY_M
                     lists.set(key, { ...asked, map });
                     continue;
                 }
-                judge(account, item.msg, list.map);
+                if (judge(account, item.msg, list.map, list.seq > item.seq) === 'stale') {
+                    lists.delete(key);
+                    continue;
+                }
                 remove(account, item);
             }
         } catch (e) {

@@ -2,7 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { composeLabel, agentName } from '../dist/naming.js';
 import { showFor } from '../dist/presence.js';
-import { relayReason, candidate, senderGone, senderNoMember, namesNick, formatForPane, type RelayContext } from '../dist/relay-rules.js';
+import {
+    relayReason,
+    candidate,
+    senderGone,
+    senderNoMember,
+    namesNick,
+    formatForPane,
+    agentSender,
+    mayDirect,
+    type RelayContext,
+} from '../dist/relay-rules.js';
 
 test("titles show the agent's name, once, and refuse long text", () => {
     assert.equal(composeLabel('bender', 'PROJ-175/PR 415'), 'bender: PROJ-175/PR 415');
@@ -119,6 +129,36 @@ test("only a room message that may be the agent's needs the occupants", () => {
     assert.equal(candidate({ ...dm, conversation: 'x@example.org', from: 'x@example.org/r' }, ctx), null);
     assert.equal(candidate(roomMsg('guest', 'tab-1: do this'), ctx), 'room');
     assert.equal(candidate(roomMsg('tab-1', 'mine'), ctx), null);
+});
+
+test('a sender that may be sandboxed directs only an agent that is', () => {
+    const states = [true, false, null];
+    const pairs = states.flatMap((senderSandboxed) => states.map((receiverSandboxed) => ({ senderSandboxed, receiverSandboxed })));
+    assert.deepEqual(
+        pairs.filter((p) => !mayDirect(p)),
+        [
+            { senderSandboxed: true, receiverSandboxed: false },
+            { senderSandboxed: true, receiverSandboxed: null },
+            { senderSandboxed: null, receiverSandboxed: false },
+            { senderSandboxed: null, receiverSandboxed: null },
+        ],
+    );
+});
+
+test("the user is told from the agents by their JID, or as the workspace room's owner", () => {
+    const BREAKOUT = 'agents-tab-1-tab-3@conference.example.org';
+    const occupants = new Map([
+        ['jc', { nick: 'jc', jid: 'JC@example.org/phone', affiliation: 'none' }],
+        ['me', { nick: 'me', jid: 'me@elsewhere.org', affiliation: 'owner' }],
+        ['tab-3', { nick: 'tab-3', jid: 'w-tab-3@example.org', affiliation: 'owner' }],
+    ]);
+    const c = { ...ctx, occupants, breakouts: new Set([BREAKOUT]) };
+    const sender = (nick: string, room = ROOM) =>
+        agentSender({ ...roomMsg(nick, 'tab-1: hi'), conversation: room }, c, (jid) => jid === 'w-tab-3@example.org')?.nick ?? null;
+    assert.equal(sender('jc'), null);
+    assert.equal(sender('me'), null);
+    assert.equal(sender('me', BREAKOUT), 'me', 'an agent elsewhere may own that room');
+    assert.equal(sender('tab-3'), 'tab-3');
 });
 
 test('nick matching takes whole words and @mentions', () => {
