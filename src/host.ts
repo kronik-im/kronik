@@ -172,8 +172,8 @@ export interface Host {
     speaker(): { key: string; agent: boolean };
     /** The area this process is in, or null when the host can't say. */
     ownArea(): string | null;
-    /** The workspace this process is in, which may have no seat, or null when the host can't say. */
-    ownWorkspace(config: Config): HostWorkspace | null;
+    /** The workspace this process is in, which may have no seat, and its area, or null when the host can't say. */
+    ownWorkspace(config: Config): (HostWorkspace & { readonly area: string }) | null;
 
     // Its agents. Each of these throws a HostUnreachableError when the host can't be asked.
 

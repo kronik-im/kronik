@@ -128,7 +128,7 @@ export function hostContract(name: string, world: () => HostWorld): void {
         const found = host.workspaceOf(config, seats[0]);
         assert.deepEqual([found.key, found.problem], ['Test', null]);
         enter(key);
-        assert.deepEqual(host.ownWorkspace(config), found);
+        assert.deepEqual(host.ownWorkspace(config), { ...found, area: seats[0].area });
         enter(null);
         assert.equal(host.ownWorkspace(config), null);
         const gone = (e: unknown) => e instanceof Error && !(e instanceof HostUnreachableError);
