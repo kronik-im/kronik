@@ -41,7 +41,8 @@ Commands:
                     (whether it's this agent), title (the one it gave the tab,
                     which a tab with more agents doesn't show, or null), state
                     (Herdr's status of the agent, "unknown" while it starts or
-                    if Herdr can't see it, or null when it has exited) and repo
+                    if Herdr can't see it, or null when it has exited),
+                    sandboxed (true, false, or null if not known) and repo
                     (the main checkout of the repo its pane's shell is in, or
                     null)
   fresh             Show this agent as looking for work (for a SessionStart hook)

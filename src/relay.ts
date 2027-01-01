@@ -14,11 +14,12 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { allAgents, paneForAccount, tabsOf, labelsOf, type Agent } from './agents.js';
-import { assignRunning } from './accounts.js';
+import { agentForAccount, allAgents, paneForAccount, tabsOf, labelsOf, type Agent } from './agents.js';
+import { assignRunning, paneOfAccount, sandboxedIn, type Sandboxed } from './accounts.js';
 import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath, type Config } from './config.js';
+import { processes, type Process } from './processes.js';
 import { codeOf, isObject, messageOf } from './json.js';
-import { relayReason, candidate, senderGone, senderNoMember, formatForPane, type RelayContext } from './relay-rules.js';
+import { relayReason, candidate, senderGone, senderNoMember, agentSender, mayDirect, formatForPane, type RelayContext } from './relay-rules.js';
 import { createHold, type Occupants } from './hold.js';
 import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
 import { enqueue, flush, pending } from './queue.js';
@@ -124,7 +125,43 @@ export function deliverIfIdle(account: string, paneId: string): number {
         }
         if (draft) return 0;
     }
-    return flush(account, (text) => herdr.promptAgent(paneId, text));
+    return flush(account, (text) => herdr.promptAgent(paneId, text), {
+        // Another agent may run in the pane by now than when they were queued.
+        sandboxed: () => {
+            try {
+                return sandboxedIn(pane.pane_id);
+            } catch (e) {
+                log(`${account}: some messages wait: ${messageOf(e)}`);
+                throw e;
+            }
+        },
+        holdBack: (from, text) => {
+            log(`${account}: held back, as this agent may not be sandboxed: ${text}`);
+            void tellHeldBack(agentForAccount(account), from, text);
+        },
+    });
+}
+
+/**
+ * Tell the user of a message that was held back from `agent`: in a direct
+ * message from it, which reaches them anywhere. Else through Herdr, as when
+ * the agent has gone, since sending would log it in again. `more` is whether
+ * this is only said of the sender's first post.
+ */
+async function tellHeldBack(agent: Pick<Agent, 'account' | 'nick' | 'owner'> | null, from: string, text: string, more = false): Promise<void> {
+    const to = agent?.nick ?? 'an agent that has gone';
+    const what =
+        `Kronik held back this message from ${to}, as ${from} may be sandboxed and ${to} may not be: "${text}". ` +
+        `${to} hasn't seen it, so if you want it done, say what to do, here or in the room.` +
+        (more ? ` What else ${from} posts there is held back too, without a message like this.` : '');
+    try {
+        if (!agent || runSince(agent.account) === null) throw new Error('the agent has gone');
+        if (!agent.owner) throw new Error("the account's config names no owner");
+        await converse.sendAsync(agent.account, agent.owner, what);
+    } catch (e) {
+        log(`${agent?.account ?? to}: couldn't tell the user in a direct message: ${messageOf(e)}`);
+        herdr.notify('Kronik held back a message', what);
+    }
 }
 
 // The accounts whose messages wait on a draft, to log only the changes.
@@ -281,6 +318,15 @@ export async function syncSockets(
     }
 }
 
+/** Whether an account is the user's, not an agent's. One whose config can't be read isn't. */
+function isUsersOwn({ name }: converse.Account, accounts: readonly converse.Account[]): boolean {
+    try {
+        return converse.accountConfig(name, accounts)?.mode === 'as_user';
+    } catch {
+        return false;
+    }
+}
+
 /** An agent the relay can pass messages on to. */
 type Reachable = Agent & { nick: string; room: string };
 const isReachable = (agent: Agent): agent is Reachable => Boolean(agent.nick && agent.room);
@@ -313,6 +359,8 @@ export async function runRelay(): Promise<void> {
     const ownIds = new Map<string, Set<string>>(); // by account
     const sockets = new Map<string, Server | null>(); // by account, null while it starts
     const jids = new Map<string, string>(); // by account
+    const agentJids = new Set<string>(); // of all accounts but the user's own, kept if a listing leaves one out
+    const told = new Set<string>(); // whose posts the user knows are held back, and from which run
     const refused = new Set<string>(); // ids of the panes told they get no account
     let handoffs: Promise<unknown> = Promise.resolve();
     let syncing = Promise.resolve();
@@ -346,10 +394,31 @@ export async function runRelay(): Promise<void> {
         since: runSince(agent.account),
     });
 
-    const judge = (account: string, msg: converse.Message, occupants?: Occupants) => {
+    /** The account of a room's occupant, if it is one of this machine's. */
+    const accountOf = ({ jid }: converse.Occupant): string | undefined => {
+        const own = (jid ?? '').split('/')[0].toLowerCase();
+        return [...jids].find(([, j]) => j === own)?.[0];
+    };
+    const isSenderSandboxed = (from: converse.Occupant, { time }: converse.Message, all: ReadonlyMap<number, Process>): Sandboxed => {
+        const account = accountOf(from);
+        const pane = account === undefined ? null : paneOfAccount(account);
+        return pane === null ? null : sandboxedIn(pane, { at: Date.parse(time ?? ''), all });
+    };
+
+    /** The processes that run now, or null when that can't be told. */
+    const processesNow = (account: string): ReadonlyMap<number, Process> | null => {
+        try {
+            return processes();
+        } catch (e) {
+            log(`${account}: can't tell who is sandboxed: ${messageOf(e)}`);
+            return null;
+        }
+    };
+
+    const judge = (account: string, msg: converse.Message, occupants?: Occupants, fresh = true) => {
         const agent = agents.get(account);
         // Judged, but still held as the relay stopped.
-        if (judged(account, msg.id)) return;
+        if (judged(account, msg.id)) return undefined;
         if (!agent) throw new Error('its agent has gone'); // Held until there is one.
         const ctx = baseCtx(agent);
         if (candidate(msg, ctx) === 'room') {
@@ -359,9 +428,33 @@ export async function runRelay(): Promise<void> {
         }
         const why = relayReason(msg, ctx);
         const stranger = senderNoMember(msg, ctx);
-        if (why) enqueue(account, msg.id, formatForPane(msg, ctx), { postedAt: why === 'dm' ? undefined : msg.time });
+        const checked = why && why !== 'dm' && !agent.ws.sandboxedMayDirectUnsandboxed;
+        // Null for the user. By what Kronik recorded of each agent, not what they say.
+        const from = checked ? agentSender(msg, ctx, (jid) => agentJids.has(jid)) : null;
+        const all = checked ? processesNow(account) : null;
+        const senderSandboxed = from ? all && isSenderSandboxed(from, msg, all) : false;
+        const receiverSandboxed = all && sandboxedIn(agent.pane.pane_id, { all });
+        // Someone else may have had this name when the occupants were listed.
+        if (checked && !fresh && senderSandboxed === false && !mayDirect({ senderSandboxed: null, receiverSandboxed })) return 'stale';
+        // When it can't be told now, it is queued, and checked before it is typed.
+        const heldBack = from && all && !mayDirect({ senderSandboxed, receiverSandboxed });
+        const text = formatForPane(msg, ctx);
+        if (why && !heldBack) {
+            enqueue(account, msg.id, text, {
+                postedAt: why === 'dm' ? undefined : msg.time,
+                unsafeFrom: from && senderSandboxed !== false ? from.nick : undefined,
+            });
+        }
         setJudged(account, msg.id);
-        if (why) {
+        if (heldBack) {
+            log(`${account}: held back ${msg.id} (${why}) from ${from.nick}, who may be sandboxed, as this agent may not be`);
+            // Of a stream of posts, only the first of each agent.
+            const stream = why === 'breakout' || why === 'delegate';
+            const own = accountOf(from);
+            const key = [account, ctx.since, msg.conversation, from.nick, own && runSince(own)].join(' ');
+            if (!stream || !told.has(key)) void tellHeldBack(agent, from.nick, text, stream);
+            if (stream) told.add(key);
+        } else if (why) {
             log(`${account}: queued ${msg.id} (${why})`);
             tryDeliver(agent);
         } else if (senderGone(msg, ctx)) {
@@ -370,6 +463,7 @@ export async function runRelay(): Promise<void> {
             const who = `${msg.nick ?? msg.from}${stranger.jid ? ` (${stranger.jid})` : ''}`;
             log(`${account}: dropped ${msg.id} from ${who} in ${msg.conversation}: not a member (affiliation ${stranger.affiliation ?? 'unknown'})`);
         }
+        return undefined;
     };
 
     const hold = createHold({
@@ -467,7 +561,13 @@ export async function runRelay(): Promise<void> {
             const accounts = converse.listAccounts();
             // Chained, so that a slow sync can't undo a newer one.
             syncing = syncing.then(() => syncSockets(sockets, accounts, onRequest, { log })).catch((e) => log(`sockets: ${messageOf(e)}`));
-            for (const a of accounts) if (a.jid) jids.set(a.name, a.jid.toLowerCase());
+            for (const a of accounts) {
+                if (!a.jid) continue;
+                const jid = a.jid.toLowerCase();
+                jids.set(a.name, jid);
+                if (isUsersOwn(a, accounts)) agentJids.delete(jid);
+                else agentJids.add(jid);
+            }
             for (const { pane, tab, error, account } of assignRunning({ accounts })) {
                 if (account) unusable.push(account);
                 if (!refused.has(pane.pane_id)) log(`pane ${pane.pane_id} of tab "${tab.label}" has an agent but no account: ${error.message}`);

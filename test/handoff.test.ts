@@ -101,6 +101,9 @@ test('GitHub issues are taken as references, malformed ones and --run with one a
     }
 });
 
+// Nothing here comes from a sandboxed agent.
+const rule = { sandboxed: () => assert.fail('asked'), holdBack: () => assert.fail('held back') };
+
 test('the queue delivers everything pending in one prompt, oldest first', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
     const { enqueue, flush, pending } = await import('../dist/queue.js');
@@ -109,16 +112,20 @@ test('the queue delivers everything pending in one prompt, oldest first', async 
     enqueue('a-tab-1', 'x2', 'second');
     const got: string[] = [];
     assert.equal(
-        flush('a-tab-1', (t) => got.push(t)),
+        flush('a-tab-1', (t) => got.push(t), rule),
         2,
     );
     assert.deepEqual(got, ['first\nsecond']);
     assert.equal(pending('a-tab-1').length, 0);
     enqueue('a-tab-1', 'x3', 'kept');
     assert.throws(() =>
-        flush('a-tab-1', () => {
-            throw new Error('pane gone');
-        }),
+        flush(
+            'a-tab-1',
+            () => {
+                throw new Error('pane gone');
+            },
+            rule,
+        ),
     );
     assert.equal(pending('a-tab-1').length, 1);
 });

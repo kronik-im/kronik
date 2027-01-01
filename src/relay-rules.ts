@@ -10,7 +10,11 @@
 //
 // and only from room members and the user's JID. Everything else stays in the
 // room, and so does what was posted there before the agent started.
+//
+// Of those, what an agent in a sandbox writes isn't typed into one outside it,
+// which could do for it what the sandbox prevents: see mayDirect.
 
+import type { Sandboxed } from './accounts.js';
 import type { Message, Occupant } from './converse.js';
 
 const MEMBER_AFFILIATIONS = new Set(['member', 'admin', 'owner']);
@@ -104,6 +108,29 @@ export function relayReason(msg: Message, ctx: RelayContext): 'dm' | 'breakout' 
     const occupant = ctx.occupants?.get(senderNick(msg));
     if (!occupant || !trusted(occupant, ctx)) return null;
     return addressed(msg, ctx) ?? (ctx.delegates?.has(bare(occupant.jid)) ? 'delegate' : null);
+}
+
+/**
+ * The occupant who sent a room message, or null for the user, by their JID or
+ * as the owner of the workspace room. An agent may own a breakout room.
+ * `isAgent` says whether a JID is that of an agent here.
+ */
+export function agentSender(msg: Message, ctx: RelayContext, isAgent: (jid: string) => boolean): Occupant | null {
+    const occupant = ctx.occupants?.get(senderNick(msg));
+    if (!occupant || (ctx.owner && bare(occupant.jid) === bare(ctx.owner))) return null;
+    const ownsRoom = occupant.affiliation === 'owner' && !isBreakout(msg, ctx);
+    return ownsRoom && !isAgent(bare(occupant.jid)) ? null : occupant;
+}
+
+/**
+ * Whether one agent's message may be typed into another's session: not from a
+ * sandboxed agent to an unsandboxed one. Not knowing counts as the unsafe case,
+ * so only a definite answer lets a message through.
+ */
+export function mayDirect({ senderSandboxed, receiverSandboxed }: { senderSandboxed: Sandboxed; receiverSandboxed: Sandboxed }): boolean {
+    const senderIsUnsandboxed = senderSandboxed === false;
+    const receiverIsSandboxed = receiverSandboxed === true;
+    return senderIsUnsandboxed || receiverIsSandboxed;
 }
 
 const senderNick = (msg: Message) => msg.nick ?? resource(msg.from);

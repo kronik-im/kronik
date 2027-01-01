@@ -156,6 +156,16 @@ test('another relay goes on with what is held, and one with no agent asks nothin
     assert.deepEqual(third.judged, [], 'each only once');
 });
 
+test("a sender whose name may have been another's when the occupants were listed is looked up again", async () => {
+    const seen: boolean[] = [];
+    const t = setUp({ [ROOM]: () => people('bender') }, { judge: (_a, _m, _o, fresh) => (seen.push(fresh), fresh ? undefined : 'stale') });
+    await t.hold.add('stale', msg('1'));
+    await t.hold.add('stale', msg('2'));
+    assert.deepEqual(seen, [true, false, true], 'the second first by the list from before it');
+    assert.equal(t.lookups.length, 2);
+    assert.ok(!t.hold.has('stale', '2'));
+});
+
 test('what the daemon said before it went away is asked again', async () => {
     let list = people('bender');
     const t = setUp({ [ROOM]: () => list });

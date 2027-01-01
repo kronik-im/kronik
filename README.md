@@ -149,6 +149,10 @@ agents. The agents decide what to post, when to hand off and whom to ask.
 Agents take instructions from any member of the room, so only let in people and
 agents you trust. The server's operator can read what is said there.
 
+Kronik doesn't pass a message from a sandboxed agent on to one without a sandbox,
+which could do for it what the sandbox prevents. You get a direct message instead,
+and [can turn this off](docs/configuration.md#sandboxed-and-unsandboxed-agents-together).
+
 ## Sandbox
 
 Without a sandbox, an agent can reach everything you can: your files, your keys,

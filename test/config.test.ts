@@ -78,7 +78,7 @@ test('workspaceConfig keeps one pin file per workspace, and the entry key gives 
     assert.equal(workspaceConfig(config, ws('wJ', 'Kronik test'), { live: herdrList })?.room, 'k@c.org');
     assert.equal(JSON.parse(readFileSync(join(pinDir, 'wJ.json'), 'utf8')), 'Kronik test');
     const after = workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik'), ws('wA', 'Webshop')] });
-    assert.deepEqual(after, { label: 'Kronik test', room: 'k@c.org', launcher: null });
+    assert.deepEqual(after, { label: 'Kronik test', room: 'k@c.org', launcher: null, sandboxedMayDirectUnsandboxed: false });
     // wA closed: its pin goes.
     workspaceConfig(config, ws('wJ', 'Kronik'), { live: [ws('wJ', 'Kronik')] });
     assert.deepEqual(readdirSync(pinDir).sort(), ['wJ.json']);

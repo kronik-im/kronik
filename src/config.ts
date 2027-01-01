@@ -28,6 +28,10 @@
 // invite_account, which must be on the agents' server. By default both are the
 // user's one account (see new-accounts.js).
 //
+// sandboxed_may_direct_unsandboxed (false), in a workspace: whether the relay
+// types what a sandboxed agent writes into the session of one that isn't (see
+// mayDirect in relay-rules.ts).
+//
 // sandbox.backend is what enforces it: "srt" (the default) or "bwrap".
 //
 // sandbox, at the top for every workspace and in a workspace for its own,
@@ -70,6 +74,8 @@ export interface WorkspaceSettings extends ConfiguredWorkspace {
      * without a sandbox.
      */
     readonly launcher: string[] | null;
+    /** Messages from an agent that may be sandboxed are typed into one that may not be. */
+    sandboxedMayDirectUnsandboxed: boolean;
 }
 
 const xdg = (name: string, fallback: string) => process.env[name] || join(homedir(), fallback);
@@ -351,6 +357,8 @@ export function workspaceSettings(config: Config, key: string): WorkspaceSetting
     return {
         label: key,
         room: roomOf(ws),
+        // Anything else leaves the rule on.
+        sandboxedMayDirectUnsandboxed: ws.sandboxed_may_direct_unsandboxed === true,
         get launcher() {
             const own = launcherOf(ws, key);
             return own ? [expandHome(own)] : sandbox ? [KRONIK_BIN, 'sandbox'] : null;

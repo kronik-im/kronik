@@ -13,11 +13,15 @@ import {
     hasUnseenAgent,
     holdAccount,
     movedWithAgent,
+    noteUnsandboxed,
+    type Sandboxed,
     paneOfAccount,
     panesWithAccounts,
+    sandboxedIn,
     startInPane,
 } from './accounts.js';
 import { repoOf } from './paths.js';
+import { processes, type Process } from './processes.js';
 import type { Run } from './runs.js';
 
 type Accounts = readonly converse.Account[];
@@ -57,6 +61,8 @@ export interface TabAgent {
     own: boolean;
     title: string | null;
     state: string | null;
+    /** Null when that isn't known, or it has exited. */
+    sandboxed: Sandboxed;
     repo: string | null;
 }
 
@@ -101,6 +107,8 @@ export function agentForPane(paneId: string, { config = loadConfig(), accounts, 
     }
     const cfg = account ? converse.accountConfig(account, accounts) : null;
     if (!account || !cfg) return null;
+    // An agent in no sandbox may be the one that starts this one.
+    if (start) noteOwnProcess(id, account);
     return {
         tab,
         workspace,
@@ -119,11 +127,16 @@ export function agentForPane(paneId: string, { config = loadConfig(), accounts, 
  * The agent in this process's own pane, by HERDR_PANE_ID, or null as above.
  * Typed by the user at a shell's prompt there, `assign` gives that pane none:
  * it is for the one agent beside it in the tab, if there is one, else for the
- * one that exited there.
+ * one that exited there. Else the agent runs this itself, so it is noted that
+ * no sandbox keeps it from Kronik's state.
  */
 export function ownPaneAgent({ assign = false, ...opts }: PaneOptions = {}): PaneAgent | null {
     const id = ownPaneId();
-    if (!assign || !typedInShell(id)) return agentForPane(id, { assign, ...opts });
+    if (!assign || !typedInShell(id)) {
+        const agent = agentForPane(id, { assign, ...opts });
+        if (assign && agent) noteOwnProcess(agent.pane.pane_id, agent.account);
+        return agent;
+    }
     const pane = herdr.getPane(id);
     const beside = panesInUse(herdr.getTab(pane.tab_id)).filter((p) => p.pane_id !== pane.pane_id);
     return agentForPane(beside.length === 1 ? beside[0].pane_id : id, opts);
@@ -135,6 +148,14 @@ function typedInShell(paneId: string): boolean {
         return !herdr.getPane(paneId).agent && herdr.shellPid(paneId) === process.ppid;
     } catch {
         return false; // Herdr can't say.
+    }
+}
+
+function noteOwnProcess(paneId: string, account: string): void {
+    try {
+        noteUnsandboxed(paneId, account, herdr.shellPid(paneId));
+    } catch {
+        // Herdr can't say, or the state can't be written: it stays unknown.
     }
 }
 
@@ -240,6 +261,12 @@ export function tabsOf(
     const ws = workspaceConfig(config, workspace);
     const known = accounts ?? (ws ? converse.visibleAccounts() : []);
     const panes = herdr.listPanes(workspace.workspace_id);
+    let all: ReadonlyMap<number, Process> = new Map();
+    try {
+        all = processes();
+    } catch {
+        // Then it isn't known who is sandboxed.
+    }
     const agentOf = (pane: herdr.Pane): TabAgent | null => {
         let account = ws && accountOfPane(pane.pane_id, ws, known);
         // Accounts that can be read and lack this one mean it's gone.
@@ -253,6 +280,7 @@ export function tabsOf(
             own: pane.pane_id === asker.pane_id,
             title: titleOf(pane.pane_id, name),
             state: running ? (pane.agent_status ?? 'unknown') : null,
+            sandboxed: running ? sandboxedIn(pane.pane_id, { all }) : null,
             // The shell's directory, not the agent's own (`foreground_cwd`).
             repo: running ? repoOf(pane.cwd) : null,
         };
