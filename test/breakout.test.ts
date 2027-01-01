@@ -127,9 +127,9 @@ test('closing a room logs out the agents that are gone, but none that a handoff 
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
     assert.deepEqual(await stopped(['x-tab-2']), ['x-tab-1'], 'the owner, when it is the one gone');
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
-    beginRun('x-tab-2', { pane: 'p2', tab: 't2' });
+    beginRun('x-tab-2', { host: 'herdr', key: 'p2', view: 't2' });
     assert.deepEqual(await stopped(['x-tab-1']), [], 'its next agent is starting');
-    endRuns(() => false);
+    endRuns('herdr', () => false);
     open('x-1-2@c.org', 'x-tab-1', 'x-tab-2');
     writeState(recordFile('breakouts', 'x-3-2@c.org'), { owner: 'x-tab-3', members: ['x-tab-2'], at: GRACE_MS });
     assert.deepEqual(await stopped(['x-tab-1']), [], 'another agent has just opened a room with it');

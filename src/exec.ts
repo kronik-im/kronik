@@ -52,6 +52,9 @@ export const runAsync = (cmd: string, args: readonly string[], { env, input, tim
         child.stdin?.end(input ?? '');
     });
 
+/** Quote an argument for a POSIX shell. */
+export const shq = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+
 /** Lines of JSON, one value each. */
 export const jsonLines = (out: string): unknown[] =>
     out

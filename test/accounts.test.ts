@@ -51,26 +51,22 @@ script(
     else fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const {
-    assignAccount,
-    assignRunning,
-    accountOfPane,
-    freePanes,
-    holdAccount,
-    noteExited,
-    pickAccount,
-    reserveAccount,
-    withLock,
-    GRACE_MS,
-    AccountBusyError,
-    NoAccountError,
-    startInPane,
-} = await import('../dist/accounts.js');
-const { accountNamed, allAgents, agentForPane, paneForAccount } = await import('../dist/agents.js');
+const accountsModule = await import('../dist/accounts.js');
+const { assignRunning, accountAt, freeSeats, holdAccount, noteExited, pickAccount, withLock, GRACE_MS, AccountBusyError, NoAccountError } = accountsModule;
+const { accountNamed, allAgents, agentAt, agentWithAccount } = await import('../dist/agents.js');
+const { hostNamed } = await import('../dist/hosts.js');
 const { writeState, recordFile, readRecords } = await import('../dist/config.js');
 const { nameList, planNames } = await import('../dist/names.js');
 const { accountRole, agentAccounts } = await import('../dist/converse.js');
 const { userAccount } = await import('../dist/account-files.js');
+
+// All of it in Herdr.
+type InHerdr<F extends (key: string, opts: any) => unknown> = Omit<Parameters<F>[1], 'host'>;
+const host = 'herdr';
+const assignAccount = (key: string, opts: InHerdr<typeof accountsModule.assignAccount>) => accountsModule.assignAccount(key, { ...opts, host });
+const startAt = (key: string, opts: InHerdr<typeof accountsModule.startAt>) => accountsModule.startAt(key, { ...opts, host });
+const reserveAccount = (opts: InHerdr<typeof accountsModule.assignAccount>) => accountsModule.reserveAccount({ ...opts, host });
+const agentIn = (key: string, opts?: Parameters<typeof agentAt>[2]) => agentAt(hostNamed(host), key, opts);
 
 const setAccounts = (nicks: Record<string, string | null | undefined>) => {
     const list = Object.entries(nicks).map(([name, nick]) => {
@@ -129,19 +125,19 @@ test('an agent in a tab with any title gets an account, which no title changes',
         assignRunning();
         const [agent] = allAgents();
         assert.deepEqual([agent.account, agent.nick], ['test-tab-1', 'bender'], label);
-        assert.equal(paneForAccount('test-tab-1')?.tab.tab_id, 'w1:t1');
-        assert.equal(paneForAccount('test-tab-2'), null);
+        assert.equal(agentWithAccount('test-tab-1')?.seat.view, 'w1:t1');
+        assert.equal(agentWithAccount('test-tab-2'), null);
     }
 });
 
 test('a lookup gives no account, and only an agent that starts gets one', () => {
     setWorld([['w1:t1', 'shell']]);
-    assert.equal(agentForPane('w1:t1p'), null);
+    assert.equal(agentIn('w1:t1p'), null);
     assert.deepEqual(given(), {});
-    assert.equal(agentForPane('w1:t1p', { assign: true })?.nick, 'bender');
-    assert.equal(agentForPane('w1:t1p')?.nick, 'bender');
+    assert.equal(agentIn('w1:t1p', { assign: true })?.nick, 'bender');
+    assert.equal(agentIn('w1:t1p')?.nick, 'bender');
     setWorld([['w2:t1', 'x']]);
-    assert.equal(agentForPane('w2:t1p', { assign: true }), null);
+    assert.equal(agentIn('w2:t1p', { assign: true }), null);
 });
 
 test('agents that start at the same time get different accounts', async () => {
@@ -182,8 +178,8 @@ test('an account stays with its tab when the agent restarts, and is free once th
     assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-tab-1');
     assert.equal(assignAccount('w1:t2p', { ws, accounts }), 'test-tab-2');
     assert.equal(assignAccount('w1:t1p', { ws, accounts }), 'test-tab-1');
-    freePanes(new Set(['w1:t1p']));
-    assert.equal(accountOfPane('w1:t1p', ws, accounts), null);
+    freeSeats(new Set(['w1:t1p']));
+    assert.equal(accountAt('w1:t1p', ws, accounts), null);
     assert.equal(assignAccount('w1:t3p', { ws, accounts }), 'test-tab-1');
 });
 
@@ -225,9 +221,9 @@ test('the account of an agent that exited is free at once, and that of one that 
     noteExited('w1:t2p');
     assert.deepEqual(pickAccount('w1:t3p', { ws, accounts }), { account: 'test-tab-2', from: 'w1:t2p' });
     // The user starts an agent there, which asks for its account before Herdr shows it.
-    assert.equal(agentForPane('w1:t2p')?.account, 'test-tab-2');
+    assert.equal(agentIn('w1:t2p')?.account, 'test-tab-2');
     assert.equal(pickAccount('w1:t3p', { ws, accounts }).from, 'w1:t2p', 'a lookup starts nothing');
-    assert.equal(agentForPane('w1:t2p', { assign: true })?.account, 'test-tab-2');
+    assert.equal(agentIn('w1:t2p', { assign: true })?.account, 'test-tab-2');
     assert.throws(() => pickAccount('w1:t3p', { ws, accounts }), NoAccountError);
     noteExited('w1:t2p');
     assert.equal(assignAccount('w1:t3p', { ws, accounts }), 'test-tab-2');
@@ -252,10 +248,10 @@ test('a tab that lost its account to another gets a new one, and a late release 
     writeState(recordFile('agents', 'w1:t1p'), { account: 'test-tab-1', at: 1, exited: true });
     writeState(recordFile('agents', 'w1:t2p'), { account: 'test-tab-1', at: now });
     writeFileSync(taking, 'null');
-    assert.equal(agentForPane('w1:t1p', { assign: true })?.account, 'test-tab-2', 'not the one tab 2 has now');
+    assert.equal(agentIn('w1:t1p', { assign: true })?.account, 'test-tab-2', 'not the one tab 2 has now');
     // An old record is held again when an agent starts there.
     writeState(recordFile('agents', 'w1:t1p'), { account: 'test-tab-2', at: 1 });
-    agentForPane('w1:t1p', { assign: true });
+    agentIn('w1:t1p', { assign: true });
     assert.ok(readRecords<{ at: number }>('agents')[0][1]!.at >= now);
 });
 
@@ -309,7 +305,7 @@ test('an account is held for a tab that is about to open', () => {
     const first = reserveAccount({ ws, accounts });
     const second = reserveAccount({ ws, accounts });
     assert.notEqual(first.account, second.account);
-    freePanes(new Set());
+    freeSeats(new Set());
     first.give('w1:t5p');
     second.release();
     assert.deepEqual(given(), { 'w1:t5p': first.account });
@@ -489,7 +485,7 @@ test('one account can be asked for, and is refused while an agent uses it', () =
     assert.equal(assignAccount('w1:t2p', { ws, accounts, only, now }), only, 'not the lowest free one');
     assert.throws(() => assignAccount('w1:t3p', { ws, accounts, only, now }), AccountBusyError);
     assert.equal(assignAccount('w1:t3p', { ws, accounts, only, now: later }), only, 'the agent in tab 2 has gone');
-    assert.equal(accountOfPane('w1:t2p', ws, accounts), null);
+    assert.equal(accountAt('w1:t2p', ws, accounts), null);
     setWorld([
         ['w1:t1', 'a'],
         ['w1:t2', 'b'],
@@ -516,12 +512,12 @@ test("a start in a pane a handoff launched keeps the handoff's time, so it can s
     const startedAt = Date.now() - 5000;
     const only = assignAccount('w1:t1p', { ws, accounts, now: startedAt });
     writeState(recordFile('runs', only), { since: startedAt, pane: 'w1:t1p', tab: 'w1:t1' });
-    startInPane('w1:t1p', { ws, accounts, pid: process.pid });
+    startAt('w1:t1p', { ws, accounts, pid: process.pid });
     noteExited('w1:t1p', { startedAt });
     writeState(recordFile('runs', only), null);
     assert.equal(assignAccount('w1:t2p', { ws, accounts, only }), only);
     // By hand, the start is now.
-    startInPane('w1:t2p', { ws, accounts, pid: process.pid });
+    startAt('w1:t2p', { ws, accounts, pid: process.pid });
     noteExited('w1:t2p', { startedAt });
     assert.throws(() => assignAccount('w1:t1p', { ws, accounts, only }), AccountBusyError);
 });

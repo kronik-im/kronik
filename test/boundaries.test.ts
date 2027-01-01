@@ -16,12 +16,13 @@ process.env.HERDR_BIN_PATH = join(dir, 'herdr');
 process.env.KRONIK_CONVERSE_BIN = join(dir, 'converse');
 delete process.env.CONVERSE_SOCKET;
 
-const herdr = await import('../dist/herdr.js');
+const herdr = await import('../dist/herdr/herdr.js');
 const { addToWorkspace, addWorkspaceSandbox, loadConfig, workspacesOf } = await import('../dist/config.js');
-const { workspaceConfig } = await import('../dist/workspace.js');
+const { workspaceConfig } = await import('../dist/herdr/workspace.js');
 const converse = await import('../dist/converse.js');
 const { accountConfig, accountRole, conditionOf } = converse;
 const { allAgents } = await import('../dist/agents.js');
+const { herdrHost } = await import('../dist/herdr/host.js');
 const { handoff } = await import('../dist/handoff.js');
 const { CommandError } = await import('../dist/exec.js');
 const { NoAnswerError, RelayError, request, viaRelay } = await import('../dist/relay-socket.js');
@@ -89,7 +90,7 @@ test('a malformed launcher stops a handoff, which would have no sandbox without 
     const ws = workspaceConfig(config, workspace, { live: [workspace] })!;
     herdrSays({ result: { tabs: [], panes: [] } });
     await assert.rejects(
-        handoff({ ref: 'PR 2', dryRun: true }, { config, workspace, ws, accounts: [], asker: null, cwd: dir }),
+        handoff({ ref: 'PR 2', dryRun: true }, { config, host: herdrHost, area: 'w1', ws, accounts: [], asker: null, cwd: dir }),
         /"launcher" of workspace "Bad" .* must be a string/,
     );
 });

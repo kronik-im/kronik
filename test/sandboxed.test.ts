@@ -16,7 +16,7 @@ after(() => {
 });
 process.env.KRONIK_STATE_DIR = join(root, 'state');
 
-const { assignAccount, holdAccount, noteExited, noteUnsandboxed, sandboxedIn, startInPane } = await import('../dist/accounts.js');
+const { assignAccount, holdAccount, noteExited, noteUnsandboxed, sandboxedIn, startAt } = await import('../dist/accounts.js');
 const { readState, recordFile, writeState } = await import('../dist/config.js');
 const { harnessAbove, processes, startOf } = await import('../dist/processes.js');
 
@@ -44,7 +44,7 @@ const until = async (done: () => boolean) => {
 
 test('an agent is sandboxed while the process of `kronik sandbox` runs, and not known when it ended or is suspended', async () => {
     const child = sleeper();
-    startInPane('p1', { ws, accounts, pid: child.pid! });
+    startAt('p1', { host: 'herdr', ws, accounts, pid: child.pid! });
     assert.equal(sandboxedIn('p1'), true);
     child.kill('SIGSTOP');
     await until(() => sandboxedIn('p1') === null);
@@ -76,7 +76,7 @@ test('what is known stays while the agent runs, and goes with it', () => {
     const set = () => writeState(recordFile('agents', 'p3'), { account: 'a1', at, unsandboxedPid, unsandboxedStart });
     set();
     holdAccount('p3', 'a1');
-    assignAccount('p3', { ws, accounts });
+    assignAccount('p3', { host: 'herdr', ws, accounts });
     assert.equal(record('p3')!.unsandboxedPid, unsandboxedPid);
     noteExited('p3');
     assert.equal(record('p3')!.unsandboxedPid, undefined);
@@ -88,7 +88,7 @@ test('what is known stays while the agent runs, and goes with it', () => {
 test('an unsandboxed agent that runs `kronik sandbox` itself does not count as sandboxed, meanwhile or after', async () => {
     const [outer, inner] = [sleeper(), sleeper()];
     writeState(recordFile('agents', 'p4'), { account: 'a1', at: 1, unsandboxedPid: outer.pid, unsandboxedStart: startOf(outer.pid!) });
-    startInPane('p4', { ws, accounts, pid: inner.pid! });
+    startAt('p4', { host: 'herdr', ws, accounts, pid: inner.pid! });
     assert.equal(sandboxedIn('p4'), null);
     inner.kill('SIGKILL');
     await until(() => sandboxedIn('p4') === false);
@@ -104,8 +104,8 @@ test('a later process with the same pid says nothing of the agent', () => {
         assert.equal(sandboxedIn('p5'), null);
     }
     set({ pid, pidStart: 'another', unsandboxedPid: pid, unsandboxedStart: 'another' });
-    assignAccount('p5', { ws, accounts });
-    assert.deepEqual(Object.keys(record('p5')!).sort(), ['account', 'at'], 'nor is it kept');
+    assignAccount('p5', { host: 'herdr', ws, accounts });
+    assert.deepEqual(Object.keys(record('p5')!).sort(), ['account', 'at', 'host'], 'nor is it kept');
     assert.equal(startOf(pid), startOf(pid));
     assert.equal(startOf(2 ** 30), null);
 });
@@ -218,7 +218,8 @@ test(
         assert.deepEqual(launched, { out: 'bender\ndone\n', known: 'null' }, 'its launcher asked, before it starts the sandbox');
         // As `kronik sandbox` does, the first that this agent runs of Kronik.
         const agents = JSON.stringify(new URL('../dist/agents.js', import.meta.url).href);
-        const start = `const { agentForPane } = await import(${agents}); console.log(agentForPane('p9', { assign: true, start: { pid: process.pid } }).nick);`;
+        const hosts = JSON.stringify(new URL('../dist/herdr/host.js', import.meta.url).href);
+        const start = `const { agentAt } = await import(${agents}); const { herdrHost } = await import(${hosts}); console.log(agentAt(herdrHost, 'p9', { assign: true, start: { pid: process.pid } }).nick);`;
         const nested = join(root, 'state-nested');
         assert.deepEqual(await runAgent(nested, 'claude', ['--input-type=module', '-e', start]), { out: 'bender\ndone\n', known: 'false' });
         assert.ok(JSON.parse(readFileSync(join(nested, 'agents', 'p9.json'), 'utf8')).pid, 'it was recorded as becoming the agent');

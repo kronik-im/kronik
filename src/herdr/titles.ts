@@ -8,15 +8,14 @@
 // an agent that asks for a title (`kronik rename`) replaces it.
 
 import * as herdr from './herdr.js';
-import { withLock } from './accounts.js';
-import { agentsIn, titleOf, LABELS, type Agent } from './agents.js';
-import { loadConfig, readState, writeState, recordFile, readRecords, removeRecord } from './config.js';
+import { withLock } from '../accounts.js';
+import { loadConfig, readState, writeState, recordFile, readRecords, removeRecord } from '../config.js';
+import type { Titled } from '../host.js';
+import { agentsIn, titleOf, LABELS } from './panes.js';
 import { workspaceConfig } from './workspace.js';
 
 const SHARED = 'shared-titles';
 const sharedTitle = (tabId: string) => readState<string | null>(recordFile(SHARED, tabId), null);
-
-type Titled = Pick<Agent, 'tab' | 'ws' | 'nick'> & { pane: Pick<herdr.Pane, 'pane_id'> };
 
 const namesOf = (agents: readonly { nick: string | null }[]) => agents.map((a) => a.nick).join(' + ');
 
@@ -39,13 +38,15 @@ function share(tab: { tab_id: string; label: string | null }, names: string): st
 
 /** An agent gives its tab a title. Returns the one the tab gets. */
 export function giveTitle(agent: Titled, title: string): string {
-    if (noteTitle(agent.pane.pane_id, title)) return withLock(() => titleNow(agent, title));
-    herdr.renameTab(agent.tab.tab_id, title);
+    if (noteTitle(agent.seat.key, title)) return withLock(() => titleNow(agent, title));
+    herdr.renameTab(agent.seat.view, title);
     return title;
 }
 
 /** Call it with the lock, or a refresh meanwhile would take the new title for the user's. */
-function titleNow({ tab, pane, ws, nick }: Titled, title: string): string {
+function titleNow({ seat, ws, nick }: Titled, title: string): string {
+    const tab = { tab_id: seat.view, workspace_id: seat.area };
+    const pane = { pane_id: seat.key };
     const order = herdr.listPanes(tab.workspace_id).map((p) => p.pane_id);
     // It is there itself, though Herdr may not show it yet.
     const others = agentsIn(tab, ws).filter((a) => a.pane.pane_id !== pane.pane_id);

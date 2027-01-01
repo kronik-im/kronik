@@ -6,7 +6,7 @@ import { createConnection, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { paneForAccount } from '../dist/agents.js';
+import type { agentWithAccount } from '../dist/agents.js';
 import type { HandoffOptions, Origin } from '../dist/handoff.js';
 import type { Answer } from '../dist/relay-socket.js';
 
@@ -21,7 +21,8 @@ process.env.KRONIK_SANDBOX_SCRIPT = '/nonexistent';
 const { parseRequest, listen, unlisten, request, socketAccounts, MAX_LINE, MAX_CONNECTIONS, MAX_OPEN, LINE_TIMEOUT_MS, LINGER_MS } =
     await import('../dist/relay-socket.js');
 const { answerRequest, answerTabRequest, syncSockets } = await import('../dist/relay.js');
-const { handoff, agentStarted, fromAgent, UsageError } = await import('../dist/handoff.js');
+const { handoff, fromAgent, UsageError } = await import('../dist/handoff.js');
+const { agentStarted } = await import('../dist/herdr/start.js');
 const { socketPath, writeState, recordFile, readRecords } = await import('../dist/config.js');
 const { NoAccountError } = await import('../dist/accounts.js');
 
@@ -666,7 +667,7 @@ test('a handoff for a socket starts from the asker tab and its pane directory', 
     assert.equal(exited(), true);
 
     // And one refused before its launch in a tab that is reused.
-    const { noteStarted, markVacated } = await import('../dist/agents.js');
+    const { noteStarted, markVacated } = await import('../dist/herdr/panes.js');
     noteStarted('w1:p2');
     markVacated('w1:p2', 'old');
     const reusable = { ...herdr };
@@ -849,11 +850,9 @@ test('the relay renames and reads only the asker tab', async () => {
     const agent = {
         account: 'k-tab-1',
         nick: 'bender',
-        tab: { tab_id: 'w1:t1', workspace_id: 'w1', label: 'Mine' },
-        pane: { pane_id: 'w1:p1' },
-        workspace: { workspace_id: 'w1' },
+        seat: { host: 'herdr', key: 'w1:p1', view: 'w1:t1', area: 'w1' },
         ws: { label: 'K', room: 'k@c.org' },
-    } as NonNullable<ReturnType<typeof paneForAccount>>;
+    } as NonNullable<ReturnType<typeof agentWithAccount>>;
     const agentFor = (account: string) => (renamed.push(account), account === 'k-tab-1' ? agent : null);
     const tabRequest: typeof answerTabRequest = (account, method, params) => answerTabRequest(account, method, params, agentFor);
     const ask = (account: string, line: string) => answerRequest(account, line, { tabRequest });

@@ -134,7 +134,7 @@ test('in Herdr, the label decides: --workspace is refused, and dirs are not look
     const inHerdr = check(dir('notes'), [], { HERDR_ENV: '1' });
     assert.equal(inHerdr.status, 1);
     assert.match(inHerdr.stderr, /Kronik isn't set up for workspace/);
-    rmSync(herdrCalls); // Only here may it be called.
+    rmSync(herdrCalls, { force: true }); // Only here may it be called.
 });
 
 test('"dirs" that are no list of directories are named', () => {
