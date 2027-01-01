@@ -415,6 +415,7 @@ const codex: Adapter = {
     },
     args({ dirs, note, skip, args }) {
         if (CODEX_OTHER.includes(args[0])) return args;
+        const saved = CODEX_INTERACTIVE.includes(args[0]);
         const own = [
             ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []),
             // It can't update itself in here, and would ask at every launch.
@@ -422,9 +423,10 @@ const codex: Adapter = {
             'check_for_update_on_startup=false',
             // A JSON string is a TOML one too.
             ...(note ? ['-c', `developer_instructions=${JSON.stringify(note)}`] : []),
-            ...dirs.map((d) => `--add-dir=${d}`),
+            // A saved session has its own, and Codex refuses to go on with one when given these.
+            ...(saved ? [] : dirs.map((d) => `--add-dir=${d}`)),
         ];
-        return CODEX_INTERACTIVE.includes(args[0]) ? [args[0], ...own, ...args.slice(1)] : [...own, ...args];
+        return saved ? [args[0], ...own, ...args.slice(1)] : [...own, ...args];
     },
 };
 

@@ -740,6 +740,8 @@ test('arguments: the workspace when it is spelled like a path or names a dir, an
     assert.deepEqual(HARNESSES.codex.args({ ...given, args: ['exec', 'hi'] }), ['exec', 'hi']);
     const own = ['--dangerously-bypass-approvals-and-sandbox', '-c', 'check_for_update_on_startup=false', '-c', 'developer_instructions="n"'];
     assert.deepEqual(HARNESSES.codex.args({ ...given, args: ['hi'] }), [...own, '--add-dir=/d', 'hi']);
+    // Codex refuses to go on with a saved session when given --add-dir.
+    for (const c of ['resume', 'fork']) assert.deepEqual(HARNESSES.codex.args({ ...given, args: [c, '--last'] }), [c, ...own, '--last']);
     assert.deepEqual(HARNESSES.claude.args({ ...given, skip: false, args: ['hi'] }), ['--append-system-prompt', 'n', '--add-dir=/d', 'hi']);
 });
 

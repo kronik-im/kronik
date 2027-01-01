@@ -431,7 +431,7 @@ test_skill_link_into_workspace_is_not_rebound_read_only() {
 }
 
 test_codex_resume_keeps_its_subcommand_and_the_defaults() {
-  local state="$TEST_TMP/codex-resume-state" output
+  local state="$TEST_TMP/codex-resume-state" output sub
   mkdir -p "$state"
   output="$(cd "$TEST_TMP/workspace" && CODEX_SANDBOX_HOME="$state" run_agent codex resume --last)"
   assert_line "$output" "--chdir"
@@ -440,6 +440,11 @@ test_codex_resume_keeps_its_subcommand_and_the_defaults() {
   assert_line "$output" "--last"
   assert_order "$output" "resume" "--dangerously-bypass-approvals-and-sandbox"
   assert_order "$output" "resume" "-c"
+  # Codex refuses to go on with a saved session when given --add-dir.
+  for sub in resume fork; do
+    output="$(cd "$TEST_TMP/workspace" && REF_DIRS="$TEST_TMP/ref" CODEX_SANDBOX_HOME="$state" run_agent codex "$sub" --last)"
+    assert_not_line "$output" "--add-dir=$TEST_TMP/ref"
+  done
 }
 
 test_codex_subcommands_with_their_own_interface_get_no_defaults() {

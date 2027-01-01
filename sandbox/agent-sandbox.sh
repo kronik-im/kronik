@@ -1676,7 +1676,9 @@ if [[ "$AGENT_NAME" == codex && $# -gt 0 ]]; then
   case "$_subcommand" in
     resume|fork)
       shift
-      agent_args=( "$_subcommand" "${agent_default_args[@]}" "${agent_directory_args[@]}" "$@" )
+      # Without --add-dir: a saved session has its own, and Codex refuses to go on
+      # with one when given these.
+      agent_args=( "$_subcommand" "${agent_default_args[@]}" "$@" )
       ;;
     exec|e|review|apply|a|login|logout|mcp|mcp-server|proto|debug|cloud|completion|help|\
     agents|plugin|app-server|remote-control|update|doctor|sandbox|queue|archive|unarchive|\
