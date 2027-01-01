@@ -19,6 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { claudeStatus } from '../dist/claude-status.js';
 import { cliSkill } from '../dist/converse.js';
 import { under } from '../dist/paths.js';
 import { BWRAP_READ_ONLY } from '../dist/sandbox.js';
@@ -733,6 +734,58 @@ printf '%s\n' "$KRONIK_SHARED_MEMORY"
         assert.equal(codex.status, 0, codex.stderr);
         assert.equal(codex.stdout, `claude\n${memory}\n`);
         assert.equal(readFileSync(join(memory, 'MEMORY.md'), 'utf8'), 'claude\ncodex\n');
+    }
+});
+
+test('Kronik reads what a sandboxed Claude is doing from outside, until it is killed', async (t) => {
+    if (
+        spawnSync('agent-bwrap', ['--ro-bind', '/', '/', 'true']).status !== 0 &&
+        spawnSync('bwrap', ['--unshare-user', '--ro-bind', '/', '/', 'true']).status !== 0
+    ) {
+        return t.skip(linuxOnly || 'bwrap is missing or may not make user namespaces');
+    }
+    const { KRONIK_STATE_DIR } = process.env;
+    process.env.KRONIK_STATE_DIR = mkdtempSync(join(root, 'status-state-'));
+    t.after(() => {
+        if (KRONIK_STATE_DIR === undefined) delete process.env.KRONIK_STATE_DIR;
+        else process.env.KRONIK_STATE_DIR = KRONIK_STATE_DIR;
+    });
+    const apps = mkdtempSync(join(root, 'status-apps-'));
+    script(
+        join(apps, 'claude'),
+        `#!/bin/sh
+mkdir -p ~/.claude/sessions
+echo '{"status":"waiting","waitingFor":"permission prompt"}' > ~/.claude/sessions/$$.json
+while [ ! -e go ]; do sleep 0.05; done
+kill -9 $$
+`,
+    );
+    for (const backend of ['srt', 'bwrap']) {
+        const workspace = mkdtempSync(join(root, 'status-ws-'));
+        const child = spawn(process.execPath, [kronik, 'sandbox', 'claude', workspace], {
+            stdio: 'ignore',
+            env: {
+                ...baseEnv,
+                PATH: `${apps}:${bin}:${process.env.PATH}`,
+                KRONIK_SANDBOX_SCRIPT: '',
+                KRONIK_STATE_DIR: process.env.KRONIK_STATE_DIR,
+                CLAUDE_SANDBOX_SESSIONS: '/stale',
+                TMPDIR: root,
+                NO_PLAYWRIGHT: '1',
+                SANDBOX_BACKEND: backend,
+            },
+        });
+        const ended = new Promise((done) => child.on('exit', done));
+        try {
+            for (const end = Date.now() + 20_000; !claudeStatus('test-tab-2'); await new Promise((r) => setTimeout(r, 50)))
+                assert.ok(Date.now() < end && child.exitCode === null, `${backend}: no status`);
+            assert.deepEqual(claudeStatus('test-tab-2'), { state: 'waiting', waitingFor: 'permission prompt' });
+            writeFileSync(join(workspace, 'go'), '');
+            await ended;
+            assert.equal(claudeStatus('test-tab-2'), null, backend);
+        } finally {
+            child.kill('SIGKILL');
+        }
     }
 });
 

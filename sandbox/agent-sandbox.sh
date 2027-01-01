@@ -44,6 +44,10 @@
 # ENV OVERRIDES
 #   *_SANDBOX_*           Agent-specific state overrides. See README for the
 #                         Claude, Codex, OpenCode, and Crush variables.
+#   CLAUDE_SANDBOX_SESSIONS=dir
+#                         where Claude writes its status (busy, idle, waiting),
+#                         for a program outside to read. Give each sandbox its
+#                         own. Without it, the status stays in the sandbox.
 #   BWRAP_BIN=path        the bwrap binary to run. Default: agent-bwrap if it is
 #                         on PATH, else bwrap. agent-bwrap is a root-owned copy
 #                         of bwrap that the repo's AppArmor profile attaches to,
@@ -651,7 +655,7 @@ add_shared_skill_root() {
 # here, so what a later Claude keeps there is too. claudeEntry in
 # src/srt/harness.ts says the same, which a test checks.
 # What Claude writes, for the host to keep:
-CLAUDE_DIRS=( agent-memory backups cache debug downloads file-history ide paste-cache plans projects sessions state statsig tasks teams telemetry todos uploads )
+CLAUDE_DIRS=( agent-memory backups cache debug downloads file-history ide paste-cache plans projects state statsig tasks teams telemetry todos uploads )
 claude_entry() {
   [[ " ${CLAUDE_DIRS[*]} " != *" $1 "* ]] || { REPLY=dir; return; }
   case "$1" in
@@ -661,9 +665,9 @@ claude_entry() {
     .last-cleanup|.last-update-result.json|gh-pr-status-cache.json|mcp-needs-auth-cache.json|stats-cache.json) REPLY=copied ;;
     # What it both writes and runs without asking (the scripts sourced before
     # each Bash command, its stand-in for rm, the program Chrome starts), its
-    # background service, locks, and files on their way to replacing another:
-    # the sandbox starts without.
-    shell-snapshots|session-env|rm-guard|jobs|chrome|daemon|daemon.lock|daemon.log|daemon.status.json|*.lock|*.lock.owner|*.tmp|*.tmp.*) REPLY=private ;;
+    # background service, locks, files on their way to replacing another, and the
+    # status of the user's own sessions: the sandbox starts without.
+    sessions|shell-snapshots|session-env|rm-guard|jobs|chrome|daemon|daemon.lock|daemon.log|daemon.status.json|*.lock|*.lock.owner|*.tmp|*.tmp.*) REPLY=private ;;
     # What the user configures, which an agent of before may have made a link.
     settings.json|settings.local.json|daemon.json|CLAUDE.md|hooks|skills|plugins|agents|commands|rules|output-styles|workflows|local|scripts|bin|*.sh|*.bash|*.py|*.js|*.mjs|*.cjs|*.ts) REPLY=config ;;
     *) REPLY=other ;;
@@ -791,6 +795,13 @@ claude_state() {
       *) binds+=( --ro-bind "$path" "$inside/$name" ) ;;
     esac
   done
+  # Claude names its status file after its pid, which is the same in every
+  # sandbox, so in a shared directory they would overwrite each other's.
+  if [[ -n "${CLAUDE_SANDBOX_SESSIONS:-}" ]]; then
+    [[ -d "$CLAUDE_SANDBOX_SESSIONS" ]] || { echo "Claude's status directory not found: $CLAUDE_SANDBOX_SESSIONS" >&2; exit 1; }
+    ! too_broad "$(realpath "$CLAUDE_SANDBOX_SESSIONS")" || { echo "Claude's status directory is too broad: $CLAUDE_SANDBOX_SESSIONS" >&2; exit 1; }
+    binds+=( --bind "$CLAUDE_SANDBOX_SESSIONS" "$inside/sessions" )
+  fi
   # What was asked for in there, such as a workspace (a skill being written,
   # say), is on top again. Not what would make the user's configuration writable.
   while IFS= read -r -d '' p; do
