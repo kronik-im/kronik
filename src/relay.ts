@@ -1,33 +1,35 @@
 // The relay: one background process that watches every agent's XMPP account
-// and types the messages meant for it into its pane, when Herdr shows the
-// agent idle. See relay-rules.js for what counts as meant for it.
+// and delivers the messages meant for it, when its host shows the agent idle
+// (see delivery.ts). See relay-rules.js for what counts as meant for it.
 //
 // It is started on demand, the way converse starts its daemon: every plugin
 // hook first starts it if it isn't running. Agent status events fire all the
 // time, so a relay that died is back within seconds.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Server } from 'node:net';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as herdr from './herdr.js';
 import * as converse from './converse.js';
-import { agentForAccount, allAgents, paneForAccount, tabsOf, labelsOf, type Agent } from './agents.js';
-import { assignRunning, paneOfAccount, sandboxedIn, type Sandboxed } from './accounts.js';
-import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath, type Config } from './config.js';
+import { agentWithAccount, allAgents, tabsOf, type Agent } from './agents.js';
+import { accountsOutOfReach, assignRunning, keyOfAccount, sandboxedIn, titleAt, type Sandboxed } from './accounts.js';
+import { deliverIfIdle } from './delivery.js';
+import { hostNamed, hosts, survey } from './hosts.js';
+import { tellHeldBack } from './held-back.js';
+import { log } from './log.js';
 import { processes, type Process } from './processes.js';
+import { stateDir, readState, writeState, loadConfig, runtimeDir, socketPath, type Config } from './config.js';
 import { codeOf, isObject, messageOf } from './json.js';
 import { relayReason, candidate, senderGone, senderNoMember, agentSender, mayDirect, formatForPane, type RelayContext } from './relay-rules.js';
 import { createHold, type Occupants } from './hold.js';
-import { ensureRuns, inRun, runSince, delegatesOf } from './runs.js';
-import { enqueue, flush, pending } from './queue.js';
+import { ensureRuns, runSince, delegatesOf } from './runs.js';
+import { enqueue } from './queue.js';
 import { handoff, fromAgent, exitCodeFor, type HandoffOptions, type HandoffResult, type Origin } from './handoff.js';
-import { recordPresence, describe } from './status.js';
+import { recordPresence, describe, labelsOf } from './status.js';
 import { breakoutsOf, closeBreakouts } from './breakout.js';
 import { composeLabel } from './naming.js';
-import { giveTitle, refreshShared } from './titles.js';
 import {
     RECONCILE_MS,
     parseRequest,
@@ -90,138 +92,17 @@ export function stopRelay(): number | null {
     return pid;
 }
 
-// Not console.log: on a full disk, that fails in an event nobody handles, which
-// would end the relay.
-const log = (msg: string): void => {
-    try {
-        writeSync(1, `${new Date().toISOString()} ${msg}\n`);
-    } catch {
-        // Nowhere left to say it.
-    }
-};
-
-/** Deliver an agent's queued messages, if Herdr shows it idle. */
-export function deliverIfIdle(account: string, paneId: string): number {
-    if (!pending(account).length) return 0;
-    const pane = herdr.getPane(paneId);
-    if (pane.agent_status !== 'idle' && pane.agent_status !== 'done') return 0;
-    // An agent may go idle before anything else noticed it: its run must start
-    // first, which drops the room posts left for an earlier agent.
-    if (!inRun(account, paneId)) {
-        ensureRuns(allAgents());
-        if (!pending(account).length) return 0;
-    }
-    // The user may be halfway through typing a prompt, which the message
-    // would be sent with: wait until they send it or clear it. The relay
-    // tries again every few seconds. They can still start typing in the
-    // moment between this read and the message going in.
-    if (pane.agent === 'claude') {
-        const rows = herdr.paneRows(pane) ?? 200;
-        const draft = claudeDraft(herdr.readPane(paneId, rows, { ansi: true, source: 'recent' }));
-        if (draft !== held.has(account)) {
-            log(`${account}: ${draft ? 'holding messages while the user has a draft' : 'draft gone, delivering'}`);
-            if (draft) held.add(account);
-            else held.delete(account);
-        }
-        if (draft) return 0;
-    }
-    return flush(account, (text) => herdr.promptAgent(paneId, text), {
-        // Another agent may run in the pane by now than when they were queued.
-        sandboxed: () => {
-            try {
-                return sandboxedIn(pane.pane_id);
-            } catch (e) {
-                log(`${account}: some messages wait: ${messageOf(e)}`);
-                throw e;
-            }
-        },
-        holdBack: (from, text) => {
-            log(`${account}: held back, as this agent may not be sandboxed: ${text}`);
-            void tellHeldBack(agentForAccount(account), from, text);
-        },
-    });
-}
-
-/**
- * Tell the user of a message that was held back from `agent`: in a direct
- * message from it, which reaches them anywhere. Else through Herdr, as when
- * the agent has gone, since sending would log it in again. `more` is whether
- * this is only said of the sender's first post.
- */
-async function tellHeldBack(agent: Pick<Agent, 'account' | 'nick' | 'owner'> | null, from: string, text: string, more = false): Promise<void> {
-    const to = agent?.nick ?? 'an agent that has gone';
-    const what =
-        `Kronik held back this message from ${to}, as ${from} may be sandboxed and ${to} may not be: "${text}". ` +
-        `${to} hasn't seen it, so if you want it done, say what to do, here or in the room.` +
-        (more ? ` What else ${from} posts there is held back too, without a message like this.` : '');
-    try {
-        if (!agent || runSince(agent.account) === null) throw new Error('the agent has gone');
-        if (!agent.owner) throw new Error("the account's config names no owner");
-        await converse.sendAsync(agent.account, agent.owner, what);
-    } catch (e) {
-        log(`${agent?.account ?? to}: couldn't tell the user in a direct message: ${messageOf(e)}`);
-        herdr.notify('Kronik held back a message', what);
-    }
-}
-
-// The accounts whose messages wait on a draft, to log only the changes.
-const held = new Set<string>();
-
-// eslint-disable-next-line no-control-regex
-const SGR = /\x1b\[([0-9;]*)m/g;
-
-/**
- * A line's text without its SGR escapes, and without the text drawn dim
- * (SGR 2, until 22 or a reset). Colour arguments (38, 48 and 58, with 5;n or
- * 2;r;g;b) aren't parameters of their own, so a 2 in them isn't dim.
- */
-export function undimmed(line: string): string {
-    let out = '';
-    let dim = false;
-    let at = 0;
-    for (const m of line.matchAll(SGR)) {
-        if (!dim) out += line.slice(at, m.index);
-        at = m.index + m[0].length;
-        const params = m[1] === '' ? [0] : m[1].split(';').map(Number);
-        for (let i = 0; i < params.length; i++) {
-            const p = params[i];
-            if (p === 38 || p === 48 || p === 58) i += params[i + 1] === 5 ? 2 : params[i + 1] === 2 ? 4 : 1;
-            else if (p === 2) dim = true;
-            else if (p === 0 || p === 22) dim = false;
-        }
-    }
-    return dim ? out : out + line.slice(at);
-}
-
-/**
- * Whether Claude Code's input box, on a screen read with its colours, holds
- * text the user typed: the lines between the last two rules of "─" (the top
- * one may carry a label), past the prompt that starts the first of them ("❯",
- * "!" in bash mode, or ">" in older versions). Dim text is the placeholder
- * ("Try ..."), not the user's. False when there is no such box, so that a
- * screen this doesn't know never holds messages back for good.
- */
-export function claudeDraft(screen: string): boolean {
-    const lines = screen.split('\n').map((l) => l.replace(/\r$/, ''));
-    // Rules on the plain text, since a border may be drawn dim.
-    const rules = lines.flatMap((l, i) => (/^─.*─{10,}$/.test(l.replace(SGR, '').trim()) ? [i] : []));
-    if (rules.length < 2) return false;
-    const [top, bottom] = rules.slice(-2);
-    const box = lines.slice(top + 1, bottom).map(undimmed);
-    if (!/^\s*[❯!>]/.test(box[0] ?? '')) return false;
-    const typed = box.join('\n').replace(/^\s*[❯!>]/, '');
-    return typed.trim() !== '';
-}
-
 type Asker = Omit<Agent, 'room' | 'owner'>;
 
+const hostOf = ({ seat }: Pick<Agent, 'seat'>) => hostNamed(seat.host);
+
 // What the relay does for each tab request from `agent`, the asker, with its
-// own tab and pane. The title always has the asker's own name.
+// own seat. The title always has the asker's own name.
 const TAB_REQUESTS: { [M in keyof Results]: (agent: Asker, params: Params<M>) => Results[M] } = {
-    rename: (agent, { label = '' }) => ({ label: giveTitle(agent, composeLabel(agent.nick, label)) }),
-    tab: (agent) => describe(agent.tab, agent),
-    tabs: (agent) => ({ tabs: labelsOf(agent.workspace.workspace_id) }),
-    tab_details: (agent) => ({ tabs: tabsOf(agent.workspace, agent.pane) }),
+    rename: (agent, { label = '' }) => ({ label: hostOf(agent).setTitle(agent, composeLabel(agent.nick, label)) }),
+    tab: (agent) => describe(hostOf(agent).viewOf(agent.seat), agent),
+    tabs: (agent) => ({ tabs: labelsOf(hostOf(agent), agent.seat.area) }),
+    tab_details: (agent) => ({ tabs: tabsOf(hostOf(agent), agent.seat) }),
 };
 
 /** The relay's answer to a tab request from the agent running as `account`. */
@@ -229,10 +110,10 @@ export function answerTabRequest<M extends keyof Results>(
     account: string,
     method: M,
     params: Params<M>,
-    paneFor: (account: string) => Asker | null = paneForAccount,
+    agentFor: (account: string) => Asker | null = agentWithAccount,
 ): Results[M] {
     if (!Object.hasOwn(TAB_REQUESTS, method)) throw new Error(`"${method}" is not a tab request`);
-    const agent = paneFor(account);
+    const agent = agentFor(account);
     if (!agent) throw new Error(`no pane has the account ${account}`);
     return TAB_REQUESTS[method](agent, params);
 }
@@ -331,7 +212,7 @@ function isUsersOwn({ name }: converse.Account, accounts: readonly converse.Acco
 type Reachable = Agent & { nick: string; room: string };
 const isReachable = (agent: Agent): agent is Reachable => Boolean(agent.nick && agent.room);
 
-/** Run the relay in the foreground, until SIGTERM or Herdr goes away. */
+/** Run the relay in the foreground, until SIGTERM or until no host is there any more. */
 export async function runRelay(): Promise<void> {
     // It goes to the log too: a handoff's warnings, for one. See `log`.
     process.stderr.on('error', () => {});
@@ -361,11 +242,11 @@ export async function runRelay(): Promise<void> {
     const jids = new Map<string, string>(); // by account
     const agentJids = new Set<string>(); // of all accounts but the user's own, kept if a listing leaves one out
     const told = new Set<string>(); // whose posts the user knows are held back, and from which run
-    const refused = new Set<string>(); // ids of the panes told they get no account
+    const refused = new Set<string>(); // keys of the seats told they get no account
     let handoffs: Promise<unknown> = Promise.resolve();
     let syncing = Promise.resolve();
     let stopping = false;
-    let herdrDown = 0;
+    let hostsDown = 0;
 
     // Throws when the history can't be read, so that the message is held.
     const ownIdsFor = (agent: Reachable, replyTo: string | null | undefined): Set<string> => {
@@ -401,8 +282,8 @@ export async function runRelay(): Promise<void> {
     };
     const isSenderSandboxed = (from: converse.Occupant, { time }: converse.Message, all: ReadonlyMap<number, Process>): Sandboxed => {
         const account = accountOf(from);
-        const pane = account === undefined ? null : paneOfAccount(account);
-        return pane === null ? null : sandboxedIn(pane, { at: Date.parse(time ?? ''), all });
+        const key = account === undefined ? null : keyOfAccount(account);
+        return key === null ? null : sandboxedIn(key, { at: Date.parse(time ?? ''), all });
     };
 
     /** The processes that run now, or null when that can't be told. */
@@ -433,7 +314,7 @@ export async function runRelay(): Promise<void> {
         const from = checked ? agentSender(msg, ctx, (jid) => agentJids.has(jid)) : null;
         const all = checked ? processesNow(account) : null;
         const senderSandboxed = from ? all && isSenderSandboxed(from, msg, all) : false;
-        const receiverSandboxed = all && sandboxedIn(agent.pane.pane_id, { all });
+        const receiverSandboxed = all && sandboxedIn(agent.seat.key, { all });
         // Someone else may have had this name when the occupants were listed.
         if (checked && !fresh && senderSandboxed === false && !mayDirect({ senderSandboxed: null, receiverSandboxed })) return 'stale';
         // When it can't be told now, it is queued, and checked before it is typed.
@@ -452,7 +333,7 @@ export async function runRelay(): Promise<void> {
             const stream = why === 'breakout' || why === 'delegate';
             const own = accountOf(from);
             const key = [account, ctx.since, msg.conversation, from.nick, own && runSince(own)].join(' ');
-            if (!stream || !told.has(key)) void tellHeldBack(agent, from.nick, text, stream);
+            if (!stream || !told.has(key)) void tellHeldBack(hostOf(agent), agent, from.nick, text, stream);
             if (stream) told.add(key);
         } else if (why) {
             log(`${account}: queued ${msg.id} (${why})`);
@@ -489,8 +370,8 @@ export async function runRelay(): Promise<void> {
 
     const tryDeliver = (agent: Reachable) => {
         try {
-            const n = deliverIfIdle(agent.account, agent.pane.pane_id);
-            if (n) log(`${agent.account}: delivered ${n} to ${agent.pane.pane_id}`);
+            const n = deliverIfIdle(agent.account, hostOf(agent), agent.seat.key);
+            if (n) log(`${agent.account}: delivered ${n} to ${agent.seat.key}`);
         } catch (e) {
             log(`${agent.account}: delivery failed: ${messageOf(e)}`);
         }
@@ -568,18 +449,35 @@ export async function runRelay(): Promise<void> {
                 if (isUsersOwn(a, accounts)) agentJids.delete(jid);
                 else agentJids.add(jid);
             }
-            for (const { pane, tab, error, account } of assignRunning({ accounts })) {
+            for (const { seat, error, account } of assignRunning({ accounts })) {
                 if (account) unusable.push(account);
-                if (!refused.has(pane.pane_id)) log(`pane ${pane.pane_id} of tab "${tab.label}" has an agent but no account: ${error.message}`);
-                refused.add(pane.pane_id);
+                if (!refused.has(seat.key)) {
+                    const title = titleAt(seat);
+                    log(`pane ${seat.key}${title === null ? '' : ` of tab ${title}`} has an agent but no account: ${error.message}`);
+                }
+                refused.add(seat.key);
             }
-            current = allAgents({ accounts });
+            // Anew: that may have taken a while, in which an agent exited.
+            const now = survey();
+            current = allAgents({ accounts, now });
+            const down = hosts().flatMap((h) => now.unreachable(h.name) ?? []);
+            if (down.length === hosts().length) throw down[0];
             // Before any watch prints what an account missed.
             ensureRuns(current);
-            herdrDown = 0;
+            // Those whose host can't be asked are taken to run on, unless their
+            // run has ended: that was seen before the host went.
+            const known = new Set(current.map((a) => a.account));
+            current.push(...[...agents.values()].filter((a) => now.unreachable(a.seat.host) && !known.has(a.account) && runSince(a.account) !== null));
+            unusable.push(...accountsOutOfReach(now));
+            hostsDown = 0;
         } catch (e) {
             log(`reconcile: ${messageOf(e)}`);
-            if (!herdr.serverUp() && ++herdrDown >= 4) shutdown('Herdr is gone');
+            if (!hosts().some((h) => h.up()) && ++hostsDown >= 4)
+                shutdown(
+                    `${hosts()
+                        .map((h) => h.title)
+                        .join(' and ')} is gone`,
+                );
             return;
         }
         const seen = new Set<string>();
@@ -595,10 +493,12 @@ export async function runRelay(): Promise<void> {
             watchers.get(account)?.kill();
             log(`${account}: no agent any more, stopped watching`);
         }
-        try {
-            refreshShared(); // Herdr says nothing of an agent it doesn't show.
-        } catch (e) {
-            log(`titles: ${messageOf(e)}`);
+        for (const host of hosts()) {
+            try {
+                host.refreshTitles();
+            } catch (e) {
+                log(`titles: ${messageOf(e)}`);
+            }
         }
         live = new Set([...seen, ...unusable]);
         if (closing) return;

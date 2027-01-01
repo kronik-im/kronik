@@ -8,7 +8,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { flagFile } from '../agent-hooks/session-start.mjs';
 import { stateDir } from './config.js';
-import { shq } from './handoff.js';
+import { shq } from './exec.js';
 import { codeOf, isObject, messageOf, type JsonObject } from './json.js';
 import { isLink } from './paths.js';
 import { configDirOf, harnessInstalled, printable } from './skills.js';

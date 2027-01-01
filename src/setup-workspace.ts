@@ -9,7 +9,6 @@
 
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import * as herdr from './herdr.js';
 import * as converse from './converse.js';
 import {
     LINUX_ONLY,
@@ -24,7 +23,9 @@ import {
     workspacesOf,
     type Config,
 } from './config.js';
-import { notSetUp, planDir, sureKeyHere, workspaceConfig } from './workspace.js';
+import { isIdle } from './host.js';
+import { requireHost } from './hosts.js';
+import { hostWorkspace, planDir, settledByHost, sureKeyHere } from './workspace.js';
 import {
     BARE_JID,
     SetupUsageError,
@@ -41,7 +42,7 @@ import {
     type AccountFile,
 } from './account-files.js';
 import { planNames, takeName } from './names.js';
-import { paneOfAccount, unfinishedAccounts } from './accounts.js';
+import { seatOfAccount, unfinishedAccounts } from './accounts.js';
 import { accountSetting, finishAccounts, makersFor, markUnfinished } from './new-accounts.js';
 import { setupDir, setupSandbox, type SandboxSetup } from './setup.js';
 import { CommandError } from './exec.js';
@@ -87,17 +88,18 @@ function listAccounts(): converse.Account[] {
     }
 }
 
-/** The workspace's config entry: the one named, else that of this Herdr workspace, which needn't have one yet, or outside Herdr of this directory. */
+/** The workspace's config entry: the one named, else that of the workspace the host says this is, which needn't have one yet, or else of this directory. */
 function workspaceKey(name: string | undefined, config: Config): string {
     if (name !== undefined) return name;
-    if (!herdr.inHerdr()) return sureKeyHere(config);
-    const id = herdr.ownWorkspaceId();
-    if (!id) throw new SetupUsageError('not in a Herdr workspace: name the workspace to set up, by its Herdr label');
-    const workspace = herdr.getWorkspace(id);
-    const ws = workspaceConfig(config, workspace);
+    if (!settledByHost()) return sureKeyHere(config);
+    const found = hostWorkspace(config);
+    if (!found) {
+        const { title } = requireHost();
+        throw new SetupUsageError(`not in a ${title} workspace: name the workspace to set up, by its ${title} label`);
+    }
     // Listed, but by the label another workspace had when it took the entry.
-    if (!ws && Object.hasOwn(config.workspaces, workspace.label)) throw new Error(notSetUp(config, workspace));
-    return ws?.label ?? workspace.label;
+    if (found.key === null && Object.hasOwn(config.workspaces, found.name)) throw new Error(found.problem ?? '');
+    return found.key ?? found.name;
 }
 
 /** Read everything and work out what to write. Writes nothing, and throws on what the user has to fix first. */
@@ -233,12 +235,11 @@ function checkRoom(key: string, ws: { room: string }, listed: readonly converse.
 /**
  * A daemon reads its config only when it starts. Of the daemons of these
  * accounts that started before their config was last written, by this run or
- * an earlier one, restart those whose agent Herdr shows idle, and return the
+ * an earlier one, restart those whose agent its host shows idle, and return the
  * others. `changed` has the names of the accounts this run wrote.
  */
 function restartDaemons(accounts: readonly PlannedAccount[], changed: string[]): { restarted: string[]; left: string[] } {
     let stale = changed;
-    let panes: herdr.Pane[] = [];
     try {
         const started = converse.runningDaemons();
         const isStale = ({ name, file }: PlannedAccount) => {
@@ -246,15 +247,14 @@ function restartDaemons(accounts: readonly PlannedAccount[], changed: string[]):
             return at !== undefined && !(statSync(file).mtimeMs <= at);
         };
         stale = accounts.filter(isStale).map((a) => a.name);
-        if (stale.some((name) => paneOfAccount(name))) panes = herdr.listPanes();
     } catch {
         // Can't tell: leave them to the user.
     }
     const restarted: string[] = [];
     for (const name of stale) {
-        const pane = panes.find((p) => p.pane_id === paneOfAccount(name));
-        if (!pane?.agent || !['idle', 'done'].includes(pane.agent_status ?? '')) continue;
         try {
+            const seat = seatOfAccount(name);
+            if (!seat?.agent || !isIdle(seat.state)) continue;
             converse.stopDaemon(name);
             converse.startDaemon(name);
             restarted.push(name);

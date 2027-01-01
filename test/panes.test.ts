@@ -8,7 +8,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Pane, Tab, Workspace } from '../dist/herdr.js';
+import type { Pane, Tab, Workspace } from '../dist/herdr/herdr.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kronik-panes-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -76,10 +76,13 @@ script(
     else require('fs').appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
 );
 
-const { runHook } = await import('../dist/hook.js');
-const { findEmptyTab, handoff } = await import('../dist/handoff.js');
-const { refreshShared } = await import('../dist/titles.js');
-const { allAgents, agentForPane, isVacated, noteStarted } = await import('../dist/agents.js');
+const { runHook } = await import('../dist/herdr/hook.js');
+const { handoff } = await import('../dist/handoff.js');
+const { findEmptyTab, findFreeSplit } = await import('../dist/herdr/start.js');
+const { refreshShared } = await import('../dist/herdr/titles.js');
+const { allAgents, agentAt } = await import('../dist/agents.js');
+const { isVacated, noteStarted } = await import('../dist/herdr/panes.js');
+const { herdrHost } = await import('../dist/herdr/host.js');
 const { renameOwnTab, ownTab } = await import('../dist/status.js');
 const { writeState, readRecords, recordFile } = await import('../dist/config.js');
 
@@ -134,7 +137,7 @@ const rename = (id: string, text: string) => {
     process.env.HERDR_PANE_ID = id;
     return renameOwnTab(text);
 };
-const running = () => Object.fromEntries(allAgents().map((a) => [a.pane.pane_id, a.nick]));
+const running = () => Object.fromEntries(allAgents().map((a) => [a.seat.key, a.nick]));
 const given = () => Object.fromEntries(readRecords<{ account: string }>('agents').map(([id, r]) => [id, r?.account]));
 const stopped = () =>
     readFileSync(calls, 'utf8')
@@ -289,13 +292,13 @@ test('a pane moved to another workspace becomes an agent of that one, and its ol
     hook('pane.moved', { previous_pane_id: 'w1:p3', pane: world().panes.find((p) => p.pane_id === 'w2:p2') });
     assert.deepEqual(given(), { 'w1:p1': 'test-tab-1' });
     assert.deepEqual(stopped(), ['daemon stop --account test-tab-2']);
-    assert.equal(agentForPane('w1:p3'), null);
+    assert.equal(agentAt(herdrHost, 'w1:p3'), null);
     // There, with the same accounts for the test's sake.
     writeFileSync(
         join(process.env.KRONIK_CONFIG_DIR!, 'config.json'),
         JSON.stringify({ workspaces: { Test: { room: 'none@c.example.org' }, Other: { room: 'r@c.example.org' } } }),
     );
-    assert.equal(agentForPane('w1:p3', { assign: true })?.pane.pane_id, 'w2:p2');
+    assert.equal(agentAt(herdrHost, 'w1:p3', { assign: true })?.seat.key, 'w2:p2');
     assert.ok(given()['w2:p2']);
 });
 
@@ -481,7 +484,6 @@ test("a handoff with --split keeps the user's title, and one that fails frees th
 });
 
 test('--split uses a pane again that it opened, once its agent has exited, and no other', async () => {
-    const { findFreeSplit } = await import('../dist/handoff.js');
     start('w1:p1');
     await rename('w1:p1', 'PR 1');
     // This process's own pid, so that its jobs can be seen.

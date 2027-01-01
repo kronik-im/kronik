@@ -7,22 +7,20 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import * as herdr from './herdr.js';
 import { configDir, loadConfig, addWorkspaceSandbox, type Config } from './config.js';
-import { addDir, notSetUp, planDir, sureKeyHere, workspaceConfig } from './workspace.js';
+import { addDir, hostWorkspace, planDir, settledByHost, sureKeyHere } from './workspace.js';
+import { requireHost } from './hosts.js';
 import { cliSkill } from './converse.js';
 import { HARNESSES, KRONIK_SKILLS, defaultSkillDirs, inConversePackage, isHarness, ownSkillDir } from './skills.js';
 
-/** The config entry's key: the one named, else that of this Herdr workspace, or outside Herdr of this directory. */
+/** The config entry's key: the one named, else that of the workspace the host says this is, or else of this directory. */
 function entryFor(name: string | undefined, config: Config): string {
     if (name !== undefined) return name; // addWorkspaceSandbox checks it.
-    if (!herdr.inHerdr()) return sureKeyHere(config);
-    const id = herdr.ownWorkspaceId();
-    if (!id) throw new Error('not in a Herdr workspace: name the workspace to set up');
-    const workspace = herdr.getWorkspace(id);
-    const ws = workspaceConfig(config, workspace);
-    if (!ws) throw new Error(`${notSetUp(config, workspace)}; add it to ${join(configDir(), 'config.json')} first`);
-    return ws.label;
+    if (!settledByHost()) return sureKeyHere(config);
+    const found = hostWorkspace(config);
+    if (!found) throw new Error(`not in a ${requireHost().title} workspace: name the workspace to set up`);
+    if (found.key === null) throw new Error(`${found.problem}; add it to ${join(configDir(), 'config.json')} first`);
+    return found.key;
 }
 
 /**

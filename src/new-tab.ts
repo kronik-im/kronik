@@ -11,8 +11,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as herdr from './herdr.js';
-import { shq } from './handoff.js';
+import { shq } from './exec.js';
+import type { Opener } from './host.js';
+import { opener as findOpener } from './hosts.js';
 import { codeOf, messageOf } from './json.js';
 
 const PACKAGES: Record<string, string> = { kronik: 'kronik', converse: '@converse/cli' };
@@ -32,8 +33,6 @@ export interface Found {
     node: Look;
     commands: Record<string, Look>;
 }
-
-type Opener = NonNullable<ReturnType<typeof herdr.newTabOpener>>;
 
 /** Run the probe in a new tab, which `open` types a command line into. Returns what tab-probe.js found. */
 async function probe(open: Opener['open'], timeout: number): Promise<Found> {
@@ -113,19 +112,19 @@ export function tabProblems({ path, node, commands }: Found, kind: string, home 
 }
 
 /**
- * Check a new tab, if there is something to open one with: only Herdr for now.
+ * Check a new tab, if there is something to open one with.
  * Returns { problems, hint, ok }, where the hint is how the user can check it
  * without that, which is no problem, and `ok` whether it was checked and is good.
  */
 export async function checkNewTab({ timeout = 20_000 } = {}): Promise<{ problems: string[]; hint?: string; ok: boolean }> {
     const names = Object.keys(PACKAGES);
-    const opener = herdr.newTabOpener();
+    const opener = findOpener();
     const hint =
         `To check that agents will find ${names.join(' and ')}, run this in a new ${opener?.kind ?? 'terminal'}: ` +
         `${['node', ...names].map((n) => `${n} --version`).join(' && ')}. Node must be ${NEEDS} or later.`;
     if (!opener) return { problems: [], hint, ok: false };
     try {
-        const problems = tabProblems(await probe(opener.open, timeout), opener.kind);
+        const problems = tabProblems(await probe((...args) => opener.open(...args), timeout), opener.kind);
         return { problems, ok: !problems.length };
     } catch (e) {
         return { problems: [`couldn't check a new ${opener.kind}: ${messageOf(e)}`], hint, ok: false };

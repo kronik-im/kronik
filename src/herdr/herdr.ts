@@ -1,9 +1,9 @@
-// Every call Kronik makes to Herdr. No formal adapter interface until a second
-// multiplexer (tmux) shows what one needs.
+// Every call Kronik makes to Herdr. Only the modules beside this one use it: the
+// rest of Kronik goes through the host interface (see ../host.ts).
 
 import { spawnSync } from 'node:child_process';
-import { run } from './exec.js';
-import { fields, isObject, listOf, type Fields, type JsonObject } from './json.js';
+import { run } from '../exec.js';
+import { fields, isObject, listOf, type Fields, type JsonObject } from '../json.js';
 
 // What Kronik goes by of Herdr's own objects, which have more. `herdr api
 // schema` gives all of it.
@@ -32,6 +32,9 @@ export function eventData(json: string): EventData {
 
 /** How many rows of a pane show, if Herdr says. */
 export const paneRows = ({ scroll }: Pane): number | null => (isObject(scroll) && typeof scroll.viewport_rows === 'number' ? scroll.viewport_rows : null);
+
+/** Herdr's name as a host, in the records of its agents. */
+export const HERDR = 'herdr';
 
 const bin = () => process.env.HERDR_BIN_PATH || 'herdr';
 

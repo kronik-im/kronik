@@ -5,6 +5,7 @@
     "include": ["."],
     "compilerOptions": {
         "rootDir": "..",
-        "noEmit": true
+        "noEmit": true,
+        "allowImportingTsExtensions": true
     }
 }

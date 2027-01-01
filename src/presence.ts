@@ -2,15 +2,17 @@
 // presence": the multiplexer gives the state (show), the agent the text.
 //
 //   chat    looking for work: a fresh session (set by the agent's own
-//           SessionStart hook, since Herdr can't tell fresh from used)
+//           SessionStart hook, since a host can't tell fresh from used)
 //   online  idle, has done work this session
 //   dnd     working
 //   away    waiting on the user
 
+import type { AgentState } from './host.js';
+
 /** What presence shows, in XMPP's own words. */
 export type Show = 'chat' | 'online' | 'dnd' | 'away';
 
-const BY_AGENT_STATUS: Record<string, Show> = {
+const BY_STATE: Partial<Record<AgentState, Show>> = {
     working: 'dnd',
     blocked: 'away',
     idle: 'online',
@@ -18,12 +20,12 @@ const BY_AGENT_STATUS: Record<string, Show> = {
 };
 
 /**
- * The show for a Herdr agent status, or null to leave presence as it is
+ * The show for what an agent does, or null to leave presence as it is
  * (unknown, or idle while the agent is still fresh: idle is what a fresh
  * session sits at, and it should keep showing chat until it starts work).
  */
-export function showFor(agentStatus: string | null | undefined, current?: string | null): Show | null {
-    const show = BY_AGENT_STATUS[agentStatus ?? ''] ?? null;
+export function showFor(state: AgentState | null | undefined, current?: string | null): Show | null {
+    const show = (state && BY_STATE[state]) ?? null;
     if (show === 'online' && current === 'chat') return null;
     return show;
 }

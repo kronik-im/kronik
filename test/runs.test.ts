@@ -17,6 +17,8 @@ const { startOf } = await import('../dist/processes.js');
 const START = startOf(process.pid)!;
 const inside = { pid: process.pid, pidStart: START };
 const outside = { unsandboxedPid: process.pid, unsandboxedStart: START };
+/** A seat in Herdr. */
+const seat = (key: string, view: string) => ({ host: 'herdr', key, view });
 const kronik = fileURLToPath(new URL('../bin/kronik.js', import.meta.url));
 
 test('a new run forgets the earlier delegates and undelivered room posts, not direct messages', () => {
@@ -26,7 +28,7 @@ test('a new run forgets the earlier delegates and undelivered room posts, not di
     enqueue('a-tab-3', '1', 'old post', { postedAt: '2026-12-14T10:00:00Z' });
     enqueue('a-tab-3', '2', 'dm');
     enqueue('a-tab-3', '3', 'new post', { postedAt: '2026-12-19T19:37:01Z' });
-    beginRun('a-tab-3', { pane: 'p3', tab: 't3', since });
+    beginRun('a-tab-3', { ...seat('p3', 't3'), since });
     assert.equal(delegatesOf('a-tab-3').size, 0);
     assert.deepEqual([...delegatesOf('a-tab-1')], ['a-tab-3']);
     const got: string[] = [];
@@ -34,23 +36,23 @@ test('a new run forgets the earlier delegates and undelivered room posts, not di
     assert.deepEqual(got.sort(), ['dm', 'new post']);
 });
 
-const agent = (account: string, pane: string, tab: string) => ({ account, pane: { pane_id: pane }, tab: { tab_id: tab } });
+const agent = (account: string, key: string, view: string) => ({ account, seat: seat(key, view) });
 
 test('a run lasts until its agent is gone or another pane has the agent', () => {
     const since = Date.parse('2026-12-19T19:37:00Z');
-    beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
+    beginRun('b-tab-1', { ...seat('p1', 't1'), since });
     recordDelegate('b-tab-1', 'b-tab-2');
     ensureRuns([agent('b-tab-1', 'p1', 't1')]);
     assert.equal(runSince('b-tab-1'), since);
     assert.equal(delegatesOf('b-tab-1').size, 1);
-    endRuns((run) => run.pane !== 'other');
+    endRuns('herdr', (run) => run.key !== 'other');
     assert.equal(runSince('b-tab-1'), since);
-    endRuns((run) => run.pane !== 'p1');
+    endRuns('herdr', (run) => run.key !== 'p1');
     assert.equal(runSince('b-tab-1'), null);
     ensureRuns([agent('b-tab-1', 'p1', 't1')]);
     assert.ok(runSince('b-tab-1')! > since);
     assert.equal(delegatesOf('b-tab-1').size, 0);
-    beginRun('b-tab-1', { pane: 'p1', tab: 't1', since });
+    beginRun('b-tab-1', { ...seat('p1', 't1'), since });
     ensureRuns([agent('b-tab-1', 'p7', 't7')]);
     assert.ok(runSince('b-tab-1')! > since);
 });
@@ -517,6 +519,36 @@ test('a watch that ends is started again, unless the agent has gone', async () =
         }
     };
     assert.deepEqual(await Promise.all([watchesAfterExit('gone', true), watchesAfterExit('running-on', false)]), [1, 2]);
+});
+
+/** Run the relay in this world until it has closed the breakout room of an agent that has gone. Returns its log, and whether it kept that of `owner`. */
+async function closesBreakouts(name: string, world: ReturnType<typeof fakeWorld>, owner: string) {
+    const rooms = join(root, name, 'state', 'breakouts');
+    mkdirSync(rooms);
+    const record = (room: string) => join(rooms, `${encodeURIComponent(`${room}@muc.example.org`)}.json`);
+    writeFileSync(record('kept'), JSON.stringify({ owner, members: [], at: 1 }));
+    writeFileSync(record('zgone'), JSON.stringify({ owner: 'test-tab-9', members: [], at: 1 }));
+    const child = spawn(process.execPath, [kronik, 'relay', 'run'], { env: world.env, stdio: ['ignore', 'pipe', 'inherit'] });
+    let log = '';
+    child.stdout.on('data', (d) => (log += d));
+    try {
+        for (const end = Date.now() + 15_000; existsSync(record('zgone')); await new Promise((r) => setTimeout(r, 50))) {
+            if (Date.now() > end) assert.fail(`the relay never closed it:\n${log}`);
+        }
+    } finally {
+        const exited = new Promise((r) => child.once('exit', r));
+        child.kill();
+        await exited;
+    }
+    return { log, kept: existsSync(record('kept')) };
+}
+
+test('the relay keeps the breakout room of an agent whose host it cannot reach', async () => {
+    const world = fakeWorld('out-of-reach', { unseen: [] });
+    writeFileSync(join(world.env.KRONIK_STATE_DIR, 'agents', 'x1.json'), JSON.stringify({ account: 'test-tab-5', at: 1, host: 'later' }));
+    const { log, kept } = await closesBreakouts('out-of-reach', world, 'test-tab-5');
+    assert.ok(kept, log);
+    assert.match(log, /test-tab-1: watching/, 'and goes on with those of the others');
 });
 
 for (const [why, file, value, said] of [

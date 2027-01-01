@@ -4,7 +4,9 @@ import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPrompt, agentCommand, validate, shq, findEmptyTab, repoDir, checkSession, resumePrompt, UsageError } from '../dist/handoff.js';
+import { buildPrompt, agentCommand, validate, repoDir, checkSession, resumePrompt, UsageError } from '../dist/handoff.js';
+import { shq } from '../dist/exec.js';
+import { findEmptyTab } from '../dist/herdr/start.js';
 
 test('the prompt names the ref, the sender and the skill', () => {
     const p = buildPrompt({ ref: 'PR 415', run: 'pr-followup', auto: true, sender: 'tab-2' });
@@ -162,7 +164,7 @@ test('findEmptyTab: only a tab its agent exited from, with an idle shell', () =>
 
 test('a tab is vacated only when the agent Kronik started there exits, until its title changes', async () => {
     process.env.KRONIK_STATE_DIR = mkdtempSync(join(tmpdir(), 'kronik-'));
-    const { noteStarted, markVacated, isVacated, forgetPanes } = await import('../dist/agents.js');
+    const { noteStarted, markVacated, isVacated, forgetPanes } = await import('../dist/herdr/panes.js');
     const vacated = (pane: string, label: string) => isVacated(pane, { label });
     // An agent the user ran in tab 4 themselves.
     markVacated('wJ:p4', 'My debugging');
@@ -185,7 +187,7 @@ test('a tab is vacated only when the agent Kronik started there exits, until its
 });
 
 test('stoppedJobs: a stopped child, none, or unknown', async () => {
-    const { stoppedJobs } = await import('../dist/herdr.js');
+    const { stoppedJobs } = await import('../dist/herdr/herdr.js');
     const ps =
         (stdout: string, status = 0) =>
         () => ({ stdout, status });

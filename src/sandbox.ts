@@ -22,15 +22,15 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as herdr from './herdr.js';
+import type { Host } from './host.js';
+import { requireHost } from './hosts.js';
 import * as converse from './converse.js';
-import { agentForPane, type PaneAgent } from './agents.js';
-import { onPath } from './exec.js';
+import { agentAt, seatAt, type SeatedAgent } from './agents.js';
+import { onPath, shq } from './exec.js';
 import { messageOf } from './json.js';
 import { codeDir, gitDirs, gitGuards, holdsHome, idAt, isDir, isLink, makeGuarded, projectOf, splitDirs, under } from './paths.js';
 import { AccountBusyError } from './accounts.js';
 import { withAccount } from './new-accounts.js';
-import { shq } from './handoff.js';
 import { newStatusDir } from './claude-status.js';
 import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
@@ -43,6 +43,7 @@ import {
     stateDir,
     sharedDirName,
     socketPath,
+    workspaceSettings,
     checkSandboxRuns,
     SANDBOX_ALLOW,
     SANDBOX_BACKENDS,
@@ -51,7 +52,6 @@ import {
     type SandboxSettings,
     type WorkspaceSettings,
 } from './config.js';
-import { workspaceConfig, notSetUp } from './workspace.js';
 
 // How each backend is started. Both take the same arguments and settings.
 const BACKENDS: Record<SandboxBackend, string[]> = {
@@ -116,28 +116,34 @@ function checkoutFor({ harness, dir, name }: WorktreeOption): string {
     return dir;
 }
 
-/** The config of this pane's workspace. Throws why there is none. */
-function paneWorkspace(env: NodeJS.ProcessEnv): { paneId: string; config: Config; ws: WorkspaceSettings } {
-    if (env.HERDR_ENV !== '1' || !env.HERDR_PANE_ID) throw new Error('not in a Herdr pane, so there is no account to sandbox an agent with');
+/** This process's seat, and the config of its workspace. Throws why there is none. */
+function ownSeat(): { host: Host; key: string; config: Config; ws: WorkspaceSettings } {
+    let host: Host;
+    let key: string;
+    try {
+        host = requireHost();
+        key = host.ownKey();
+    } catch (e) {
+        throw new Error(`${messageOf(e)}, so there is no account to sandbox an agent with`);
+    }
     const config = loadConfig();
-    const workspace = herdr.getWorkspace(herdr.getPane(env.HERDR_PANE_ID).workspace_id);
-    const ws = workspaceConfig(config, workspace);
-    if (!ws) throw new Error(notSetUp(config, workspace));
-    return { paneId: env.HERDR_PANE_ID, config, ws };
+    const found = host.workspaceOf(config, seatAt(host, key));
+    if (found.key === null) throw new Error(found.problem ?? "Kronik isn't set up for this workspace");
+    return { host, key, config, ws: workspaceSettings(config, found.key) };
 }
 
 /** An agent that has a name. */
-type NamedAgent = PaneAgent & { nick: string };
+type NamedAgent = SeatedAgent & { nick: string };
 
 /**
  * The agent this process becomes in its pane, which gets an account if it has
  * none, a new one if none is free. With `worktree`, from worktreeOption(), it is the agent that is named,
  * if one is, and that must not be running anywhere else.
  */
-async function paneAgent(paneId: string, config: Config, ws: WorkspaceSettings, worktree: WorktreeOption | null): Promise<NamedAgent> {
+async function agentHere(host: Host, key: string, config: Config, ws: WorkspaceSettings, worktree: WorktreeOption | null): Promise<NamedAgent> {
     try {
         const assign = (accounts: readonly converse.Account[]) =>
-            agentForPane(paneId, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
+            agentAt(host, key, { config, accounts, assign: true, start: { pid: process.pid, name: worktree?.name } });
         const { result: agent } = await withAccount(assign, { config, ws, accounts: converse.visibleAccounts() });
         if (agent?.nick) return { ...agent, nick: agent.nick };
         if (agent) throw new Error(`this pane's XMPP account, ${agent.account}, has no "nick" in its converse config`);
@@ -199,7 +205,7 @@ class Grants {
     }
 }
 
-async function grantConverse(g: Grants, agent: PaneAgent): Promise<void> {
+async function grantConverse(g: Grants, agent: SeatedAgent): Promise<void> {
     const { account, room, owner, ws, restrictedDir } = agent;
     const cli = onPath(converse.converseBin(), process.env.PATH) ?? converse.converseBin();
     let endpoint: Awaited<ReturnType<typeof converse.restrictedEndpoint>>;
@@ -247,7 +253,7 @@ async function grantConverse(g: Grants, agent: PaneAgent): Promise<void> {
     }
 }
 
-function grantKronik(g: Grants, agent: PaneAgent): void {
+function grantKronik(g: Grants, agent: SeatedAgent): void {
     g.readOnly(PACKAGE);
     const cli = onPath('kronik', process.env.PATH);
     if (cli) {
@@ -324,7 +330,7 @@ function grantMemory(g: Grants, workspace: string): string {
  * Docker, through a socket of the agent's own that lets it use only what it
  * made itself (see docker/policy.ts), never the daemon's.
  */
-function grantDocker(g: Grants, { account }: PaneAgent): void {
+function grantDocker(g: Grants, { account }: SeatedAgent): void {
     const socket = dockerSocketPath(account);
     mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
     if (!g.readOnly(dirname(socket))) return;
@@ -572,7 +578,7 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     if (start && process.cwd() !== start) {
         throw new Error(`this agent was to start in ${start}, but it is in ${process.cwd()}`);
     }
-    const { paneId, config, ws } = paneWorkspace(env);
+    const { host, key, config, ws } = ownSeat();
     // All that can be wrong with the config or the arguments shows here,
     // before the pane gets an account or a daemon starts.
     const block = sandboxSettings(config, ws.label);
@@ -586,7 +592,7 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     const workspace = real(dir);
     const mine = settingsFrom(block, env, workspace, start || undefined);
     const upstream = (env.ALLOW_DOCKER ?? mine.set.ALLOW_DOCKER) === '1' ? daemonSocket({ ...mine.set, ...env }) : null;
-    const agent = await paneAgent(paneId, config, ws, worktree);
+    const agent = await agentHere(host, key, config, ws, worktree);
     const name = worktree ? (worktree.name ?? agent.nick) : null;
     // Claude makes the worktree itself, and the backend does for the others.
     const own = name && worktree?.harness === 'claude' ? ['--worktree', name] : [];

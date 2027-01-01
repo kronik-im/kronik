@@ -5,11 +5,10 @@ import { homedir } from 'node:os';
 import { postStatus, markFresh, renameOwnTab, ownTab, workspaceTabs, workspaceTabDetails } from './status.js';
 import { handoff, validate, exitCodeFor } from './handoff.js';
 import { request, NoAnswerError, unreachable, type Answer, type Results } from './relay-socket.js';
-import { runHook } from './hook.js';
+import { runHook } from './herdr/hook.js';
 import { runRelay, ensureRelay, stopRelay, relayPid, logFile } from './relay.js';
 import { loadConfig, noRoom } from './config.js';
-import { ownWorkspace } from './workspace.js';
-import * as herdr from './herdr.js';
+import { ownWorkspace, settledByHost } from './workspace.js';
 import { sandboxCommand } from './sandbox.js';
 import { startDockerProxy } from './docker/start.js';
 import { setupDir, setupSandbox } from './setup.js';
@@ -298,7 +297,7 @@ try {
         }
         case 'check': {
             const { workspace: name } = parseArgs({ args, options: { workspace: { type: 'string' } } }).values;
-            if (name !== undefined && (process.env.KRONIK_SOCKET || herdr.inHerdr())) {
+            if (name !== undefined && (process.env.KRONIK_SOCKET || settledByHost())) {
                 fail("--workspace is for a terminal outside Herdr: this agent's workspace is settled already", 2);
             }
             if (process.env.KRONIK_SOCKET) {
@@ -306,11 +305,11 @@ try {
                 if (!(await ownTab()).account) fail("Kronik isn't set up for this pane", 1);
                 break;
             }
-            const { ws, workspace, problems } = ownWorkspace(loadConfig(), name);
+            const { ws, name: called, problems } = ownWorkspace(loadConfig(), name);
             for (const p of problems) console.error(`kronik: ${p}`);
             if (!ws.room) fail(noRoom(ws.label), 1);
-            if (workspace && ws.label !== workspace.label) {
-                console.error(`kronik: workspace "${workspace.label}" uses the config entry "${ws.label}", from before it was renamed`);
+            if (called !== null && ws.label !== called) {
+                console.error(`kronik: workspace "${called}" uses the config entry "${ws.label}", from before it was renamed`);
             }
             break;
         }
@@ -327,7 +326,7 @@ try {
             } catch (e) {
                 // Through the relay, its answer says why.
                 if (process.env.KRONIK_SOCKET) throw e;
-                // Not in a Herdr pane.
+                // Not in a host's pane.
             }
             if (!tab.account) fail('no XMPP account for this pane', 1);
             console.log(cmd === 'name' ? tab.nick : tab.account);
