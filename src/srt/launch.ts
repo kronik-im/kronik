@@ -235,10 +235,14 @@ function descendants(pid: number): number[] {
     }
 }
 
-/** Resolves to the exit code. */
-function runSandboxed(command: string, env: Record<string, string>): Promise<number | null> {
+/**
+ * Resolves to the exit code. bash keeps the descriptor `hold` open until the
+ * sandbox ends, and from the agent, which could let go of the lock on it.
+ */
+function runSandboxed(command: string, env: Record<string, string>, hold?: number): Promise<number | null> {
     return new Promise((done, failed) => {
-        const child = spawn('/bin/bash', ['-c', command], { stdio: 'inherit', env });
+        const held = hold === undefined ? command : `{ ${command}\n} 3>&-`;
+        const child = spawn('/bin/bash', ['-c', held], { stdio: ['inherit', 'inherit', 'inherit', ...(hold === undefined ? [] : [hold])], env });
         // SIGCONT too: an agent that suspends itself on ctrl+z can't stop the
         // job it's in. The user's next ctrl+z does, and `fg` then wakes us.
         for (const signal of ['SIGWINCH', 'SIGCONT'] as const) {
@@ -280,7 +284,7 @@ export async function launch(argv: readonly string[], env: NodeJS.ProcessEnv): P
     const program = findHarness(harness, (name) => onPath(name, env.PATH));
     grantSystem(policy);
     const dirs = grantDirs(ctx);
-    const { skills, alongside, note } = adapter.grant({ ...ctx, dirs });
+    const { skills, alongside, hold, note } = adapter.grant({ ...ctx, dirs, args });
     // Also when it's in the writable state, as Codex's own installer has it.
     policy.readOnly(program.dir, `${harness}'s directory`);
     grantToolchain(ctx);
@@ -302,7 +306,7 @@ export async function launch(argv: readonly string[], env: NodeJS.ProcessEnv): P
     const command = await wrap(SRT, ctx, writeStart({ ...ctx, tmp }, [...inWorktree, program.file, ...agentArgs]));
     const stop = alongside?.();
     try {
-        return await runSandboxed(command, childEnv);
+        return await runSandboxed(command, childEnv, hold);
     } finally {
         stop?.();
         SRT.cleanupAfterCommand();

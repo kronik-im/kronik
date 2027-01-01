@@ -1209,7 +1209,7 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
         new Promise<{ code: number | null; out: string }>((resolve) => {
             const agent = join(root, 'docker-agent.sh');
             script(agent, `#!/bin/sh\n${body}\n`);
-            const child = spawn(process.execPath, [kronik, 'sandbox', 'claude'], {
+            const child = spawn(process.execPath, [kronik, 'sandbox', env.HARNESS ?? 'claude'], {
                 cwd,
                 env: { ...baseEnv, KRONIK_CONFIG_DIR: cfg, DOCKER_SOCK: daemon, KRONIK_SANDBOX_SCRIPT: agent, ...env },
             });
@@ -1269,6 +1269,11 @@ test("an agent allowed Docker gets a socket of Kronik's, for as long as it runs,
     const fresh = { HOME: home, CLAUDE_CONFIG_DIR: '', CLAUDE_SANDBOX_HOME: '' };
     const claude = (name: string) => join(home, '.claude', name);
     assert.deepEqual(await answers({ ...fresh, RW_DIRS: `${claude('hooks')} ${claude('projects')}` }, claude('hooks'), claude('projects')), [no, yes]);
+    // And Codex's.
+    for (const d of ['.codex/hooks', '.codex/skills', '.codex/secrets']) mkdirSync(join(home, d), { recursive: true });
+    const codex = (name: string) => join(home, '.codex', name);
+    const asCodex = { ...fresh, HARNESS: 'codex', CODEX_HOME: '', CODEX_SANDBOX_HOME: '', RW_DIRS: ['hooks', 'skills', 'secrets'].map(codex).join(' ') };
+    assert.deepEqual(await answers(asCodex, codex('hooks'), codex('skills'), codex('secrets')), [no, no, yes]);
     // What only the bwrap backend mounts on top.
     const local = { ...fresh, RW_DIRS: join(home, '.local') };
     for (const [SANDBOX_BACKEND, bin] of [

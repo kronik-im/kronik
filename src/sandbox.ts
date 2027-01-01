@@ -32,7 +32,7 @@ import { codeDir, gitDirs, gitGuards, holdsHome, idAt, isDir, isLink, makeGuarde
 import { AccountBusyError } from './accounts.js';
 import { withAccount } from './new-accounts.js';
 import { newStatusDir } from './claude-status.js';
-import { claudeConfig, findHarness } from './srt/harness.js';
+import { findHarness, privateStateDir, protectedConfig } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import type { Root } from './docker/policy.js';
 import type { ProxySpec } from './docker/proxy.js';
@@ -523,7 +523,7 @@ interface ReadOnlyOptions {
     roots: readonly Root[];
     harness: string;
     backend: SandboxBackend;
-    /** Claude's state directory, if that is the harness. */
+    /** The harness's state directory, if the sandbox has its own. */
     state: string | null;
     env: NodeJS.ProcessEnv;
 }
@@ -536,7 +536,7 @@ function readOnlyPaths({ roots, harness, backend, state, env }: ReadOnlyOptions)
         .filter((path) => !roots.some((r) => r.writable && r.path === path));
     const always = nonEmpty([
         ...(env.RO_BINDS ?? '').split(':'),
-        ...(state ? [state, ...claudeConfig(state)] : []),
+        ...(state ? [state, ...protectedConfig(harness, state)] : []),
         harnessDir(harness, env),
         ...(backend === 'bwrap' ? BWRAP_READ_ONLY.map((p) => join(homedir(), p)).filter(existsSync) : []),
     ]).map(real);
@@ -599,8 +599,9 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
     if (worktree) args = [worktree.harness, dir, '--', ...worktree.before, ...own, ...worktree.after];
     const g = new Grants();
     const out: NodeJS.ProcessEnv = { ...env, ...mine.set };
-    // The launcher sees to Claude's own state, which can't be read-only as a whole.
-    const state = args[0] === 'claude' ? real(out.CLAUDE_SANDBOX_HOME || out.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')) : null;
+    // The launcher sees to the state of Claude and Codex, which can't be read-only as a whole.
+    const stateDir = privateStateDir(args[0], out, homedir());
+    const state = stateDir && real(stateDir);
     // Nor may Docker bind it: the sandbox hides some of what is in it.
     const [ro, known] = [mine.ro, mine.known].map((dirs) => dirs.filter((dir) => dir !== state));
     for (const dir of ro) g.readOnly(dir);

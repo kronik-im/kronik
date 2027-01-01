@@ -3,17 +3,20 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keepLogin, prepare } from '../../sandbox/claude-login.mjs';
+import { keepLogin, prepare, type LoginKind } from '../../sandbox/login.mjs';
 import { holdsHome, isDir, isLink } from '../paths.js';
-import { messageOf } from '../json.js';
+import { codeOf, messageOf } from '../json.js';
+import { CODEX_OWN_DIRS, CODEX_OWN_FILES, lock, takeCodexHome } from './codex-home.js';
 import type { Launch, Policy } from './policy.js';
 
 /** A launch, with the directories the agent is pointed at. */
 interface HarnessLaunch extends Launch {
     dirs: readonly string[];
+    /** The user's own arguments for the agent. */
+    args: readonly string[];
 }
 
 interface Granted {
@@ -21,6 +24,8 @@ interface Granted {
     skills: string[];
     /** Called as the sandbox starts. Returns what to call once it has ended, if anything. */
     alongside?: () => (() => void) | undefined;
+    /** A descriptor to keep open for as long as the sandbox runs, also when we are killed. */
+    hold?: number;
     /** For the agent. */
     note?: string;
 }
@@ -45,16 +50,13 @@ export type HarnessName = 'claude' | 'codex' | 'opencode' | 'crush';
 
 const CLAUDE_JSON = fileURLToPath(new URL('../../sandbox/claude-json.mjs', import.meta.url));
 
-/**
- * A state directory, writable, and at `inside` too when that is another path.
- * Unless the harness is told where it is (`named`), it must be found there.
- */
-function stateDir(policy: Policy, dir: string, inside: string, { named = false } = {}): string {
+/** A state directory, writable, and at `inside`, where the harness looks, when that is another path. */
+function stateDir(policy: Policy, dir: string, inside: string): string {
     mkdirSync(dir, { recursive: true });
     const path = policy.writable(dir, 'agent state');
     if (inside !== path) {
         policy.links.set(inside, path);
-        if (!named) policy.needed.add(inside);
+        policy.needed.add(inside);
     }
     return path;
 }
@@ -64,15 +66,117 @@ const sharedSkills = (home: string): string[] => [join(home, '.agents/skills')];
 /** Names what is kept for a workspace dir in the cache, as agent-sandbox.sh does. */
 export const workspaceKey = (dir: string): string => `${basename(dir)}-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
 
-// --- Claude Code -------------------------------------------------------------
+// --- Claude Code and Codex: a state directory of the sandbox's own -----------
 
-// The sandbox has a ~/.claude of its own, in memory, with entries of the host's
-// mounted in it. Sharing the directory, with read-only mounts over what the
-// user's next Claude would run or obey, isn't enough: a program on the host
-// that replaces such a file, as Claude does with settings.json, takes the mount
-// away, and the agent could add a hook there and so have a way out. In a
+// The sandbox has a ~/.claude or ~/.codex of its own, in memory, with entries of
+// the host's mounted in it. Sharing the directory, with read-only mounts over
+// what the user's next Claude would run or obey, isn't enough: a program on the
+// host that replaces such a file, as Claude does with settings.json, takes the
+// mount away, and the agent could add a hook there and so have a way out. In a
 // directory of the sandbox's own, a mount stays. An entry is read-only unless
-// it's named here, so what a later Claude keeps there is too.
+// it's named here, so what a later version keeps there is too.
+
+/**
+ * What the sandbox makes of an entry of the state directory:
+ * - dir, file: the host's, writable
+ * - login: a copy that is kept the same as the host's (see login.mjs)
+ * - copied: a copy, gone when the sandbox ends
+ * - private: nothing, the sandbox starts without
+ * - config: the host's, read-only, and never a link
+ * - skills: the same, but a link may do (see grantSkills)
+ * - other: the host's, read-only
+ */
+type Entry = 'dir' | 'file' | 'login' | 'copied' | 'private' | 'config' | 'skills' | 'other';
+
+interface PrivateState {
+    /** Whose it is. */
+    who: string;
+    /** The host's directory. */
+    given: string;
+    /** The setting that names another. */
+    setting: string;
+    entry: (name: string) => Entry;
+    /** The host's entries that are writable, made when they aren't there: directories, and files with what is in a new one. */
+    dirs: readonly string[];
+    files: Record<string, string>;
+}
+
+/** Give the sandbox its own state directory, with what it has of the host's (see above). Returns the host's. */
+function privateState({ policy, workspace, warn }: Launch, { who, given, setting, entry, dirs, files }: PrivateState): string {
+    mkdirSync(given, { recursive: true });
+    const state = realpathSync(given);
+    if (state === workspace)
+        throw new Error(
+            `the workspace can't be ${state}, ${who}'s own state, which the sandbox has only parts of. Start in a directory inside one of its own, such as ${join(state, 'skills/mine')}`,
+        );
+    if (policy.granted(state) === 'rw')
+        warn(
+            `WARNING: ${state} can't be made writable as a whole, so what an agent adds at its top is gone when it ends. Name the directories inside it instead.`,
+        );
+    for (const name of readdirSync(state)) {
+        if (entry(name) === 'login' && policy.granted(join(state, name)))
+            throw new Error(`${join(state, name)} can't be mounted by itself: the sandbox has a copy of ${who}'s login that is kept the same as yours`);
+    }
+    policy.private(state, 'agent state');
+    for (const name of dirs) if (!isLink(join(state, name)) && !existsSync(join(state, name))) mkdirSync(join(state, name), { recursive: true }); // Another launch may just have.
+    for (const [name, text] of Object.entries(files)) {
+        try {
+            writeFileSync(join(state, name), text, { flag: 'wx', mode: 0o600 });
+        } catch (e) {
+            if (codeOf(e) !== 'EEXIST') throw e; // There, or another launch just made it.
+        }
+    }
+    for (const name of readdirSync(state)) {
+        const path = join(state, name);
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        const kind = entry(name);
+        if (!stat || kind === 'private' || kind === 'login') continue;
+        if (stat.isSymbolicLink()) {
+            if (kind === 'config')
+                throw new Error(
+                    `${path} is a symlink and cannot be protected in shared ${who} state. Use a regular file or directory, or set ${setting} to separate state.`,
+                );
+            // grantSkills sees to where that leads.
+            if (kind !== 'skills') policy.links.set(path, readlinkSync(path));
+        } else if (!stat.isFile() && !stat.isDirectory()) continue;
+        // What the user asked for stands, but for making the configuration writable.
+        else if (policy.granted(path) && kind !== 'config' && kind !== 'skills') continue;
+        else if (kind === 'dir' || kind === 'file') policy.writable(path);
+        else if (kind === 'copied') policy.copies.set(path, readFileSync(path));
+        else policy.readOnly(path);
+    }
+    return state;
+}
+
+/** Give the sandboxes the login in `state` as a directory they share (see login.mjs). */
+function shareLogin(
+    { policy, cache, warn }: Launch,
+    state: string,
+    kind: LoginKind,
+    file: string,
+): { login: string; alongside: NonNullable<Granted['alongside']> } {
+    const who = kind === 'claude' ? 'Claude' : 'Codex';
+    const top = join(cache, `${kind}-login`);
+    mkdirSync(top, { recursive: true, mode: 0o700 });
+    const login = join(realpathSync(top), workspaceKey(state), 'login');
+    prepare(state, login, kind);
+    // Both, so that no agent can put another directory in its place.
+    policy.writable(dirname(login), `${who}'s login`);
+    policy.writable(login, `${who}'s login`);
+    // Codex follows it. With Claude, it's for what else reads the file.
+    policy.links.set(join(state, file), join(login, file));
+    const alongside = () => {
+        try {
+            return keepLogin(state, login, kind);
+        } catch (e) {
+            warn(`WARNING: ${who}'s login in the sandbox isn't kept the same as yours (${messageOf(e)}), so one of the two may have to log in again`);
+            return undefined;
+        }
+    };
+    return { login, alongside };
+}
+
+// --- Claude Code -------------------------------------------------------------
 
 // What Claude writes, for the host to keep.
 export const CLAUDE_DIRS = [
@@ -106,22 +210,13 @@ const CLAUDE_CONFIG =
     /^(settings\.json|settings\.local\.json|daemon\.json|CLAUDE\.md|hooks|skills|plugins|agents|commands|rules|output-styles|workflows|local|scripts|bin|.*\.(sh|bash|py|js|mjs|cjs|ts))$/;
 
 /** What the sandbox makes of an entry of ~/.claude. agent-sandbox.sh's claude_entry says the same, which a test checks. */
-export function claudeEntry(name: string): 'dir' | 'file' | 'login' | 'copied' | 'private' | 'config' | 'other' {
+export function claudeEntry(name: string): Entry {
     if (CLAUDE_DIRS.includes(name)) return 'dir';
     if (name === 'history.jsonl') return 'file';
     if (name === '.credentials.json') return 'login';
     if (CLAUDE_COPIED.includes(name)) return 'copied';
     if (CLAUDE_PRIVATE.test(name)) return 'private';
     return CLAUDE_CONFIG.test(name) ? 'config' : 'other';
-}
-
-/** What of Claude's state directory `state` stays read-only for the agent, whatever it was granted. */
-export function claudeConfig(state: string): string[] {
-    return isDir(state)
-        ? readdirSync(state)
-              .filter((name) => claudeEntry(name) === 'config')
-              .map((name) => join(state, name))
-        : [];
 }
 
 const COMMAND = /"(?:command|[A-Za-z]+Helper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh)"\s*:\s*"(?:[^"\\]|\\.)*"|"args"\s*:\s*\[[^\]]*\]/g;
@@ -151,75 +246,27 @@ function checkCommands({ home, warn }: Launch, state: string): void {
     }
 }
 
-/** The directory with Claude's login that sandboxes share (see claude-login.mjs). Returns what keeps it the host's. */
-function claudeLogin({ policy, cache, warn }: Launch, state: string): NonNullable<Granted['alongside']> {
-    const top = join(cache, 'claude-login');
-    mkdirSync(top, { recursive: true, mode: 0o700 });
-    const login = join(realpathSync(top), workspaceKey(state), 'login');
-    prepare(state, login);
-    // Both, so that no agent can put another directory in its place.
-    policy.writable(dirname(login), "Claude's login");
-    policy.env.CLAUDE_SECURESTORAGE_CONFIG_DIR = policy.writable(login, "Claude's login");
-    // For what else reads it where it normally is.
-    policy.links.set(join(state, '.credentials.json'), join(login, '.credentials.json'));
-    return () => {
-        try {
-            return keepLogin(state, login);
-        } catch (e) {
-            warn(`WARNING: Claude's login in the sandbox isn't kept the same as yours (${messageOf(e)}), so one of the two may have to log in again`);
-            return undefined;
-        }
-    };
-}
-
-/** The sandbox's own ~/.claude, with what it has of the host's (see above). Returns the host's directory. */
+/** The sandbox's own ~/.claude. Returns the host's directory. */
 function claudeState(ctx: Launch): string {
-    const { policy, env, home, workspace, warn } = ctx;
+    const { policy, env, home } = ctx;
     const inside = join(home, '.claude');
     const given = env.CLAUDE_SANDBOX_HOME || inside;
-    mkdirSync(given, { recursive: true });
-    const state = realpathSync(given);
-    if (state === workspace)
-        throw new Error(
-            `the workspace can't be ${state}, Claude's own state, which the sandbox has only parts of. Start in a directory inside one of its own, such as ${join(state, 'skills/mine')}`,
-        );
-    if (policy.granted(state) === 'rw')
-        warn(
-            `WARNING: ${state} can't be made writable as a whole, so what an agent adds at its top is gone when it ends. Name the directories inside it instead.`,
-        );
-    if (policy.granted(join(state, '.credentials.json')))
-        throw new Error(
-            `${join(state, '.credentials.json')} can't be mounted by itself: the sandbox has a copy of Claude's login that is kept the same as yours`,
-        );
-    policy.private(state, 'agent state');
+    const old = join(given, '.config.json');
+    // Also a link that leads nowhere: an agent may be able to make what it leads to.
+    if (isLink(old) || (existsSync(old) && !isDir(old))) {
+        throw new Error(`Claude uses ${old} instead of ~/.claude.json. If you didn't make it, an agent may have: check the MCP servers in it, and remove it.`);
+    }
+    const state = privateState(ctx, {
+        who: 'Claude',
+        given,
+        setting: 'CLAUDE_SANDBOX_HOME',
+        entry: claudeEntry,
+        dirs: CLAUDE_DIRS,
+        files: { 'history.jsonl': '' },
+    });
     if (inside !== state) {
         policy.links.set(inside, state);
         policy.needed.add(inside);
-    }
-    for (const name of CLAUDE_DIRS) if (!isLink(join(state, name)) && !existsSync(join(state, name))) mkdirSync(join(state, name), { recursive: true }); // Another launch may just have.
-    if (!isLink(join(state, 'history.jsonl'))) closeSync(openSync(join(state, 'history.jsonl'), 'a', 0o600));
-    for (const name of readdirSync(state)) {
-        const path = join(state, name);
-        const stat = lstatSync(path, { throwIfNoEntry: false });
-        const kind = claudeEntry(name);
-        if (!stat || kind === 'private' || kind === 'login') continue;
-        if (name === '.config.json' && !stat.isDirectory()) {
-            throw new Error(
-                `Claude uses ${path} instead of ~/.claude.json. If you didn't make it, an agent may have: check the MCP servers in it, and remove it.`,
-            );
-        }
-        if (stat.isSymbolicLink()) {
-            if (kind === 'config')
-                throw new Error(
-                    `${path} is a symlink and cannot be protected in shared Claude state. Use a regular file or directory, or set CLAUDE_SANDBOX_HOME to separate state.`,
-                );
-            policy.links.set(path, readlinkSync(path));
-        } else if (!stat.isFile() && !stat.isDirectory()) continue;
-        // What the user asked for stands, but for making the configuration writable.
-        else if (policy.granted(path) && kind !== 'config') continue;
-        else if (kind === 'dir' || kind === 'file') policy.writable(path);
-        else if (kind === 'copied') policy.copies.set(path, readFileSync(path));
-        else policy.readOnly(path);
     }
     // Claude names its status file after its pid, which is the same in every
     // sandbox, so in a shared directory they would overwrite each other's.
@@ -232,8 +279,7 @@ function claudeState(ctx: Launch): string {
  * The sandbox's own .claude.json, kept between launches and brought up to date
  * with the host's (see claude-json.mjs). Agents running at once in a workspace
  * dir would write over each other's, so each takes the first copy that is
- * free. flock(1) locks our descriptor, so the lock lasts until we exit, and it's
- * the one agent-sandbox.sh takes.
+ * free. The lock is the one agent-sandbox.sh takes.
  */
 function claudeJson({ policy, home, cache, workspace, dirs, warn }: HarnessLaunch): void {
     const dir = join(cache, 'claude-json');
@@ -241,11 +287,9 @@ function claudeJson({ policy, home, cache, workspace, dirs, warn }: HarnessLaunc
     const base = join(realpathSync(dir), workspaceKey(workspace));
     let copy = `${base}.json`;
     for (let n = 2; ; n++) {
-        const fd = openSync(`${copy}.lock`, 'a', 0o600);
-        const { status } = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
-        if (status === 0) break;
-        closeSync(fd);
-        if (status !== 75) {
+        const locked = lock(`${copy}.lock`);
+        if (typeof locked === 'number') break;
+        if (locked === null) {
             warn(
                 `note: ${copy}.lock can't be locked, so agents running at once in this workspace share Claude's .claude.json and may lose what it remembers there.`,
             );
@@ -278,7 +322,9 @@ const claude: Adapter = {
         }
         const state = claudeState(ctx);
         claudeJson(ctx);
-        return { skills: [join(state, 'skills')], alongside: claudeLogin(ctx, state), note: CLAUDE_NOTE };
+        const { login, alongside } = shareLogin(ctx, state, 'claude', '.credentials.json');
+        ctx.policy.env.CLAUDE_SECURESTORAGE_CONFIG_DIR = login;
+        return { skills: [join(state, 'skills')], alongside, note: CLAUDE_NOTE };
     },
     args: ({ dirs, note, skip, args }) => [
         ...(skip ? ['--dangerously-skip-permissions'] : []),
@@ -299,16 +345,81 @@ const CODEX_OTHER = (
     'update doctor sandbox queue archive unarchive delete migrate-rollouts migrate-nfs-db exec-server features'
 ).split(' ');
 
+// The logins of MCP servers and gateways, with their locks: Codex writes them in place.
+const CODEX_DIRS = ['mcp-oauth-locks', 'secrets'];
+const CODEX_FILES = { '.credentials.json': '{}' };
+const CODEX_COPIED = [
+    '.personality_migration',
+    '.sandbox_migration',
+    'installation_id',
+    'mention_usage.json',
+    'models_cache.json',
+    'slash_command_usage.json',
+    'version.json',
+];
+// Its databases, sockets, locks and scratch files, of which the sandbox has its own or none.
+const CODEX_PRIVATE =
+    /^(.*\.sqlite(-(shm|wal|journal))?|sqlite|db-backups|app-server-control|app-server-daemon|ipc|cache|\.?tmp|shell_snapshots|thread-writer-locks|tui-thread-reference-capabilities|\.auth-.*|.*\.lock|.*\.tmp(\..*)?)$/;
+const CODEX_CONFIG =
+    /^(.*\.toml|hooks\.json|hooks|AGENTS\.md|AGENTS\.override\.md|agents|rules|prompts|plugins|packages|themes|\.env|scripts|bin|.*\.(sh|bash|py|js|mjs|cjs|ts))$/;
+
+/** What the sandbox makes of an entry of ~/.codex. agent-sandbox.sh's codex_entry says the same, which a test checks. */
+export function codexEntry(name: string): Entry {
+    if (CODEX_OWN_DIRS.includes(name) || CODEX_OWN_FILES.includes(name)) return 'private';
+    if (CODEX_DIRS.includes(name)) return 'dir';
+    if (Object.hasOwn(CODEX_FILES, name)) return 'file';
+    if (name === 'auth.json') return 'login';
+    if (CODEX_COPIED.includes(name)) return 'copied';
+    if (name === 'skills') return 'skills';
+    if (CODEX_PRIVATE.test(name)) return 'private';
+    return CODEX_CONFIG.test(name) ? 'config' : 'other';
+}
+
+const CODEX_NOTE =
+    " Of ~/.codex, only Codex's own sessions, memories and logs persist, for later agents in this directory: the configuration, hooks and skills there are read-only, and changes to config.toml are gone at the next launch.";
+
 const codex: Adapter = {
-    grant({ policy, env, home }) {
-        const state = stateDir(policy, env.CODEX_SANDBOX_HOME || env.CODEX_HOME || join(home, '.codex'), join(home, '.codex'), { named: true });
+    grant(ctx) {
+        const { policy, env, home, workspace, args } = ctx;
+        const inside = join(home, '.codex');
+        // At its own path: Codex knows by that which hooks the user trusts.
+        const state = privateState(ctx, {
+            who: 'Codex',
+            given: env.CODEX_SANDBOX_HOME || env.CODEX_HOME || inside,
+            setting: 'CODEX_SANDBOX_HOME',
+            entry: codexEntry,
+            dirs: CODEX_DIRS,
+            files: CODEX_FILES,
+        });
+        for (const file of ['config.toml', 'auth.json'].map((name) => join(state, name))) {
+            if (isLink(file))
+                throw new Error(
+                    `${file} is a symlink, which a sandboxed agent could have made. Use a regular file, or set CODEX_SANDBOX_HOME to separate state.`,
+                );
+        }
+        if (inside !== state) policy.links.set(inside, state);
+        const { alongside } = shareLogin(ctx, state, 'codex', 'auth.json');
+        // Started in a worktree, or with -w from its checkout: the same sessions.
+        const checkout = workspace.replace(/(?<=.)\/\.claude\/worktrees\/[^/]+$/, '');
+        const own = takeCodexHome({
+            top: join(env.XDG_STATE_HOME || join(home, '.local/state'), 'agent-sandbox/codex', workspaceKey(state), workspaceKey(checkout)),
+            key: workspaceKey(env.SANDBOX_WORKTREE ? join(workspace, '.claude/worktrees', env.SANDBOX_WORKTREE) : workspace),
+            state,
+            args,
+        });
+        policy.writable(own.dir, "Codex's sessions");
+        for (const name of [...CODEX_OWN_DIRS, ...CODEX_OWN_FILES]) policy.links.set(join(state, name), join(own.dir, name));
         policy.env.CODEX_HOME = state;
-        return { skills: [join(state, 'skills'), ...sharedSkills(home)] };
+        policy.env.CODEX_SQLITE_HOME = own.dir;
+        return { skills: [join(state, 'skills'), ...sharedSkills(home)], alongside, hold: own.lock, note: CODEX_NOTE };
     },
     args({ dirs, note, skip, args }) {
         if (CODEX_OTHER.includes(args[0])) return args;
         const own = [
             ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []),
+            // It can't update itself in here, and would ask at every launch.
+            '-c',
+            'check_for_update_on_startup=false',
             // A JSON string is a TOML one too.
             ...(note ? ['-c', `developer_instructions=${JSON.stringify(note)}`] : []),
             ...dirs.map((d) => `--add-dir=${d}`),
@@ -316,6 +427,23 @@ const codex: Adapter = {
         return CODEX_INTERACTIVE.includes(args[0]) ? [args[0], ...own, ...args.slice(1)] : [...own, ...args];
     },
 };
+
+/** The state directory of a harness of which the sandbox has its own (see above), or null. */
+export function privateStateDir(harness: string, env: NodeJS.ProcessEnv, home: string): string | null {
+    if (harness === 'claude') return env.CLAUDE_SANDBOX_HOME || env.CLAUDE_CONFIG_DIR || join(home, '.claude');
+    if (harness === 'codex') return env.CODEX_SANDBOX_HOME || env.CODEX_HOME || join(home, '.codex');
+    return null;
+}
+
+/** What of that directory stays read-only for the agent, whatever it was granted. */
+export function protectedConfig(harness: string, state: string): string[] {
+    const entry = harness === 'codex' ? codexEntry : claudeEntry;
+    return isDir(state)
+        ? readdirSync(state)
+              .filter((name) => ['config', 'skills'].includes(entry(name)))
+              .map((name) => join(state, name))
+        : [];
+}
 
 // --- OpenCode and Crush ------------------------------------------------------
 

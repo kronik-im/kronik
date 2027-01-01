@@ -210,9 +210,9 @@ Memory consists of a `MEMORY.md` index and Markdown topic files. The Claude
 and Codex launchers and the coordination skill tell agents to consult and
 maintain them. Claude also gets `autoMemoryDirectory` set for the session,
 so its native auto memory uses the same directory. If you supply Claude's
-`--settings` yourself, include the `autoMemoryDirectory` value there. Claude
-and Codex's own existing memory stores are available to their respective
-harnesses.
+`--settings` yourself, include the `autoMemoryDirectory` value there. Claude's
+own existing memory store is available to it. A sandboxed Codex has memories
+of its own, apart from those in your `~/.codex`.
 
 To migrate existing Claude auto memory, start Claude in the repository with
 shared memory enabled. Ask it to copy the relevant notes from its previous
