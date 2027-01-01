@@ -24,9 +24,9 @@
 #   * Kernel exploits. A namespace sandbox is weaker than a VM. Fine for
 #     "don't let it rm -rf my home"; not a hostile-code containment guarantee.
 #   * Things the host runs later from what the agent can write: a checkout's git
-#     hooks and config, and the agent's own state. Claude's settings, hooks,
-#     skills and plugins are read-only inside, and it gets a copy of
-#     ~/.claude.json, but the other agents' configs are writable. See README.
+#     hooks and config, and the agent's own state. The settings, hooks, skills
+#     and plugins of Claude and Codex are read-only inside, but the configs of
+#     OpenCode and Crush are writable. See README.
 #
 # USAGE
 #   ./agent-sandbox.sh AGENT [workspace-dir] [--] [agent args...]
@@ -327,7 +327,8 @@ check_pinned
 _home_real="$(realpath "$HOME")"
 too_broad() { [[ "$1" == / || "$1" == "$_home_real" || "$_home_real" == "$1"/* ]]; }
 # Names what is kept for this workspace dir in the cache.
-WORKSPACE_KEY="$(basename "$WORKSPACE")-$(printf '%s' "$WORKSPACE" | sha256sum | cut -c1-12)"
+dir_key() { printf '%s-%s' "$(basename "$1")" "$(printf '%s' "$1" | sha256sum | cut -c1-12)"; }
+WORKSPACE_KEY="$(dir_key "$WORKSPACE")"
 ! too_broad "$WORKSPACE" || { echo "workspace is too broad: $WORKSPACE; start in a project's directory" >&2; exit 1; }
 
 AGENT_COMMAND="$(command -v "$AGENT_NAME" 2>/dev/null || true)"
@@ -646,14 +647,15 @@ add_shared_skill_root() {
   skill_roots+=( "$shared" )
 }
 
-# The sandbox has a ~/.claude of its own, in memory, with entries of the host's
-# mounted in it. Sharing the directory, with read-only mounts over what the
-# user's next Claude would run or obey, isn't enough: a program on the host that
-# replaces such a file, as Claude does with settings.json, takes the mount away,
-# and the agent could add a hook there and so have a way out. In a directory of
-# the sandbox's own, a mount stays. An entry is read-only unless it's named
-# here, so what a later Claude keeps there is too. claudeEntry in
-# src/srt/harness.ts says the same, which a test checks.
+# The sandbox has a ~/.claude or ~/.codex of its own, in memory, with entries of
+# the host's mounted in it. Sharing the directory, with read-only mounts over
+# what the user's next Claude would run or obey, isn't enough: a program on the
+# host that replaces such a file, as Claude does with settings.json, takes the
+# mount away, and the agent could add a hook there and so have a way out. In a
+# directory of the sandbox's own, a mount stays. An entry is read-only unless
+# it's named here, so what a later version keeps there is too. claudeEntry and
+# codexEntry in src/srt/harness.ts say the same, which a test checks, and Entry
+# there says what each kind means.
 # What Claude writes, for the host to keep:
 CLAUDE_DIRS=( agent-memory backups cache debug downloads file-history ide paste-cache plans projects state statsig tasks teams telemetry todos uploads )
 claude_entry() {
@@ -749,40 +751,47 @@ bind_claude_json() {
   for inside in "${@:2}"; do binds+=( --bind "$copy" "$inside" ); done
 }
 
-# claude_state <host's dir> <where it goes inside> <1 if .claude.json is in it>: see claude_entry.
-CLAUDE_STATE="" CLAUDE_LOGIN=""
-claude_state() {
-  local state_dir="$1" inside="$2" own_dir="$3" name path fd p
-  mkdir -p "$state_dir" || { echo "cannot create claude state directory: $state_dir" >&2; exit 1; }
+# private_state <whose> <host's dir> <where it goes inside> <what tells an entry's kind> <setting for another dir>
+# Give the sandbox its own state directory, with what it has of the host's (see
+# above). The caller names in PRIVATE_DIRS the entries that are writable
+# directories, in PRIVATE_FILES the files, each followed by what is in a new one,
+# and in PRIVATE_SKIP those it sees to itself. Sets PRIVATE_STATE.
+PRIVATE_STATE="" PRIVATE_INSIDE="" PRIVATE_DIRS=() PRIVATE_FILES=() PRIVATE_SKIP=()
+private_state() {
+  local who="$1" state_dir="$2" inside="$3" entry="$4" setting="$5" name path fd p i
+  mkdir -p "$state_dir" || { echo "cannot create $AGENT_NAME state directory: $state_dir" >&2; exit 1; }
   state_dir="$(realpath "$state_dir")"
   ! too_broad "$state_dir" || { echo "agent state is too broad: $state_dir" >&2; exit 1; }
   [[ -z "${_protected_binds[$state_dir]:-}" ]] || { echo "agent state conflicts with a protected RO_BINDS entry: $state_dir" >&2; exit 1; }
-  [[ "$state_dir" != "$WORKSPACE" ]] || { echo "the workspace can't be $state_dir, Claude's own state, which the sandbox has only parts of. Start in a directory inside one of its own, such as $state_dir/skills/mine" >&2; exit 1; }
+  [[ "$state_dir" != "$WORKSPACE" ]] || { echo "the workspace can't be $state_dir, $who's own state, which the sandbox has only parts of. Start in a directory inside one of its own, such as $state_dir/skills/mine" >&2; exit 1; }
   [[ "${_mode[$state_dir]:-}" != --bind ]] || echo "WARNING: $state_dir can't be made writable as a whole, so what an agent adds at its top is gone when it ends. Name the directories inside it instead." >&2
   # A mount at $inside protects nothing at another path to the same directory,
   # nor when the agent can rename a directory on the way to it.
   for p in "${!_mode[@]}"; do
     [[ "${_mode[$p]}" == --bind ]] && at_or_under "$state_dir" "$p" || continue
     [[ "$state_dir" != "$inside" || "$(dirname "$state_dir")" != "$p" && "$state_dir" != "$p" ]] || continue
-    echo "Claude's own state, $state_dir, is in $p, which the agent can write, so it could change your settings and hooks. Start in another directory, or use the srt backend (SANDBOX_BACKEND=srt)." >&2
+    echo "$who's own state, $state_dir, is in $p, which the agent can write, so it could change your settings and hooks. Start in another directory, or use the srt backend (SANDBOX_BACKEND=srt)." >&2
     exit 1
   done
   binds+=( --perms 0700 --tmpfs "$inside" )
-  for name in "${CLAUDE_DIRS[@]}"; do
+  for name in "${PRIVATE_DIRS[@]}"; do
     [[ -e "$state_dir/$name" || -L "$state_dir/$name" ]] || mkdir -p "$state_dir/$name"
   done
-  [[ -L "$state_dir/history.jsonl" ]] || ( umask 077; : >> "$state_dir/history.jsonl" )
+  for ((i = 0; i < ${#PRIVATE_FILES[@]}; i += 2)); do
+    path="$state_dir/${PRIVATE_FILES[i]}"
+    # Another launch may just make it, and then this fails.
+    [[ -e "$path" || -L "$path" ]] || ( umask 077; set -o noclobber; printf '%s' "${PRIVATE_FILES[i + 1]}" > "$path" ) 2>/dev/null ||
+      [[ -e "$path" ]] || { echo "can't make $path" >&2; exit 1; }
+  done
   for path in "$state_dir"/* "$state_dir"/.[!.]* "$state_dir"/..?*; do
     name="${path##*/}"
     [[ -e "$path" || -L "$path" ]] || continue
-    # configure_claude sees to these.
-    [[ "$name" != .config.json || -d "$path" && ! -L "$path" ]] || continue
-    [[ "$name" != .claude.json || "$own_dir" != 1 ]] || continue
-    claude_entry "$name"
+    [[ " ${PRIVATE_SKIP[*]} " != *" $name "* ]] || continue
+    "$entry" "$name"
     [[ "$REPLY" != private && "$REPLY" != login ]] || continue
     if [[ -L "$path" ]]; then
       if [[ "$REPLY" == config ]]; then
-        echo "$path is a symlink and cannot be protected in shared Claude state. Use a regular file or directory, or set CLAUDE_SANDBOX_HOME to separate state." >&2
+        echo "$path is a symlink and cannot be protected in shared $who state. Use a regular file or directory, or set $setting to separate state." >&2
         exit 1
       fi
       binds+=( --symlink "$(readlink "$path")" "$inside/$name" )
@@ -795,62 +804,54 @@ claude_state() {
       *) binds+=( --ro-bind "$path" "$inside/$name" ) ;;
     esac
   done
-  # Claude names its status file after its pid, which is the same in every
-  # sandbox, so in a shared directory they would overwrite each other's.
-  if [[ -n "${CLAUDE_SANDBOX_SESSIONS:-}" ]]; then
-    [[ -d "$CLAUDE_SANDBOX_SESSIONS" ]] || { echo "Claude's status directory not found: $CLAUDE_SANDBOX_SESSIONS" >&2; exit 1; }
-    ! too_broad "$(realpath "$CLAUDE_SANDBOX_SESSIONS")" || { echo "Claude's status directory is too broad: $CLAUDE_SANDBOX_SESSIONS" >&2; exit 1; }
-    binds+=( --bind "$CLAUDE_SANDBOX_SESSIONS" "$inside/sessions" )
-  fi
   # What was asked for in there, such as a workspace (a skill being written,
   # say), is on top again. Not what would make the user's configuration writable.
   while IFS= read -r -d '' p; do
     p="${p#* }"
     if [[ "$p" == "$state_dir"/* ]]; then name="${p#"$state_dir"/}"; else name="${p#"$inside"/}"; fi
-    claude_entry "$name"
-    [[ "$REPLY" != login ]] || { echo "$p can't be mounted by itself: the sandbox has a copy of Claude's login that is kept the same as yours" >&2; exit 1; }
-    [[ "$name" != */* && "$REPLY" == config ]] || binds+=( "${_mode[$p]}" "$p" "$inside/$name" )
+    "$entry" "$name"
+    [[ "$REPLY" != login ]] || { echo "$p can't be mounted by itself: the sandbox has a copy of $who's login that is kept the same as yours" >&2; exit 1; }
+    [[ "$name" != */* && ( "$REPLY" == config || "$REPLY" == skills ) ]] || binds+=( "${_mode[$p]}" "$p" "$inside/$name" )
   done < <(for p in "${!_mode[@]}"; do [[ "$p" != "$inside"/* && "$p" != "$state_dir"/* ]] || printf '%d %s\0' "${#p}" "$p"; done | sort -z -n)
-  claude_check_commands "$state_dir" "$inside"
-  CLAUDE_STATE="$state_dir"
-  claude_login "$inside"
+  PRIVATE_STATE="$state_dir" PRIVATE_INSIDE="$inside"
 }
 
-# The directory with Claude's login that sandboxes share, which a process
-# outside keeps the same as the host's (see claude-login.mjs).
-CLAUDE_LOGIN_SCRIPT="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/claude-login.mjs"
-claude_login() {
-  local inside="$1" top="$SANDBOX_CACHE_HOME/claude-login" key d tmp
-  key="$(basename "$CLAUDE_STATE")-$(printf '%s' "$CLAUDE_STATE" | sha256sum | cut -c1-12)"
+# share_login <whose> <the login's file> <pattern of a login> <what the file has without one, or "" for no file>
+# Give the sandbox the directory with the login of $PRIVATE_STATE that sandboxes
+# share, which a process outside keeps the same as the host's (see login.mjs).
+SANDBOX_SCRIPTS="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+SHARED_LOGIN=""
+share_login() {
+  local who="$1" file="$2" pattern="$3" none="$4" top="$SANDBOX_CACHE_HOME/$AGENT_NAME-login" key d tmp
+  key="$(dir_key "$PRIVATE_STATE")"
   mkdir -p "$top"; chmod 700 "$top"
-  CLAUDE_LOGIN="$(realpath "$top")/$key/login"
+  SHARED_LOGIN="$(realpath "$top")/$key/login"
   if ( cd "$HOME" && node -e '' ) 2>/dev/null; then
-    ( cd "$HOME" && node "$CLAUDE_LOGIN_SCRIPT" prepare "$CLAUDE_STATE" "$CLAUDE_LOGIN" ) || exit 1
+    ( cd "$HOME" && node "$SANDBOX_SCRIPTS/login.mjs" "$AGENT_NAME" prepare "$PRIVATE_STATE" "$SHARED_LOGIN" ) || exit 1
   else
-    echo "WARNING: node doesn't run in your home directory, so Claude's login in the sandbox isn't kept the same as yours, and one of the two may have to log in again." >&2
+    echo "WARNING: node doesn't run in your home directory, so $who's login in the sandbox isn't kept the same as yours, and one of the two may have to log in again." >&2
     # Whatever an agent left there. One that runs can change it as we look, so
     # the file is made where it can't, and moved over what is there by then.
-    for d in "${CLAUDE_LOGIN%/login}" "$CLAUDE_LOGIN"; do mkdir -p "$d"; chmod 700 "$d"; done
-    d="$CLAUDE_LOGIN/.credentials.json"
+    for d in "${SHARED_LOGIN%/login}" "$SHARED_LOGIN"; do mkdir -p "$d"; chmod 700 "$d"; done
+    d="$SHARED_LOGIN/$file"
     # Without a login on the host, the sandboxes keep the one they have.
-    if grep -qE '"(access|refresh)Token"' "$CLAUDE_STATE/.credentials.json" 2>/dev/null || [[ ! -f "$d" || -L "$d" || ! -r "$d" || ! -s "$d" ]]; then
+    if grep -qE "$pattern" "$PRIVATE_STATE/$file" 2>/dev/null || [[ ! -f "$d" || -L "$d" || ! -r "$d" || ! -s "$d" ]]; then
       tmp="$(mktemp "$top/$key.XXXXXX")"
-      cat "$CLAUDE_STATE/.credentials.json" > "$tmp" 2>/dev/null || echo '{}' > "$tmp"
+      cat "$PRIVATE_STATE/$file" > "$tmp" 2>/dev/null || printf '%s\n' "$none" > "$tmp"
       [[ -L "$d" || ! -d "$d" ]] || mv -T "$d" "$(mktemp -u "$d.bad-XXXXXX")"
-      mv -fT "$tmp" "$d"
+      if [[ -n "$none" || -e "$PRIVATE_STATE/$file" ]]; then mv -fT "$tmp" "$d"; else rm -f "$tmp" "$d"; fi
     fi
   fi
   # Both, so that no agent can put another directory in its place.
-  binds+=( --bind "${CLAUDE_LOGIN%/login}" "${CLAUDE_LOGIN%/login}" --bind "$CLAUDE_LOGIN" "$CLAUDE_LOGIN" )
-  agent_env+=( --setenv CLAUDE_SECURESTORAGE_CONFIG_DIR "$CLAUDE_LOGIN" )
-  # For what else reads it where it normally is.
-  binds+=( --symlink "$CLAUDE_LOGIN/.credentials.json" "$inside/.credentials.json" )
+  binds+=( --bind "${SHARED_LOGIN%/login}" "${SHARED_LOGIN%/login}" --bind "$SHARED_LOGIN" "$SHARED_LOGIN" )
+  # Codex follows it. With Claude, it's for what else reads the file.
+  binds+=( --symlink "$SHARED_LOGIN/$file" "$PRIVATE_INSIDE/$file" )
 }
 
 # In a session of its own: Herdr looks at what runs in the terminal's, and ctrl+c
 # is the agent's. It ends when this process does, which becomes bwrap. It gets
-# none of our descriptors: .claude.json's lock is held for as long as one is open.
-keep_claude_login() {
+# none of our descriptors: a lock is held for as long as one is open.
+keep_login() {
   command -v node >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1 || return 0
   local started
   started="$(sed 's/.*) //' "/proc/$$/stat" | cut -d ' ' -f 20)"
@@ -860,7 +861,7 @@ keep_claude_login() {
       fd="${fd##*/}"
       [[ "$fd" -le 2 ]] || exec {fd}>&-
     done
-    exec setsid node "$CLAUDE_LOGIN_SCRIPT" bridge "$CLAUDE_STATE" "$CLAUDE_LOGIN" "$$" "$started"
+    exec setsid node "$SANDBOX_SCRIPTS/login.mjs" "$AGENT_NAME" bridge "$PRIVATE_STATE" "$SHARED_LOGIN" "$$" "$started"
   ) </dev/null >/dev/null 2>&1 &
 }
 
@@ -873,7 +874,21 @@ configure_claude() {
     ! too_broad "$(realpath -m "$state_dir")" || { echo "CLAUDE_CONFIG_DIR is too broad: $state_dir" >&2; exit 1; }
     agent_env+=( --setenv CLAUDE_CONFIG_DIR "$inside" )
   fi
-  claude_state "$state_dir" "$inside" "$own_dir"
+  # The rest of this function sees to these.
+  PRIVATE_DIRS=( "${CLAUDE_DIRS[@]}" ) PRIVATE_FILES=( history.jsonl "" ) PRIVATE_SKIP=()
+  [[ -d "$state_dir/.config.json" && ! -L "$state_dir/.config.json" ]] || PRIVATE_SKIP+=( .config.json )
+  [[ "$own_dir" != 1 ]] || PRIVATE_SKIP+=( .claude.json )
+  private_state Claude "$state_dir" "$inside" claude_entry CLAUDE_SANDBOX_HOME
+  # Claude names its status file after its pid, which is the same in every
+  # sandbox, so in a shared directory they would overwrite each other's.
+  if [[ -n "${CLAUDE_SANDBOX_SESSIONS:-}" ]]; then
+    [[ -d "$CLAUDE_SANDBOX_SESSIONS" ]] || { echo "Claude's status directory not found: $CLAUDE_SANDBOX_SESSIONS" >&2; exit 1; }
+    ! too_broad "$(realpath "$CLAUDE_SANDBOX_SESSIONS")" || { echo "Claude's status directory is too broad: $CLAUDE_SANDBOX_SESSIONS" >&2; exit 1; }
+    binds+=( --bind "$CLAUDE_SANDBOX_SESSIONS" "$PRIVATE_INSIDE/sessions" )
+  fi
+  claude_check_commands "$PRIVATE_STATE" "$inside"
+  share_login Claude .credentials.json '"(access|refresh)Token"' '{}'
+  agent_env+=( --setenv CLAUDE_SECURESTORAGE_CONFIG_DIR "$SHARED_LOGIN" )
   skill_roots+=( "$state_dir/skills" )
   # Claude takes a .config.json here, its file's old name, over .claude.json.
   local old="$state_dir/.config.json" own also=()
@@ -893,12 +908,126 @@ configure_claude() {
   else bind_claude_json "$own" "$HOME/.claude.json" "${also[@]}"; fi
 }
 
+# --- Codex: what each entry of ~/.codex is, as codexEntry has it. The sandbox's
+# own, in the directory take_codex_home gives:
+CODEX_OWN_DIRS=( sessions archived_sessions attachments generated_images log memories memories_v2 rollout-images visualizations worktrees )
+CODEX_OWN_FILES=( config.toml history.jsonl session_index.jsonl )
+# The logins of MCP servers and gateways, with their locks: Codex writes them in place.
+CODEX_DIRS=( mcp-oauth-locks secrets )
+codex_entry() {
+  [[ " ${CODEX_OWN_DIRS[*]} ${CODEX_OWN_FILES[*]} " != *" $1 "* ]] || { REPLY=private; return; }
+  [[ " ${CODEX_DIRS[*]} " != *" $1 "* ]] || { REPLY=dir; return; }
+  case "$1" in
+    .credentials.json) REPLY=file ;;
+    auth.json) REPLY=login ;;
+    .personality_migration|.sandbox_migration|installation_id|mention_usage.json|models_cache.json|slash_command_usage.json|version.json) REPLY=copied ;;
+    skills) REPLY=skills ;;
+    # Its databases, sockets, locks and scratch files, of which the sandbox has its own or none.
+    *.sqlite|*.sqlite-shm|*.sqlite-wal|*.sqlite-journal|sqlite|db-backups|app-server-control|app-server-daemon|ipc|cache|tmp|.tmp|shell_snapshots|thread-writer-locks|tui-thread-reference-capabilities|.auth-*|*.lock|*.tmp|*.tmp.*) REPLY=private ;;
+    *.toml|hooks.json|hooks|AGENTS.md|AGENTS.override.md|agents|rules|prompts|plugins|packages|themes|.env|scripts|bin|*.sh|*.bash|*.py|*.js|*.mjs|*.cjs|*.ts) REPLY=config ;;
+    *) REPLY=other ;;
+  esac
+}
+
+# take_codex_home <dir of the workspace's> <key of where the agent starts> [<codex's arguments>...]
+# Sets CODEX_OWN to a home that no other sandbox has: the one with the session
+# the arguments name, else the one used last. takeCodexHome in
+# src/srt/codex-home.ts does the same, with the same directories and locks, and
+# says why. CODEX_LOCK is the descriptor that holds it.
+CODEX_OWN="" CODEX_LOCK=""
+take_codex_home() {
+  local top="$1" base="$1/$2" id="" n next=1 wanted="" there=() a d last started; shift 2
+  ( umask 077; mkdir -p "$base" ) || exit 1
+  base="$(realpath "$base")"
+  for a in "$@"; do
+    [[ ! "$a" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] || { id="${a,,}"; break; }
+  done
+  # Last used first: the one with the last session, which `resume --last` is
+  # after, and without sessions the one started last.
+  while IFS=' ' read -r _ _ n; do
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
+    there+=( "$n" ); [[ "$n" -lt "$next" ]] || next=$((n + 1))
+    # An agent can write there, so no link is followed.
+    for d in "$base/$n/sessions" "$base/$n/archived_sessions"; do
+      [[ -n "$id" && -z "$wanted" && -d "$d" && ! -L "$d" ]] || continue
+      [[ -z "$(find "$d" -type f -name "*$id*" -print -quit 2>/dev/null)" ]] || wanted="$n"
+    done
+  done < <(for d in "$base"/*/; do
+      n="$(basename "$d")"
+      [[ "$n" =~ ^[0-9]+$ && ! -L "${d%/}" ]] || continue
+      # An agent can have changed the mode of its home.
+      chmod 700 "$d" || true
+      # Of what can be read: find fails on the rest, which gives a time all the same.
+      last="$(find "$d/sessions" -type f -printf '%T@\n' 2>/dev/null | LC_ALL=C awk '$1 > last { last = $1 } END { printf "%.6f", last }' || true)"
+      started="$(stat -c %.Y "$base/$n.lock" 2>/dev/null || true)"
+      printf '%s %s %s\n' "${last:-0}" "${started:-0}" "$n"
+    done | LC_ALL=C sort -k1,1rn -k2,2rn)
+  if [[ -n "$wanted" ]]; then
+    lock_codex_home "$base/$wanted" || { echo "the Codex session $id belongs to a sandbox that is still running" >&2; exit 1; }
+  else
+    for n in "${there[@]}"; do ! lock_codex_home "$base/$n" || break; done
+    while [[ -z "$CODEX_OWN" ]]; do lock_codex_home "$base/$next" || next=$((next + 1)); done
+  fi
+  # What Codex can't make through a link.
+  for d in "$CODEX_OWN" "${CODEX_OWN_DIRS[@]/#/$CODEX_OWN/}"; do [[ -e "$d" || -L "$d" ]] || mkdir -m 700 "$d"; done
+  a=( "$CODEX_OWN/config.toml" )
+  for d in "$top"/{*,.[!.]*}/*/config.toml; do [[ ! -f "$d" || "$d" -ef "$CODEX_OWN/config.toml" ]] || a+=( "$d" ); done
+  if ( cd "$HOME" && node -e '' ) 2>/dev/null; then
+    ( cd "$HOME" && node "$SANDBOX_SCRIPTS/codex-config.mjs" "$PRIVATE_STATE/config.toml" "${a[@]}" ) ||
+      { echo "can't bring Codex's $CODEX_OWN/config.toml up to date" >&2; exit 1; }
+  else
+    echo "note: node doesn't run in your home directory, so Codex's config.toml in the sandbox is a new copy of yours, and it asks again which folders and hooks to trust." >&2
+    d="$(mktemp "$CODEX_OWN.config-XXXXXX")"
+    grep -vE "^[[:space:]]*[\"']?sqlite_home[\"']?[[:space:]]*=" "$PRIVATE_STATE/config.toml" > "$d" 2>/dev/null || true
+    [[ -L "$CODEX_OWN/config.toml" || ! -d "$CODEX_OWN/config.toml" ]] || mv -T "$CODEX_OWN/config.toml" "$(mktemp -u "$CODEX_OWN/config.toml.bad-XXXXXX")"
+    mv -fT "$d" "$CODEX_OWN/config.toml"
+  fi
+}
+# Whether the home at $1 is ours now.
+lock_codex_home() {
+  local fd rc=0
+  # Above a home are those of all the others.
+  [[ "$1" =~ /[0-9]+$ ]] || { echo "not a directory for Codex's sessions: $1" >&2; exit 1; }
+  [[ -e "$1.lock" ]] || ( umask 077; : >> "$1.lock" )
+  exec {fd}>> "$1.lock"
+  flock -n -E 75 "$fd" || rc=$?
+  [[ "$rc" != 0 ]] || { touch "$1.lock"; CODEX_OWN="$1" CODEX_LOCK="$fd"; return 0; }
+  exec {fd}>&-
+  # Two agents in one would be able to prompt each other.
+  [[ "$rc" == 75 ]] || { echo "$1.lock can't be locked, so another agent could get the same Codex sessions. Is flock installed?" >&2; exit 1; }
+  return 1
+}
+
 configure_codex() {
-  local state_dir="${CODEX_SANDBOX_HOME:-${CODEX_HOME:-$HOME/.codex}}"
-  bind_state_dir "$state_dir" "$HOME/.codex"
-  agent_env+=( --setenv CODEX_HOME "$HOME/.codex" )
+  local state_dir="${CODEX_SANDBOX_HOME:-${CODEX_HOME:-$HOME/.codex}}" starts="$WORKSPACE" checkout="$WORKSPACE" name
+  mkdir -p "$state_dir"; state_dir="$(realpath "$state_dir")"
+  for name in config.toml auth.json; do
+    [[ ! -L "$state_dir/$name" ]] || { echo "$state_dir/$name is a symlink, which a sandboxed agent could have made. Use a regular file, or set CODEX_SANDBOX_HOME to separate state." >&2; exit 1; }
+  done
+  # At its own path: Codex knows by that which hooks the user trusts.
+  PRIVATE_DIRS=( "${CODEX_DIRS[@]}" ) PRIVATE_FILES=( .credentials.json '{}' ) PRIVATE_SKIP=()
+  private_state Codex "$state_dir" "$state_dir" codex_entry CODEX_SANDBOX_HOME
+  name="$(realpath -ms "$HOME/.codex")"
+  [[ "$state_dir" == "$name" ]] || _link_to["$name"]="$state_dir"
+  share_login Codex auth.json . ""
+  [[ -z "${SANDBOX_WORKTREE:-}" ]] || starts="$WORKSPACE/.claude/worktrees/$SANDBOX_WORKTREE"
+  # Started in a worktree, or with -w from its checkout: the same sessions.
+  [[ ! "$WORKSPACE" =~ ^(.+)/\.claude/worktrees/[^/]+$ ]] || checkout="${BASH_REMATCH[1]}"
+  take_codex_home "${XDG_STATE_HOME:-$HOME/.local/state}/agent-sandbox/codex/$(dir_key "$state_dir")/$(dir_key "$checkout")" "$(dir_key "$starts")" "$@"
+  binds+=( --bind "$CODEX_OWN" "$CODEX_OWN" )
+  for name in "${CODEX_OWN_DIRS[@]}" "${CODEX_OWN_FILES[@]}"; do
+    # Unless the user has something in there mounted.
+    ! has_mount_in "$state_dir/$name" || continue
+    binds+=( --symlink "$CODEX_OWN/$name" "$state_dir/$name" )
+  done
+  agent_env+=( --setenv CODEX_HOME "$state_dir" --setenv CODEX_SQLITE_HOME "$CODEX_OWN" )
   skill_roots+=( "$state_dir/skills" )
   add_shared_skill_root
+}
+has_mount_in() {
+  local p
+  for p in "${!_mode[@]}"; do ! at_or_under "$p" "$1" || return 0; done
+  return 1
 }
 
 configure_opencode() {
@@ -924,7 +1053,7 @@ configure_crush() {
   add_shared_skill_root
 }
 
-"configure_$AGENT_NAME"
+"configure_$AGENT_NAME" "$@"
 
 # Keep the selected executable immutable even when it lives below a writable
 # state directory (the standalone Codex install commonly does), and the dirs
@@ -964,8 +1093,8 @@ for _skill_root in "${skill_roots[@]}"; do
     # only make that part of the workspace read-only.
     at_or_under "$_tgt" "${writable_dirs[@]}" && continue
     at_or_under "$_tgt" "${readable_dirs[@]}" && continue
-    # Claude's state is there already, as far as the sandbox has it.
-    [[ "$AGENT_NAME" != claude || "$CLAUDE_STATE" != "$HOME/.claude" ]] || ! at_or_under "$_tgt" "$CLAUDE_STATE" || continue
+    # The agent's own state is there already, as far as the sandbox has it.
+    [[ -z "$PRIVATE_STATE" || "$PRIVATE_STATE" != "$PRIVATE_INSIDE" ]] || ! at_or_under "$_tgt" "$PRIVATE_STATE" || continue
     if ! at_or_under "$_tgt" "${_skill_dirs[@]}"; then
       _skill_left[$(dirname "$_tgt")]+=" ${_link##*/}"
       continue
@@ -1494,6 +1623,7 @@ if [[ -n "$gui_mode" ]]; then
 fi
 state_note=""
 [[ "$AGENT_NAME" != claude ]] || state_note=" Of ~/.claude, only what Claude Code itself keeps there, such as projects, persists: its configuration is read-only, and anything new at its top is discarded."
+[[ "$AGENT_NAME" != codex ]] || state_note=" Of ~/.codex, only Codex's own sessions, memories and logs persist, for later agents in this directory: the configuration, hooks and skills there are read-only, and changes to config.toml are gone at the next launch."
 SANDBOX_NOTE="${SANDBOX_NOTE-You are running inside a bubblewrap (bwrap) sandbox for safety. Your working directory ($WORKSPACE) and the selected agent state are writable and persist after this session; use the workspace for durable project files.${state_note}${tmp_note} Additional reference directories are READ-ONLY: read them freely, but writes there will fail. Everything else is read-only or not mounted, so most of the host (other projects, ~/.aws, system directories) is unavailable.${ssh_note}${browser_note} Permission prompts are disabled because the sandbox, not the prompts, is the safety boundary.}"
 [[ -z "$SANDBOX_NOTE" || -z "${SANDBOX_NOTE_EXTRA:-}" ]] || SANDBOX_NOTE+=" $SANDBOX_NOTE_EXTRA"
 
@@ -1523,6 +1653,9 @@ if [[ "${NO_SKIP:-0}" != 1 ]]; then
   esac
 fi
 
+# It can't update itself in here, and would ask at every launch.
+[[ "$AGENT_NAME" != codex ]] || agent_default_args+=( -c check_for_update_on_startup=false )
+
 if [[ -n "$SANDBOX_NOTE" ]]; then
   case "$AGENT_NAME" in
     claude) agent_default_args+=( --append-system-prompt "$SANDBOX_NOTE" ) ;;
@@ -1543,7 +1676,9 @@ if [[ "$AGENT_NAME" == codex && $# -gt 0 ]]; then
   case "$_subcommand" in
     resume|fork)
       shift
-      agent_args=( "$_subcommand" "${agent_default_args[@]}" "${agent_directory_args[@]}" "$@" )
+      # Without --add-dir: a saved session has its own, and Codex refuses to go on
+      # with one when given these.
+      agent_args=( "$_subcommand" "${agent_default_args[@]}" "$@" )
       ;;
     exec|e|review|apply|a|login|logout|mcp|mcp-server|proto|debug|cloud|completion|help|\
     agents|plugin|app-server|remote-control|update|doctor|sandbox|queue|archive|unarchive|\
@@ -1656,13 +1791,16 @@ if [[ -n "${SANDBOX_WORKTREE:-}" ]]; then
   in_worktree=( /bin/sh -c "$(cat "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/worktree.sh")" sh "$SANDBOX_WORKTREE" )
 fi
 
-[[ -z "$CLAUDE_LOGIN" ]] || keep_claude_login
+[[ -z "$SHARED_LOGIN" ]] || keep_login
+# bwrap holds the lock, and keeps the descriptor from the agent, which could let go of it.
+lock_args=(); [[ -z "$CODEX_LOCK" ]] || lock_args=( --sync-fd "$CODEX_LOCK" )
 
 exec "$BWRAP_COMMAND" \
   --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup \
   --hostname agent-sandbox \
   --die-with-parent \
   "${session_args[@]}" \
+  "${lock_args[@]}" \
   --clearenv \
   --setenv HOME "$HOME" \
   --setenv USER "${USER:-$(id -un)}" \

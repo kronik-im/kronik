@@ -25,7 +25,7 @@ import {
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { Bridge, keepLogin } from '../sandbox/claude-login.mjs';
+import { Bridge, keepLogin } from '../sandbox/login.mjs';
 import { CLAUDE_DIRS, claudeEntry } from '../dist/srt/harness.js';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kronik-claude-state-')));
@@ -334,7 +334,7 @@ function sides() {
     return {
         host,
         box,
-        bridge: new Bridge(host, box),
+        bridge: new Bridge(host, box, 'claude'),
         put: (d: string, text: string) => writeFileSync(file(d), text),
         both: () => [host, box].map((d) => (existsSync(file(d)) ? readFileSync(file(d), 'utf8') : null)),
         file,
@@ -479,7 +479,7 @@ test("the login's locks: the next bridge takes over, a missing one is made again
     rmdirSync(join(s.host, names[1]));
     s.bridge.sync();
     for (const n of names.slice(1)) assert.ok(statSync(join(s.host, n)).isDirectory(), n);
-    const next = new Bridge(s.host, s.box);
+    const next = new Bridge(s.host, s.box, 'claude');
     next.sync();
     for (const n of names) rmdirSync(join(s.box, n));
     next.sync();
@@ -491,7 +491,7 @@ test("the login's locks: the next bridge takes over, a missing one is made again
     mkdirSync(join(s.box, names[2]));
     next.sync();
     rmdirSync(join(s.box, names[2]));
-    new Bridge(s.host, s.box).sync();
+    new Bridge(s.host, s.box, 'claude').sync();
     assert.ok(!existsSync(join(s.host, names[2])) && !existsSync(join(s.box, names[2])));
 });
 
@@ -500,7 +500,7 @@ test('the login: a bridge rests while a lock is held or nobody is logged in', { 
     const box = join(s.box, 'login');
     mkdirSync(box);
     mkdirSync(join(box, LOCKS[0]));
-    const stop = keepLogin(s.host, box);
+    const stop = keepLogin(s.host, box, 'claude');
     await until('the lock', () => existsSync(join(s.host, LOCKS[0])));
     const [cpu, start] = [process.cpuUsage(), Date.now()];
     await new Promise((r) => setTimeout(r, 1000));

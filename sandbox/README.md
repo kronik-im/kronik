@@ -145,7 +145,7 @@ Kronik still mounts the daemon's own socket.
 - **What you run later from files the agent can write.** In the workspace:
   build scripts, git config (which can name other hooks), the git hooks of
   submodules and of repos below a writable directory, `.envrc`, `.claude/settings.json`. In the agent's
-  own state: the configs of Codex, OpenCode and Crush, and Claude's memory.
+  own state: the configs of OpenCode and Crush, and Claude's memory.
 
   The sandbox has a `~/.claude` of its own, in memory, with parts of yours in
   it. What Claude writes for you to keep, such as `projects` and
@@ -164,18 +164,30 @@ Kronik still mounts the daemon's own socket.
   Claude's status files (`sessions`) aren't shared either: Kronik gives each agent
   a directory of its own for them, in its state directory, and reads them there.
 
-  With `bwrap`, Claude doesn't start where the agent can write the directory that
-  holds this state, such as in a `~/dotfiles` that `~/.claude` links into: it
+  With `bwrap`, Claude and Codex don't start where the agent can write the directory
+  that holds this state, such as in a `~/dotfiles` that `~/.claude` links into: it
   could change your settings and hooks there. `srt` protects them there too.
 
-  Sandboxes share Claude's login through a directory in
-  `~/.cache/agent-sandbox/claude-login`, which is kept the same as yours while
-  one runs (`claude-login.mjs`). Logging out on the host logs them out too, but
-  logging out in a sandbox doesn't last. This needs `node` on your `PATH`.
+  The sandbox has a `~/.codex` of its own in the same way. Its sessions, memories,
+  logs and databases are the sandbox's own too, because any Codex that shares
+  them can be sent prompts with `codex queue`. They are in
+  `~/.local/state/agent-sandbox/codex`, one set per agent running in a directory,
+  and the next agent there gets the set used last, so `codex resume` finds its
+  sessions. Sessions from outside the sandbox aren't there. `config.toml` is a
+  copy, made again at each launch. Of what Codex saves in it, only which folders
+  and hooks you trust is kept.
 
-  The launcher refuses symlinks in place of Claude's configuration. Use regular
-  files and directories or set `CLAUDE_SANDBOX_HOME` to a separate state
-  directory. `~/.claude.json` is a copy, one per agent running in a workspace
+  Sandboxes share your login through a directory in
+  `~/.cache/agent-sandbox/claude-login` or `codex-login`, which is kept the same
+  as yours while one runs (`login.mjs`). Logging out on the host logs them out
+  too, but logging out in a sandbox doesn't last. Don't run `codex logout` or `/logout` in
+  one: it also revokes the login you use outside. This needs `node` on your
+  `PATH`.
+
+  The launcher refuses symlinks in place of the configuration of Claude or
+  Codex. Use regular files and directories, or set `CLAUDE_SANDBOX_HOME` or
+  `CODEX_SANDBOX_HOME` to a directory to use in place of your `~/.claude` or
+  `~/.codex`. Several agents can share it. `~/.claude.json` is a copy, one per agent running in a workspace
   directory, in `~/.cache/agent-sandbox/claude-json`. Your MCP servers and login
   are copied in at each launch, and nothing is copied back.
 - **Replacing a read-only path inside a writable directory.** When a program
@@ -184,12 +196,12 @@ Kronik still mounts the daemon's own socket.
   goes for the directory or file mounted, not for the files in a directory:
   replacing a git hook is fine, replacing `.git/hooks` isn't. These have to be in
   directories that the agent and you both write, so they can't be protected as
-  `~/.claude` is:
+  `~/.claude` and `~/.codex` are:
   - the git hooks directory, and the `.git` file of a worktree (`srt` only). Git
     itself doesn't replace either.
   - what you or Kronik mount read-only (`RO_BINDS`), such as Kronik's own
     checkout, when it's inside one of the `rw_dirs`.
-  - an agent's program inside its own state, such as Codex's in `~/.codex`.
+  - the program of OpenCode or Crush, when it's inside the agent's own state.
 
   Restart the agents that were running if you replace one of these.
 

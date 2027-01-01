@@ -259,6 +259,16 @@ real("a link at Claude's protected paths is refused", async () => {
     assert.equal(r.stdout, '');
 });
 
+real("a link at the old name of Claude's .claude.json is refused, also when it leads nowhere", async () => {
+    const f = fixture();
+    mkdirSync(join(f.home, '.claude'), { recursive: true });
+    symlinkSync(join(f.repo, 'not-yet'), join(f.home, '.claude/.config.json'));
+    const r = await run(f, 'echo started');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /\.config\.json instead of ~\/\.claude\.json/);
+    assert.equal(r.stdout, '');
+});
+
 real('git hooks that are a link are refused: it could lead to any directory, or be replaced', async () => {
     const f = fixture();
     const hooks = join(f.repo, '.git/hooks');
@@ -400,15 +410,23 @@ real("settings it can't honour, and conflicting or broad grants, stop it before 
 
 real('Codex and OpenCode have their state, and their program stays read-only', async () => {
     const f = fixture();
-    write(join(f.home, 'codex-state/auth.json'), 'login\n');
-    const codex = await run(f, `cat ~/.codex/auth.json; ${tryWrites(join(f.home, 'codex-state/new'), join(f.home, 'apps/codex/codex'))}`, {
+    write(join(f.home, 'codex-state/auth.json'), '{"OPENAI_API_KEY":"login"}\n');
+    const codex = await run(f, `cat ~/.codex/auth.json; ${tryWrites(join(f.home, 'codex-state/sessions/new'), join(f.home, 'apps/codex/codex'))}`, {
         harness: 'codex',
         args: ['resume', '--last'],
         env: { CODEX_HOME: join(f.home, 'codex-state'), ARGS: '1' },
     });
     assert.equal(codex.status, 0, codex.stderr);
-    assert.deepEqual(codex.lines.slice(0, 5), ['resume', '--dangerously-bypass-approvals-and-sandbox', '-c', 'developer_instructions="note"', '--last']);
-    assert.match(codex.stdout, /^login/m);
+    assert.deepEqual(codex.lines.slice(0, 7), [
+        'resume',
+        '--dangerously-bypass-approvals-and-sandbox',
+        '-c',
+        'check_for_update_on_startup=false',
+        '-c',
+        'developer_instructions="note"',
+        '--last',
+    ]);
+    assert.match(codex.stdout, /"login"/);
     assert.equal(writes(codex), 'W-');
     const opencode = await run(f, 'echo x > ~/.config/opencode/new', { harness: 'opencode' });
     assert.equal(opencode.status, 0, opencode.stderr);
@@ -720,6 +738,10 @@ test('arguments: the workspace when it is spelled like a path or names a dir, an
     assert.throws(() => parseArgs(['codex', './nope'], root), /workspace not found/);
     const given = { dirs: ['/d'], note: 'n', skip: true };
     assert.deepEqual(HARNESSES.codex.args({ ...given, args: ['exec', 'hi'] }), ['exec', 'hi']);
+    const own = ['--dangerously-bypass-approvals-and-sandbox', '-c', 'check_for_update_on_startup=false', '-c', 'developer_instructions="n"'];
+    assert.deepEqual(HARNESSES.codex.args({ ...given, args: ['hi'] }), [...own, '--add-dir=/d', 'hi']);
+    // Codex refuses to go on with a saved session when given --add-dir.
+    for (const c of ['resume', 'fork']) assert.deepEqual(HARNESSES.codex.args({ ...given, args: [c, '--last'] }), [c, ...own, '--last']);
     assert.deepEqual(HARNESSES.claude.args({ ...given, skip: false, args: ['hi'] }), ['--append-system-prompt', 'n', '--add-dir=/d', 'hi']);
 });
 

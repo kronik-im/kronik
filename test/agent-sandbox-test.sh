@@ -431,7 +431,7 @@ test_skill_link_into_workspace_is_not_rebound_read_only() {
 }
 
 test_codex_resume_keeps_its_subcommand_and_the_defaults() {
-  local state="$TEST_TMP/codex-resume-state" output
+  local state="$TEST_TMP/codex-resume-state" output sub
   mkdir -p "$state"
   output="$(cd "$TEST_TMP/workspace" && CODEX_SANDBOX_HOME="$state" run_agent codex resume --last)"
   assert_line "$output" "--chdir"
@@ -440,6 +440,11 @@ test_codex_resume_keeps_its_subcommand_and_the_defaults() {
   assert_line "$output" "--last"
   assert_order "$output" "resume" "--dangerously-bypass-approvals-and-sandbox"
   assert_order "$output" "resume" "-c"
+  # Codex refuses to go on with a saved session when given --add-dir.
+  for sub in resume fork; do
+    output="$(cd "$TEST_TMP/workspace" && REF_DIRS="$TEST_TMP/ref" CODEX_SANDBOX_HOME="$state" run_agent codex "$sub" --last)"
+    assert_not_line "$output" "--add-dir=$TEST_TMP/ref"
+  done
 }
 
 test_codex_subcommands_with_their_own_interface_get_no_defaults() {
@@ -774,19 +779,22 @@ test_gh_without_a_token_is_reported() {
 }
 
 test_dirs_around_a_read_only_mount_stay_in_place() {
-  local d="$TEST_TMP/pin" state="$TEST_TMP/pin-home/.codex" output
-  mkdir -p "$d/a/b/ro" "$d/ref/bin" "$state/pkg/v1/bin"
+  local d="$TEST_TMP/pin" state="$TEST_TMP/pin-home/.codex" data="$TEST_TMP/pin-home/.local/share/opencode" output
+  mkdir -p "$d/a/b/ro" "$d/ref/bin" "$state/pkg/v1/bin" "$data/pkg/bin"
   output="$(RW_DIRS="$d" RO_BINDS="$d/a/b/ro" run_agent claude "$TEST_TMP/workspace")"
   assert_mounted_over "$output" "$d" "$d/a"
   assert_mounted_over "$output" "$d/a" "$d/a/b"
   assert_mounted_over "$output" "$d/a/b" "$d/a/b/ro"
   [[ "$(mount_mode "$output" "$d/a")$(mount_mode "$output" "$d/a/b/ro")" == --bind--ro-bind ]] || fail "wrong modes"
-  # The agent's program in its own state dir, and one in a ref dir.
-  printf '#!/bin/sh\n' | tee "$state/pkg/v1/bin/codex" > "$d/ref/bin/codex"
-  chmod +x "$state/pkg/v1/bin/codex" "$d/ref/bin/codex"
+  # The agent's program in its own state dir, writable or not, and one in a ref dir.
+  printf '#!/bin/sh\n' | tee "$state/pkg/v1/bin/codex" "$data/pkg/bin/opencode" > "$d/ref/bin/codex"
+  chmod +x "$state/pkg/v1/bin/codex" "$data/pkg/bin/opencode" "$d/ref/bin/codex"
+  output="$(HOME="$TEST_TMP/pin-home" PATH="$data/pkg/bin:$PATH" run_agent opencode "$TEST_TMP/workspace")"
+  assert_mounted_over "$output" "$data" "$data/pkg"
+  assert_mounted_over "$output" "$data/pkg" "$data/pkg/bin"
+  [[ "$(mount_mode "$output" "$data/pkg/bin")" == --ro-bind ]] || fail "OpenCode's program is writable"
   output="$(HOME="$TEST_TMP/pin-home" PATH="$state/pkg/v1/bin:$PATH" run_agent codex "$TEST_TMP/workspace")"
-  assert_mounted_over "$output" "$state" "$state/pkg"
-  assert_mounted_over "$output" "$state/pkg/v1" "$state/pkg/v1/bin"
+  [[ "$(mount_mode "$output" "$state/pkg")" == --ro-bind ]] || fail "what is around the agent's program is writable"
   [[ "$(mount_mode "$output" "$state/pkg/v1/bin")" == --ro-bind ]] || fail "the agent's program is writable"
   output="$(RW_DIRS="$d" REF_DIRS="$d/ref" PATH="$d/ref/bin:$PATH" run_agent codex "$TEST_TMP/workspace")"
   [[ "$(mount_mode "$output" "$d/ref")" == --ro-bind ]] || fail "the ref dir around the program is writable"
