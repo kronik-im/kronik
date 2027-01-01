@@ -74,7 +74,7 @@ export const herdrHost: Host = {
     ownArea: herdr.ownWorkspaceId,
     ownWorkspace(config) {
         const id = herdr.ownWorkspaceId();
-        return id === null ? null : workspaceIn(config, id);
+        return id === null ? null : { ...workspaceIn(config, id), area: id };
     },
 
     up: herdr.serverUp,

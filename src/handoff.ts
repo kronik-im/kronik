@@ -456,11 +456,10 @@ export const exitCodeFor = (e: unknown): number => (e instanceof UsageError ? 2 
  */
 function fromHere(): Origin {
     const host = requireHost();
-    const area = host.ownArea();
     const config = loadConfig();
     const found = host.ownWorkspace(config);
-    if (area === null || !found) throw new Error(`not in a ${host.title} workspace`);
-    const { key: workspace, problem } = found;
+    if (!found) throw new Error(`not in a ${host.title} workspace`);
+    const { key: workspace, problem, area } = found;
     if (workspace === null) throw new Error(problem ?? "Kronik isn't set up for this workspace");
     const ws = workspaceSettings(config, workspace);
     const accounts = converse.visibleAccounts();
