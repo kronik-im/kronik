@@ -161,6 +161,9 @@ Kronik still mounts the daemon's own socket.
   Restart the agent to get the new ones. In the same way, prompts from a running
   sandbox stop reaching your `history.jsonl` once Claude trims it.
 
+  Claude's status files (`sessions`) aren't shared either: Kronik gives each agent
+  a directory of its own for them, in its state directory, and reads them there.
+
   With `bwrap`, Claude doesn't start where the agent can write the directory that
   holds this state, such as in a `~/dotfiles` that `~/.claude` links into: it
   could change your settings and hooks there. `srt` protects them there too.

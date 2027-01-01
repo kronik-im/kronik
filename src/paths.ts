@@ -93,14 +93,15 @@ const MAX_GIT_FILE = 8 * 1024;
 /**
  * The text of a small regular file. Throws on anything else: an agent could
  * put a pipe or a device in a file's place, and reading that would never end.
+ * Without `follow`, on a link too.
  */
-function readSmall(p: string): string {
-    const fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
+export function readSmall(p: string, { max = MAX_GIT_FILE, follow = true } = {}): string {
+    const fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK | (follow ? 0 : constants.O_NOFOLLOW));
     try {
         if (!fstatSync(fd).isFile()) throw new Error(`${p} is not a file`);
-        const buf = Buffer.alloc(MAX_GIT_FILE + 1);
+        const buf = Buffer.alloc(max + 1);
         const n = readSync(fd, buf, 0, buf.length, 0);
-        if (n > MAX_GIT_FILE) throw new Error(`${p} is too large`);
+        if (n > max) throw new Error(`${p} is too large`);
         return buf.toString('utf8', 0, n);
     } finally {
         closeSync(fd);

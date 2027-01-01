@@ -31,6 +31,7 @@ import { codeDir, gitDirs, gitGuards, holdsHome, idAt, isDir, isLink, makeGuarde
 import { AccountBusyError } from './accounts.js';
 import { withAccount } from './new-accounts.js';
 import { shq } from './handoff.js';
+import { newStatusDir } from './claude-status.js';
 import { claudeConfig, findHarness } from './srt/harness.js';
 import { daemonSocket, dockerSocketPath } from './docker/start.js';
 import type { Root } from './docker/policy.js';
@@ -621,10 +622,14 @@ export async function sandboxCommand(args: string[], env = process.env): Promise
         'SANDBOX_WORKTREE',
         'ALLOW_DOCKER',
         'DOCKER_SOCK',
+        'CLAUDE_SANDBOX_SESSIONS',
     ]) {
         delete out[name];
     }
     Object.assign(out, g.env);
+    // execve keeps our pid, and both backends stay until the agent ends.
+    const status = args[0] === 'claude' && newStatusDir(agent.account);
+    if (status) out.CLAUDE_SANDBOX_SESSIONS = status;
     if (name && worktree?.harness !== 'claude') out.SANDBOX_WORKTREE = name;
     // It could still be swapped while the backend starts, so that checks too.
     if (start || memory) out.SANDBOX_PINNED = [...new Set([start || workspace, ...mine.pinned, ...(memory ? [memory] : [])])].join('\n');

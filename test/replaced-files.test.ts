@@ -256,6 +256,34 @@ both("a file named like one of Claude's directories doesn't stop the launch, and
     assert.match(r.stderr, /can't be made writable as a whole/);
 });
 
+both("each Claude has a status directory of its own, and sees nobody else's", async (command) => {
+    const f = fixture();
+    write(join(f.state, 'sessions/7.json'), 'the host');
+    const dirs = ['a', 'b'].map((n) => join(f.home, 'status', n));
+    for (const d of dirs) mkdirSync(d, { recursive: true });
+    const other = (n: number) => join(dirs[1 - n], '2.json');
+    // Both at once, with a turn that waits for the other.
+    const agent = async (n: number) => {
+        const ws = join(f.home, `src/ws${n}`);
+        mkdirSync(ws, { recursive: true });
+        const probe = `mkdir -p ~/.claude/sessions; echo ${n} > ~/.claude/sessions/2.json; turn 0; ls ~/.claude/sessions; ${attack(other(n), join(f.state, 'sessions/7.json'))}\ncat ~/.claude/sessions/2.json`;
+        const env = { CLAUDE_SANDBOX_SESSIONS: dirs[n], RW_DIRS: ws };
+        return (await run(command, { ...f, ws }, probe, { env, turns: [() => until('the other status', () => existsSync(other(n)))] })).stdout;
+    };
+    const said = await Promise.all([agent(0), agent(1)]);
+    assert.deepEqual(said, ['2.json\n0\n', '2.json\n1\n']);
+    assert.deepEqual(
+        dirs.map((d) => readFileSync(join(d, '2.json'), 'utf8')),
+        ['0\n', '1\n'],
+    );
+    await assert.rejects(run(command, f, ':', { env: { CLAUDE_SANDBOX_SESSIONS: f.home } }), /status directory is too broad/);
+    // Without one, it stays in the sandbox.
+    const r = await run(command, f, 'mkdir -p ~/.claude/sessions; ls ~/.claude/sessions; echo x > ~/.claude/sessions/2.json');
+    assert.equal(r.stdout, '', r.stderr);
+    assert.deepEqual(readdirSync(join(f.state, 'sessions')), ['7.json']);
+    assert.equal(readFileSync(join(f.state, 'sessions/7.json'), 'utf8'), 'the host');
+});
+
 test('both backends make the same of each entry of ~/.claude', () => {
     const names = [
         'agent-memory',
@@ -266,6 +294,7 @@ test('both backends make the same of each entry of ~/.claude', () => {
         'stats-cache.json',
         '.last-cleanup',
         'jobs',
+        'sessions',
         'daemon',
         'daemon.log',
         'daemon.json',

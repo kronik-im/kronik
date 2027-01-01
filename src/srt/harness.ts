@@ -86,7 +86,6 @@ export const CLAUDE_DIRS = [
     'paste-cache',
     'plans',
     'projects',
-    'sessions',
     'state',
     'statsig',
     'tasks',
@@ -98,8 +97,10 @@ export const CLAUDE_DIRS = [
 // What it replaces, which a mount doesn't let it, and the host can do without.
 const CLAUDE_COPIED = ['.last-cleanup', '.last-update-result.json', 'gh-pr-status-cache.json', 'mcp-needs-auth-cache.json', 'stats-cache.json'];
 // What it both writes and runs without asking, its background service, locks,
-// and files on their way to replacing another: the sandbox starts without.
-const CLAUDE_PRIVATE = /^(shell-snapshots|session-env|rm-guard|jobs|chrome|daemon(\.(lock|log|status\.json))?|.*\.lock|.*\.lock\.owner|.*\.tmp(\..*)?)$/;
+// files on their way to replacing another, and the status of the user's own
+// sessions: the sandbox starts without.
+const CLAUDE_PRIVATE =
+    /^(sessions|shell-snapshots|session-env|rm-guard|jobs|chrome|daemon(\.(lock|log|status\.json))?|.*\.lock|.*\.lock\.owner|.*\.tmp(\..*)?)$/;
 // What the user configures, which an agent of before may have made a link.
 const CLAUDE_CONFIG =
     /^(settings\.json|settings\.local\.json|daemon\.json|CLAUDE\.md|hooks|skills|plugins|agents|commands|rules|output-styles|workflows|local|scripts|bin|.*\.(sh|bash|py|js|mjs|cjs|ts))$/;
@@ -220,6 +221,9 @@ function claudeState(ctx: Launch): string {
         else if (kind === 'copied') policy.copies.set(path, readFileSync(path));
         else policy.readOnly(path);
     }
+    // Claude names its status file after its pid, which is the same in every
+    // sandbox, so in a shared directory they would overwrite each other's.
+    if (env.CLAUDE_SANDBOX_SESSIONS) policy.links.set(join(state, 'sessions'), policy.writable(env.CLAUDE_SANDBOX_SESSIONS, "Claude's status directory"));
     checkCommands(ctx, state);
     return state;
 }
